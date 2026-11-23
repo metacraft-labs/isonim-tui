@@ -13,6 +13,12 @@
 #   regression and not good enough to keep: a baseline built from them would
 #   make every later comparison wrong.
 #
+# Some thresholds are wall-clock targets that only the isolated runner can
+# measure faithfully (`IsolatedThresholds` in benchmarks/check_thresholds.nim,
+# e.g. `DataTable initial paint`). Only `benchmark-isolated` passes
+# `--isolated` to the gate, so they fail only that job; `benchmark-gate`
+# records them in its report without failing on them.
+#
 # Nothing here creates gh-pages. The branch exists on the remote and holds
 # no measurement until the first isolated dev run publishes one; a publish
 # that finds no gh-pages parent fails instead of creating one.
@@ -84,6 +90,8 @@ jobs:
           dev-exec just grammars
           dev-exec just bench --quick
 
+      # No `--isolated`: the isolated-only wall-clock thresholds are reported
+      # here but cannot fail a shared runner (see the header).
       - name: Hard-threshold gate
         run: dev-exec bash scripts/check-hard-thresholds.sh bench-results/benchmark_results.json
 
@@ -181,7 +189,7 @@ jobs:
           dev-exec just grammars
           dev-exec just bench --quick
 
-      - name: Package all twenty measured directions with immutable workflow descriptors
+      - name: Package all twenty-one measured directions with immutable workflow descriptors
         env:
           WORKFLOW_SOURCE_SHA: ${{ github.sha }}
         run: |
@@ -207,7 +215,7 @@ jobs:
             --descriptor-source-sha "$WORKFLOW_SOURCE_SHA" \
             --data-source-sha "$(git rev-parse HEAD)" "${bridge[@]}"
 
-      - name: Verify permanent twenty-metric packaging and publication contracts
+      - name: Verify permanent twenty-one-metric packaging and publication contracts
         run: |
           set -euo pipefail
           dev-exec node --version
@@ -272,12 +280,13 @@ jobs:
 
       # Hard-failure gate: stricter than the 120% warning band. The
       # absolute bounds and the reason for each are in
-      # benchmarks/check_thresholds.nim.
+      # benchmarks/check_thresholds.nim. `--isolated` adds the wall-clock
+      # targets only this runner may gate on; `benchmark-gate` omits it.
       - name: Hard-threshold gate
         if: always()
         run: |
           set -euo pipefail
-          dev-exec bash scripts/check-hard-thresholds.sh \
+          dev-exec bash scripts/check-hard-thresholds.sh --isolated \
             bench-results/benchmark_results.json
 
       - name: Prove eligible dev measurement and fresh publication parent

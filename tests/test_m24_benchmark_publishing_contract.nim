@@ -16,7 +16,11 @@
 ##   * no job creates gh-pages (an orphan branch made on a shared runner is
 ##     how an unmeasured baseline would start);
 ##   * every other job that runs the suite gates on the hard thresholds and
-##     holds no write permission.
+##     holds no write permission;
+##   * only the isolated job passes `--isolated` to the threshold gate, so
+##     the wall-clock targets that only that runner measures faithfully
+##     (`IsolatedThresholds` in benchmarks/check_thresholds.nim) fail only
+##     that job.
 ##
 ## It does not check whether gh-pages already holds data on the remote. That
 ## is a fact about the remote, not about this source tree: the branch holds
@@ -123,4 +127,15 @@ suite "M24: benchmark publishing contract":
       check not job.publishes
       check "check-hard-thresholds.sh" in job.body
       check "contents: read" in job.body
+      check "--isolated" notin job.body
     check gates >= 1
+
+  test "test_isolated_job_gates_isolated_thresholds":
+    var found = 0
+    for job in jobs.values:
+      if job.runsOn != isolatedRunsOn: continue
+      if "just bench" notin job.body: continue
+      inc found
+      checkpoint job.name
+      check "check-hard-thresholds.sh --isolated" in job.body
+    check found == 1

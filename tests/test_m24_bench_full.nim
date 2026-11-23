@@ -126,6 +126,7 @@ suite "M24: continuous benchmarking":
       "Idle CPU",
       "DataTable scroll repaint cells",
       "DataTable scroll FPS",
+      "DataTable initial paint",
       "Single-cell mutation byte volume",
       "Compositor frame paint",
       "Strip cache hit rate",
