@@ -548,6 +548,41 @@ package isonim_tui:
     # CLI nor node is needed on any platform.
     "ar"
 
+  # Siblings this repo needs at a locked revision but does not consume
+  # through ``uses:``. CI's ``setup-dev-env`` step clones every name in
+  # ``.github/sibling-repos`` at the revision ``repro.lock`` records, and it
+  # refuses a name the lock does not pin. Each one below is recorded as a
+  # plain lock entry; its own ``repro.nim`` is never compiled into this
+  # recipe and its own dependencies are not added to this lock. A ``uses:``
+  # edge would do more than that: it builds the sibling from source and
+  # folds its whole dependency closure into this lock. Each name says why it
+  # is pinned here rather than used.
+  pinned:
+    # The real-terminal suite (``just test-real-terminal`` and
+    # ``just test-cross-emulator``, through ``tests/real_terminal/config.nims``).
+    # No edge of this recipe models that suite (see "Not modelled" above),
+    # so nothing in this recipe reads these three trees.
+    "TermAssert"
+    "TermAssertClient"
+    "nim-libvterm"
+    # The two status-im trees on every test compile's ``--path:``
+    # (``basePaths`` below). They have no ``repro.nim``, so there is no
+    # producer for a ``uses:`` edge to build. The compile actions read them
+    # as plain source paths.
+    "nim-faststreams"
+    "nim-stew"
+    # The ``task_app`` sources four test specs read through ``extraPaths``
+    # and ``runtimeInputs``. A ``uses:`` edge is wrong here: isonim-examples
+    # itself ``uses: "isonim-tui"``, and its library exports no ``src/``
+    # root (see "Why ``paths:``" above).
+    "isonim-examples"
+    # The committed grammar C sources that the ``isonim-tui.grammars.*``
+    # edges compile into the grammar archive. tree-sitter-aiken has no
+    # ``repro.nim``, and tree-sitter-nim's exports no library, so neither
+    # has a producer edge.
+    "tree-sitter-aiken"
+    "tree-sitter-nim"
+
   # Library declaration — the ``src/`` tree is importable when this package
   # is consumed via ``uses: "isonim-tui"`` (e.g. the isonim-examples
   # ``task_app`` composition roots in PASS 2). The umbrella is
