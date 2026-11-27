@@ -470,7 +470,7 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@343eabc6109dbaa282d0b63aaf87a3566e17fc4e
         with:
           env-flavor: reprobuild
-          repro-version: v0.2.31
+          repro-version: v0.2.36
           sibling-strategy: repro-lock
           gh-token: ${{ steps.app-token.outputs.token }}
       # `just` the way the CI workflow standard installs it on every leg,
