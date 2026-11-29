@@ -39,6 +39,10 @@ section expands the commit summary into 1–3 sentences of context.
   is now compared too.
 - The markdown viewer example's golden, which already matched, is now
   compared too, so every example's case fails on a painting change.
+- The calculator example's ViewModel keeps its state in signals and its
+  display follows them: clicking the keypad paints the result, where the
+  display used to stay at the value it was mounted with. Its `pendingOp`
+  field is now the `operation` signal.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 

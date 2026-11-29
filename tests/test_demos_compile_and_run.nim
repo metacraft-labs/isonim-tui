@@ -36,8 +36,10 @@ suite "M27: examples/ apps compile, mount, snapshot":
     vm.equals()
     discard h.renderer  # keep compiler happy
     h.flush()
-    check vm.display == "5"
-    discard h.snap("examples/calculator")
+    check vm.display.val == "5"
+    # Compared, not only recorded: the display shows the result of the
+    # scenario, so a view that stops following the ViewModel fails here.
+    check h.snap("examples/calculator")
     h.dispose()
 
   test "test_demos_dictionary":
