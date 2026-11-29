@@ -529,6 +529,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # ---- example ViewModels whose screens follow their state ----
   spec("test_calculator_reactive"),
   spec("test_dictionary_reactive"),
+  # The directory tree reads the bundled fixtures at run time.
+  spec("test_code_browser_reactive",
+       runtimeInputs = @["examples/code_browser"]),
 ]
 
 package isonim_tui:

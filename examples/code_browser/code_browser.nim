@@ -11,9 +11,11 @@
 ##     contract).
 ##
 ## The example bundles a small fixture directory (`fixtures/`) so the
-## binary works without network or external state. The selection
-## handler isn't wired into the textarea here — keeping the bundle
-## simple matters more for the snapshot test.
+## binary works without network or external state. The ViewModel holds
+## the selection in a signal and derives the text it shows with a memo;
+## the text area follows it, so `select` repaints the right-hand pane.
+## The tree's own cursor is not wired to `select` (see `sideBySide`: the
+## panes take no keys in this layout).
 ##
 ## Layout: the tree on the left and the text area on the right, side by
 ## side in a horizontal `Container`, as in Textual's `code_browser.py`.
@@ -27,6 +29,10 @@ import std/os
 import isonim_tui
 import isonim_tui/dsl/widget_blocks
 import isonim/dsl/ui
+import isonim/viewmodel
+import isonim/core/[batch, computation, signals]
+
+export viewmodel, signals, computation
 
 # ----------------------------------------------------------------------------
 # Fixture path resolution. The example dir contains a bundled `fixtures/`
@@ -85,68 +91,103 @@ proc standInCodeFiles*(root: string;
   CodeFiles(root: root, listFiles: listHeld, readText: readHeld)
 
 # ----------------------------------------------------------------------------
-# ViewModel — minimal state: the tree root, and the current selection's
+# ViewModel — the tree root, the selected file, and the selected file's
 # content.
 # ----------------------------------------------------------------------------
 
 type
-  CodeBrowserVM* = ref object
+  CodeBrowserVM* = ref object of ViewModel
+    ## The code browser's state. `selectedPath` is written only by
+    ## `select` (and the constructor); `content` is derived from it.
+    files: CodeFiles
     treeRoot*: string
-    selectedPath*: string
-    content*: string
+      ## The directory the tree shows (the file service's root).
+    selectedPath*: Signal[string]
+      ## The file shown in the text area; empty when there is none.
+    content*: Memo[string]
+      ## The selected file's contents, read through the file service;
+      ## "(unreadable)" when it cannot be read, empty when nothing is
+      ## selected.
+
+proc readShown(files: CodeFiles; path: string): string =
+  ## What the text area shows for `path` (see `content`).
+  if path.len == 0: return ""
+  try:
+    files.readText(path)
+  except IOError:
+    "(unreadable)"
 
 proc newCodeBrowserVM*(files: CodeFiles = diskCodeFiles()): CodeBrowserVM =
-  ## Shows the first file of `files.root`, read through `files`.
-  var initial = ""
+  ## Shows the first file of `files.root`, read through `files`, in its own
+  ## reactive root (`withViewModel`).
   var initialPath = ""
   for path in files.listFiles(files.root):
     initialPath = path
-    try:
-      initial = files.readText(path)
-    except IOError:
-      initial = "(unreadable)"
     break
-  CodeBrowserVM(treeRoot: files.root, selectedPath: initialPath,
-                content: initial)
+  withViewModel proc(dispose: proc()): CodeBrowserVM =
+    let vm = CodeBrowserVM(files: files, treeRoot: files.root,
+                           selectedPath: createSignal(initialPath),
+                           disposeProc: dispose)
+    vm.content = createMemo(proc(): string =
+      readShown(vm.files, vm.selectedPath.val))
+    vm
+
+proc select*(vm: CodeBrowserVM; path: string) =
+  ## Show `path` (read through the file service) in the text area.
+  vm.selectedPath.val = path
 
 # ----------------------------------------------------------------------------
 # Composition
 # ----------------------------------------------------------------------------
 
 proc sideBySide(r: TerminalRenderer; cols, rows: int;
-                left, right: TerminalNode; leftCols: int): TerminalNode =
+                left, right: TerminalNode; leftCols: int): ContainerWidget =
   ## A borderless horizontal `Container` `cols` x `rows` holding `left` in
   ## its first `leftCols` columns and `right` in the rest. The compositor
   ## lays the children of a plain `div` out top to bottom, so two panes
   ## only share rows inside a horizontal container. The container paints
-  ## the panes' rows as they are when they are appended, and the panes'
-  ## own nodes are not mounted under it, so they take no focus or keys;
-  ## this example handles no input.
+  ## copies of the panes' rows, taken when it renders (on append, and on
+  ## `renderTree` after a pane changed), and the panes' own nodes are not
+  ## mounted under it, so they take no focus or keys; this example handles
+  ## no input.
   r.setAttribute(left, "data-cell-width", $leftCols)
   r.setAttribute(right, "data-cell-width", $(cols - leftCols))
-  let row = newContainer(r, width = cols, viewportHeight = rows,
-                         layout = clHorizontal)
-  row.appendAll([left, right])
-  row.node
+  result = newContainer(r, width = cols, viewportHeight = rows,
+                        layout = clHorizontal)
+  result.appendAll([left, right])
 
 proc buildCodeBrowserApp*(h: TerminalTestHarness; vm: CodeBrowserVM):
                          TerminalNode =
   ## The tree in the left half of the screen and the text area in the
   ## right half, both framed and as tall as the screen. A pane's width
   ## and height passed to its widget are the inner ones: the round
-  ## border adds one cell on every side.
+  ## border adds one cell on every side. The text area follows
+  ## `vm.content`; after it changes, the container takes a fresh copy of
+  ## the panes' rows.
   let r = h.renderer
   let treeCols = h.cols div 2
   let textCols = h.cols - treeCols
   let viewport = max(1, h.rows - 2)
   let tree = wDirectoryTree(r, vm.treeRoot, max(1, treeCols - 2), viewport,
                             bsRound)
-  let text = wTextArea(r, vm.content, max(1, textCols - 2), viewport,
-                       bsRound, true)
+  let viewer = newTextArea(r,
+                           text = untrack(proc(): string = vm.content.val),
+                           width = max(1, textCols - 2),
+                           viewportHeight = viewport, border = bsRound,
+                           readOnly = true)
+  let panes = sideBySide(r, h.cols, h.rows, tree, viewer.node, treeCols)
+  createRenderEffect proc() =
+    let shown = vm.content.val
+    if viewer.text != shown:
+      viewer.setText(shown)
+      # `setText` leaves the cursor at the end; a newly shown file opens
+      # at its top, as the first one does.
+      viewer.moveCursorTo(Caret(line: 0, column: 0))
+      panes.renderTree()
 
   result = ui(r):
     tdiv(class = "code-browser"):
-      sideBySide(r, h.cols, h.rows, tree, text, treeCols)
+      embedNode(panes.node)
 
 proc mountCodeBrowser*(h: TerminalTestHarness;
                        files: CodeFiles = diskCodeFiles()): CodeBrowserVM =
@@ -160,6 +201,6 @@ when isMainModule:
   let h = newTerminalTestHarness(80, 20)
   let vm = mountCodeBrowser(h)
   echo "Code browser mounted, fixture = ", fixtureRoot()
-  echo "Selected: ", vm.selectedPath
-  echo "Content length: ", vm.content.len
+  echo "Selected: ", vm.selectedPath.val
+  echo "Content length: ", vm.content.val.len
   h.dispose()

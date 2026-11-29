@@ -47,6 +47,9 @@ section expands the commit summary into 1–3 sentences of context.
   derives the matching entries with a memo; typing filters the painted
   list. `newDictionaryVM` and `mountDictionary` take the word list
   (`WordList` by default).
+- The code browser example's ViewModel keeps the selected file in a
+  signal and derives its contents with a memo; `select` shows another
+  file in the text area.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 

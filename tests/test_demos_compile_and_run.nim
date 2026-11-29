@@ -58,7 +58,7 @@ suite "M27: examples/ apps compile, mount, snapshot":
     let h = newTerminalTestHarness(80, 20)
     let vm = mountCodeBrowser(h)
     h.flush()
-    check vm.selectedPath.len > 0
+    check vm.selectedPath.val.len > 0
     # Compared, not only recorded: the golden shows the tree and the text
     # area side by side, and a layout change that moves either fails here.
     check h.snap("examples/code_browser")

@@ -51,8 +51,8 @@ suite "code browser: the ViewModel reads through its file service":
     let vm = mountCodeBrowser(h, files)
     h.flush()
     check vm.treeRoot == root
-    check vm.selectedPath == root / "first.nim"
-    check vm.content == "proc standInFirst() = discard"
+    check vm.selectedPath.val == root / "first.nim"
+    check vm.content.val == "proc standInFirst() = discard"
     let shown = textContent(h.root)
     check "standInFirst" in shown
     check "standInSecond" notin shown
@@ -93,18 +93,18 @@ suite "code browser: the ViewModel reads through its file service":
     files.readText = proc(path: string): string =
       raise newException(IOError, "permission denied")
     let vm = newCodeBrowserVM(files)
-    check vm.selectedPath == root / "a.txt"
-    check vm.content == "(unreadable)"
+    check vm.selectedPath.val == root / "a.txt"
+    check vm.content.val == "(unreadable)"
 
   test "an empty directory selects nothing":
     let vm = newCodeBrowserVM(standInCodeFiles("/empty", []))
     check vm.treeRoot == "/empty"
-    check vm.selectedPath == ""
-    check vm.content == ""
+    check vm.selectedPath.val == ""
+    check vm.content.val == ""
 
   test "the default service is the disk at the bundled fixtures":
     let vm = newCodeBrowserVM()
     check vm.treeRoot == fixtureRoot()
-    check vm.selectedPath.len > 0
-    check vm.selectedPath.parentDir == fixtureRoot()
-    check vm.content == readFile(vm.selectedPath)
+    check vm.selectedPath.val.len > 0
+    check vm.selectedPath.val.parentDir == fixtureRoot()
+    check vm.content.val == readFile(vm.selectedPath.val)
