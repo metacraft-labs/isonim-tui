@@ -19,6 +19,9 @@ section expands the commit summary into 1–3 sentences of context.
   Replace `w.toDeferredResource()` with `createWorkerValue` (an async
   value that spawns a worker per question), or with `toServiceStream(w)`
   for a single worker you already hold.
+- `isonim_tui/loading` adds `Loading`, the terminal renderer's loading
+  boundary: a fallback while a value read under it has no answer, the
+  content once it has, the content kept while a new question is asked.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 

@@ -513,6 +513,8 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
        runtimeInputs = @[".git", ".github/workflows/benchmark.yml"]),
   # ---- the async primitive and the loading boundary ----
   spec("test_worker_stream"),
+  spec("test_loading_boundary_conformance"),
+  spec("test_loading_boundary_tui_screen"),
 ]
 
 package isonim_tui:

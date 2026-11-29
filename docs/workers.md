@@ -84,6 +84,9 @@ manager fails it with `"cancelled"`. Disposing the value's owner cancels
 the worker in progress. `toServiceStream(worker)` is the lower-level
 piece: the worker as a stream whose one chunk is its result.
 
+A View can read the value under a `Loading` boundary
+(`isonim_tui/loading`), which shows a fallback until the result arrives.
+
 ## `{.work.}` decorator
 
 The `worker/decorator.nim` macro turns a regular proc into a
