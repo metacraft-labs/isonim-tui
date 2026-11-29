@@ -511,6 +511,8 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # Runtime Git admin state is monitored and never cached as Nim source.
   spec("test_m24_gh_pages_branch_exists", mutableGitState = true,
        runtimeInputs = @[".git", ".github/workflows/benchmark.yml"]),
+  # ---- the async primitive and the loading boundary ----
+  spec("test_worker_stream"),
 ]
 
 package isonim_tui:

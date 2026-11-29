@@ -4,6 +4,22 @@ A milestone-by-milestone record of the 27-milestone IsoNim-TUI journey.
 Entries are sourced from the actual commit history (`git log`); each
 section expands the commit summary into 1–3 sentences of context.
 
+## Unreleased
+
+- Workers reach ViewModels through IsoNim's async values:
+  `isonim_tui/worker/worker_stream` adds `toServiceStream` (a worker as a
+  service stream whose one chunk is its result) and `createWorkerValue`
+  (the async value of a worker's result, with loading, pending, failure,
+  and the cancellation of a replaced question's worker).
+- **Breaking:** the bridge to IsoNim's retired resource API,
+  `bindToDeferredResource` and `toDeferredResource`, is removed from
+  `isonim_tui/worker/worker` (and from the testing harness's re-exports),
+  together with the worker module's re-exports of IsoNim's resource types.
+  IsoNim is removing that resource API, so the bridge could not be kept.
+  Replace `w.toDeferredResource()` with `createWorkerValue` (an async
+  value that spawns a worker per question), or with `toServiceStream(w)`
+  for a single worker you already hold.
+
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 
 The stamp-of-readiness milestone. Ships `docs/` covering every
