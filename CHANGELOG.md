@@ -35,6 +35,8 @@ section expands the commit summary into 1–3 sentences of context.
   compositor's ghost-cell fix for wide glyphs and still showed a space
   after the header's star. It is now compared by
   `test_demos_compile_and_run`.
+- The data table example's golden is re-recorded for the same reason, and
+  is now compared too.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 

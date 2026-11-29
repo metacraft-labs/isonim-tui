@@ -96,5 +96,7 @@ suite "M27: examples/ apps compile, mount, snapshot":
     let h = newTerminalTestHarness(40, 18)
     mountDataTableDemo(h)
     h.flush()
-    discard h.snap("examples/datatable_demo")
+    # Compared, not only recorded: the header and the table's first
+    # rows, so any change to what the screen paints fails here.
+    check h.snap("examples/datatable_demo")
     h.dispose()
