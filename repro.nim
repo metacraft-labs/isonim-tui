@@ -521,6 +521,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
                          "tools", "scripts", "README.md", "AGENTS.md",
                          "CHANGELOG.md", "FEATURE_PARITY.md", "config.nims",
                          "isonim_tui.nimble", "repro.nim"]),
+  # ---- example ViewModels over injected services ----
+  spec("test_code_browser_file_service",
+       runtimeInputs = @["examples/code_browser"]),
 ]
 
 package isonim_tui:
