@@ -515,6 +515,12 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_worker_stream"),
   spec("test_loading_boundary_conformance"),
   spec("test_loading_boundary_tui_screen"),
+  # Reads the checkout's sources at run time (the retired-API gate).
+  spec("test_no_legacy_isonim_apis",
+       runtimeInputs = @["src", "tests", "examples", "benchmarks", "docs",
+                         "tools", "scripts", "README.md", "AGENTS.md",
+                         "CHANGELOG.md", "FEATURE_PARITY.md", "config.nims",
+                         "isonim_tui.nimble", "repro.nim"]),
 ]
 
 package isonim_tui:
