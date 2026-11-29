@@ -72,7 +72,9 @@ suite "M27: examples/ apps compile, mount, snapshot":
     let h = newTerminalTestHarness(60, 22)
     mountSystemMonitor(h)
     h.flush()
-    discard h.snap("examples/system_monitor")
+    # Compared, not only recorded: the fixture is deterministic, so any
+    # change to what the screen paints fails here.
+    check h.snap("examples/system_monitor")
     h.dispose()
 
   test "test_demos_markdown_viewer":

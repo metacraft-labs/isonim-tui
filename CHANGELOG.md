@@ -31,6 +31,10 @@ section expands the commit summary into 1–3 sentences of context.
   contents are visible; at 80x20 the text area used to be laid out below
   the tree, off screen. Its golden snapshot is re-recorded and now
   compared by `test_demos_compile_and_run`.
+- The system monitor example's golden is re-recorded: it predated the
+  compositor's ghost-cell fix for wide glyphs and still showed a space
+  after the header's star. It is now compared by
+  `test_demos_compile_and_run`.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 

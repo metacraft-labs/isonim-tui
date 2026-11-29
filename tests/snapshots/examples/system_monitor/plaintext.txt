@@ -1,4 +1,4 @@
- ⭐         System Monitor — deterministic fixture
+ ⭐        System Monitor — deterministic fixture
  CPU %
 ▄  ▃ ▅ ▃   ▄▄ ▃        ▆▂  ▂   ▃▆▆  ▅     ▅▃ ▅▆▄   ▇▆ ▆ █  ▃
 █▅██▄█▆█▃█▅██▂██▄▁▇▇▄▄▅██▆▁█▃▂▇███▆▂█▄▇▃▁▄██▂████▃▇██▂█▆█▁▅█
