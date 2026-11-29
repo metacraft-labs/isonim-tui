@@ -524,6 +524,8 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # ---- example ViewModels over injected services ----
   spec("test_code_browser_file_service",
        runtimeInputs = @["examples/code_browser"]),
+  spec("test_log_viewer_log_source",
+       runtimeInputs = @["examples/log_viewer"]),
 ]
 
 package isonim_tui:

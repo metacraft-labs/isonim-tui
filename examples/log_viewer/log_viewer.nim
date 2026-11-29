@@ -3,7 +3,9 @@
 ##
 ## Demonstrates:
 ##   * `RichLog` (M21) with auto-follow enabled
-##   * Loading content from a local fixture file
+##   * Loading content through an injected source (`LogSource`:
+##     `sampleLogSource` reads the bundled file, `standInLogSource` serves
+##     tests)
 ##   * Header / Footer chrome
 ##
 ## The sample log is bundled as `sample.log` so the demo binary works
@@ -43,6 +45,27 @@ proc readSampleLines*(): seq[string] =
       "INFO  ok"]
 
 # ----------------------------------------------------------------------------
+# The log service. The ViewModel gets its lines from this injected source,
+# never from the disk itself, so a test (or a design tool) can hand it a
+# stand-in with any lines it likes.
+# ----------------------------------------------------------------------------
+
+type
+  LogSource* = object
+    ## Where the log viewer's lines come from.
+    readLines*: proc(): seq[string] {.closure.}
+      ## The log's lines, oldest first, without line terminators.
+
+proc sampleLogSource*(): LogSource =
+  ## The bundled `sample.log` (or the inline fallback when it is missing).
+  LogSource(readLines: proc(): seq[string] = readSampleLines())
+
+proc standInLogSource*(lines: seq[string]): LogSource =
+  ## A stand-in source that answers with `lines`.
+  let held = lines
+  LogSource(readLines: proc(): seq[string] = held)
+
+# ----------------------------------------------------------------------------
 # ViewModel
 # ----------------------------------------------------------------------------
 
@@ -51,8 +74,8 @@ type
     lines*: seq[string]
     cursor*: int  ## How many lines have been streamed so far.
 
-proc newLogViewerVM*(): LogViewerVM =
-  LogViewerVM(lines: readSampleLines(), cursor: 0)
+proc newLogViewerVM*(source: LogSource = sampleLogSource()): LogViewerVM =
+  LogViewerVM(lines: source.readLines(), cursor: 0)
 
 proc streamAll*(vm: LogViewerVM) =
   vm.cursor = vm.lines.len
@@ -74,7 +97,7 @@ proc buildRichLogNode(r: TerminalRenderer; vm: LogViewerVM;
                         border = bsRound)
   for line in vm.lines:
     body.write(line)
-  vm.cursor = vm.lines.len
+  vm.streamAll()
   body.node
 
 # ----------------------------------------------------------------------------
@@ -98,8 +121,9 @@ proc buildLogViewerApp*(h: TerminalTestHarness; vm: LogViewerVM):
       buildRichLogNode(r, vm, cols, bodyHeight)
       wFooter(r, footerBindings, cols, true)
 
-proc mountLogViewer*(h: TerminalTestHarness): LogViewerVM =
-  let vm = newLogViewerVM()
+proc mountLogViewer*(h: TerminalTestHarness;
+                     source: LogSource = sampleLogSource()): LogViewerVM =
+  let vm = newLogViewerVM(source)
   h.mount(proc(r: TerminalRenderer): TerminalNode =
     discard r
     buildLogViewerApp(h, vm))
