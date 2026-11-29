@@ -81,7 +81,8 @@ suite "M27: examples/ apps compile, mount, snapshot":
     let h = newTerminalTestHarness(60, 24)
     mountMarkdownViewer(h)
     h.flush()
-    discard h.snap("examples/markdown_viewer")
+    # Compared, not only recorded.
+    check h.snap("examples/markdown_viewer")
     h.dispose()
 
   test "test_demos_task_app_demo":

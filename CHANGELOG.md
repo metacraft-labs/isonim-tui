@@ -37,6 +37,8 @@ section expands the commit summary into 1–3 sentences of context.
   `test_demos_compile_and_run`.
 - The data table example's golden is re-recorded for the same reason, and
   is now compared too.
+- The markdown viewer example's golden, which already matched, is now
+  compared too, so every example's case fails on a painting change.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 
