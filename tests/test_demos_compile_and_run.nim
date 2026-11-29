@@ -48,8 +48,10 @@ suite "M27: examples/ apps compile, mount, snapshot":
     # Recorded scenario: filter to a substring.
     vm.setQuery("a")
     h.flush()
-    check vm.results.len > 0
-    discard h.snap("examples/dictionary")
+    check vm.results.val.len > 0
+    # Compared, not only recorded: the list shows only the entries that
+    # match the query, so a list that stops following it fails here.
+    check h.snap("examples/dictionary")
     h.dispose()
 
   test "test_demos_code_browser":

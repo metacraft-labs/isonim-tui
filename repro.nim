@@ -528,6 +528,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
        runtimeInputs = @["examples/log_viewer"]),
   # ---- example ViewModels whose screens follow their state ----
   spec("test_calculator_reactive"),
+  spec("test_dictionary_reactive"),
 ]
 
 package isonim_tui:

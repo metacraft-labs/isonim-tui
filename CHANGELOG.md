@@ -43,6 +43,10 @@ section expands the commit summary into 1–3 sentences of context.
   display follows them: clicking the keypad paints the result, where the
   display used to stay at the value it was mounted with. Its `pendingOp`
   field is now the `operation` signal.
+- The dictionary example's ViewModel keeps the query in a signal and
+  derives the matching entries with a memo; typing filters the painted
+  list. `newDictionaryVM` and `mountDictionary` take the word list
+  (`WordList` by default).
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 
