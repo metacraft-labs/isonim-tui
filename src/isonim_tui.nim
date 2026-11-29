@@ -74,7 +74,14 @@ import isonim_tui/animation/scalar as animScalar
 # `when not defined(windows)` because the implementation consumes the
 # POSIX half of nim-termctl (raw mode, alt-screen, SIGWINCH self-pipe).
 # The Windows analogue lands as M10's `windows_driver.nim`.
-when not defined(windows):
+#
+# Both drivers below read input on a thread of their own and hand events
+# to the caller through a `Channel`, so they exist only in a
+# `--threads:on` build. A `--threads:off` build of the umbrella leaves
+# them out, so that code which uses the rest of the library (a renderer,
+# the test harness) still compiles; importing either driver directly
+# without threads stops with a message saying so.
+when not defined(windows) and compileOption("threads"):
   import isonim_tui/drivers/posix_driver as posixDriverMod
   # M26 surface — packet driver for the optional serve-as-browser path.
   # Same `Driver` concept; emits `D`/`M`/`P` packets over stdio so a
@@ -137,7 +144,7 @@ export cssEngine
 export themeEngine
 export styleEngineMod
 export animEasing, animAnimator, animScalar
-when not defined(windows):
+when not defined(windows) and compileOption("threads"):
   export posixDriverMod
   export webDriverMod
 when defined(windows):

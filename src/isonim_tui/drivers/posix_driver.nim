@@ -50,6 +50,11 @@
 ## dies). `nim-termctl`'s atexit hook covers `quit()` and unhandled
 ## exception paths.
 
+when not compileOption("threads"):
+  # The reader thread and the event channel below need thread support.
+  {.error: "isonim_tui/drivers/posix_driver needs --threads:on " &
+    "(it reads input on a thread of its own)".}
+
 import std/[locks, options, oserrors, posix, unicode]
 
 import nim_termctl
