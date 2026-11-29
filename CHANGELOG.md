@@ -22,6 +22,10 @@ section expands the commit summary into 1–3 sentences of context.
 - `isonim_tui/loading` adds `Loading`, the terminal renderer's loading
   boundary: a fallback while a value read under it has no answer, the
   content once it has, the content kept while a new question is asked.
+- A horizontal `Container` keeps the style a child sets on one of its
+  rows (a tree's cursor row in reverse video, say) on that child's slot of
+  the row; it used to paint the whole row in the container's style. Rows
+  no child styles are built exactly as before.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 
