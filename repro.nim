@@ -532,6 +532,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # The directory tree reads the bundled fixtures at run time.
   spec("test_code_browser_reactive",
        runtimeInputs = @["examples/code_browser"]),
+  spec("test_log_viewer_reactive"),
 ]
 
 package isonim_tui:

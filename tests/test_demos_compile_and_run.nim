@@ -68,8 +68,9 @@ suite "M27: examples/ apps compile, mount, snapshot":
     let h = newTerminalTestHarness(80, 20)
     let vm = mountLogViewer(h)
     h.flush()
-    check vm.lines.len > 0
-    discard h.snap("examples/log_viewer")
+    check vm.lines.val.len > 0
+    # Compared, not only recorded: the log shows every line of the sample.
+    check h.snap("examples/log_viewer")
     h.dispose()
 
   test "test_demos_system_monitor":

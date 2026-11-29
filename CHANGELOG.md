@@ -50,6 +50,12 @@ section expands the commit summary into 1–3 sentences of context.
 - The code browser example's ViewModel keeps the selected file in a
   signal and derives its contents with a memo; `select` shows another
   file in the text area.
+- The log viewer example follows its log: `LogSource` is now a stream of
+  lines (`follow`) instead of a one-time read, the ViewModel folds it into
+  an async value, and lines that arrive later are appended to the log.
+  `standInLogSource` takes the lines that arrive later and their interval,
+  `streamAll` is removed, and the stream is cancelled when the ViewModel is
+  disposed, directly or with the owner it was mounted under.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 

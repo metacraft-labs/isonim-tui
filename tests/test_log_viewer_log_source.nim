@@ -27,8 +27,8 @@ suite "log viewer: the ViewModel reads through its log source":
     let h = newTerminalTestHarness(80, 20)
     let vm = mountLogViewer(h, standInLogSource(lines))
     h.flush()
-    check vm.lines == lines
-    check vm.cursor == 2
+    check vm.lines.val == lines
+    check vm.cursor.val == 2
     let screen = screenText(h)
     check "stand-in first line" in screen
     check "stand-in second line" in screen
@@ -36,10 +36,10 @@ suite "log viewer: the ViewModel reads through its log source":
 
   test "an empty source shows an empty log":
     let vm = newLogViewerVM(standInLogSource(@[]))
-    check vm.lines.len == 0
-    check vm.cursor == 0
+    check vm.lines.val.len == 0
+    check vm.cursor.val == 0
 
   test "the default source is the bundled sample":
     let vm = newLogViewerVM()
-    check vm.lines == readSampleLines()
-    check vm.lines.len > 0
+    check vm.lines.val == readSampleLines()
+    check vm.lines.val.len > 0
