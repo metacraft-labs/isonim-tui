@@ -26,6 +26,11 @@ section expands the commit summary into 1–3 sentences of context.
   rows (a tree's cursor row in reverse video, say) on that child's slot of
   the row; it used to paint the whole row in the container's style. Rows
   no child styles are built exactly as before.
+- The code browser example shows the directory tree and the text area
+  side by side, each in half of the screen, so the selected file's
+  contents are visible; at 80x20 the text area used to be laid out below
+  the tree, off screen. Its golden snapshot is re-recorded and now
+  compared by `test_demos_compile_and_run`.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 

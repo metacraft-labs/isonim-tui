@@ -15,6 +15,9 @@
 ## handler isn't wired into the textarea here — keeping the bundle
 ## simple matters more for the snapshot test.
 ##
+## Layout: the tree on the left and the text area on the right, side by
+## side in a horizontal `Container`, as in Textual's `code_browser.py`.
+##
 ## DM-M2: composition root uses the `ui(r):` DSL — see
 ## `docs/dsl-pattern.md`. Structural divs use `tdiv(class=...)`,
 ## widgets compose via the `w*` wrappers in
@@ -110,19 +113,40 @@ proc newCodeBrowserVM*(files: CodeFiles = diskCodeFiles()): CodeBrowserVM =
 # Composition
 # ----------------------------------------------------------------------------
 
+proc sideBySide(r: TerminalRenderer; cols, rows: int;
+                left, right: TerminalNode; leftCols: int): TerminalNode =
+  ## A borderless horizontal `Container` `cols` x `rows` holding `left` in
+  ## its first `leftCols` columns and `right` in the rest. The compositor
+  ## lays the children of a plain `div` out top to bottom, so two panes
+  ## only share rows inside a horizontal container. The container paints
+  ## the panes' rows as they are when they are appended, and the panes'
+  ## own nodes are not mounted under it, so they take no focus or keys;
+  ## this example handles no input.
+  r.setAttribute(left, "data-cell-width", $leftCols)
+  r.setAttribute(right, "data-cell-width", $(cols - leftCols))
+  let row = newContainer(r, width = cols, viewportHeight = rows,
+                         layout = clHorizontal)
+  row.appendAll([left, right])
+  row.node
+
 proc buildCodeBrowserApp*(h: TerminalTestHarness; vm: CodeBrowserVM):
                          TerminalNode =
+  ## The tree in the left half of the screen and the text area in the
+  ## right half, both framed and as tall as the screen. A pane's width
+  ## and height passed to its widget are the inner ones: the round
+  ## border adds one cell on every side.
   let r = h.renderer
-  let halfWidth = max(20, h.cols div 2 - 1)
-  let viewport = h.rows - 2
-  let textWidth = h.cols - halfWidth - 2
-  let treePath = vm.treeRoot
-  let textBody = vm.content
+  let treeCols = h.cols div 2
+  let textCols = h.cols - treeCols
+  let viewport = max(1, h.rows - 2)
+  let tree = wDirectoryTree(r, vm.treeRoot, max(1, treeCols - 2), viewport,
+                            bsRound)
+  let text = wTextArea(r, vm.content, max(1, textCols - 2), viewport,
+                       bsRound, true)
 
   result = ui(r):
     tdiv(class = "code-browser"):
-      wDirectoryTree(r, treePath, halfWidth, viewport, bsRound)
-      wTextArea(r, textBody, textWidth, viewport, bsRound, true)
+      sideBySide(r, h.cols, h.rows, tree, text, treeCols)
 
 proc mountCodeBrowser*(h: TerminalTestHarness;
                        files: CodeFiles = diskCodeFiles()): CodeBrowserVM =

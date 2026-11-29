@@ -15,13 +15,11 @@
 ## `DirectoryTree` widget reads the directory named by the ViewModel's
 ## `treeRoot` itself, so the stand-in's root is the real fixture directory.
 ##
-## The text area is read from the mounted tree (`textContent`), not from the
-## painted screen: at 80x20 the example stacks the tree above the text area
-## and the tree fills the screen, so the text area is laid out below it
-## (its golden snapshot, `tests/snapshots/examples/code_browser`, shows only
-## the tree).
+## The text area is read from the painted screen: at 80x20 the tree and the
+## text area sit side by side, the tree in the left half and the text area
+## in the right half, so the selected file's contents are on screen.
 
-import std/[os, strutils, unittest]
+import std/[os, strutils, unicode, unittest]
 
 import isonim_tui
 import isonim_tui/testing/snapshot/plaintext as snapPlain
@@ -29,6 +27,18 @@ import ../examples/code_browser/code_browser
 
 proc screenText(h: TerminalTestHarness): string =
   snapPlain.encodePlaintext(h.screenBuffer())
+
+proc screenRows(h: TerminalTestHarness): seq[string] =
+  ## The painted rows, one string per terminal row.
+  result = screenText(h).splitLines()
+  if result.len > 0 and result[^1].len == 0:
+    result.setLen(result.len - 1)
+
+proc columnOf(row, needle: string): int =
+  ## The terminal column (in runes: the code browser paints no wide
+  ## glyphs) at which `needle` starts in `row`, or -1.
+  let at = row.find(needle)
+  if at < 0: -1 else: row[0 ..< at].runeLen
 
 suite "code browser: the ViewModel reads through its file service":
 
@@ -47,6 +57,34 @@ suite "code browser: the ViewModel reads through its file service":
     check "standInFirst" in shown
     check "standInSecond" notin shown
     check "fixtures/" in screenText(h)
+    h.dispose()
+
+  test "the tree and the text area share the screen side by side":
+    let root = fixtureRoot()
+    let files = standInCodeFiles(root, [
+      (root / "first.nim", "proc standInFirst() = discard"),
+      (root / "second.nim", "proc standInSecond() = discard")])
+    let h = newTerminalTestHarness(80, 20)
+    discard mountCodeBrowser(h, files)
+    h.flush()
+    let rows = screenRows(h)
+    require rows.len == 20
+    # Both panes are framed over the whole screen: the tree's top-left
+    # corner at column 0, the text area's at column 40.
+    require rows[0].runeLen == 80
+    check $rows[0].toRunes[0] == "╭"
+    check $rows[0].toRunes[39] == "╮"
+    check $rows[0].toRunes[40] == "╭"
+    check $rows[0].toRunes[79] == "╮"
+    check rows[^1].runeLen == 80
+    # The tree's root on the first body row, at the left; the selected
+    # file's contents on the same row, inside the right-hand pane.
+    check columnOf(rows[1], "fixtures/") in 1 ..< 40
+    check columnOf(rows[1], "proc standInFirst() = discard") == 41
+    check "standInSecond" notin screenText(h)
+    # No row is wider than the terminal.
+    for row in rows:
+      check row.runeLen <= 80
     h.dispose()
 
   test "an unreadable file shows (unreadable)":

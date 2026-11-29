@@ -55,7 +55,9 @@ suite "M27: examples/ apps compile, mount, snapshot":
     let vm = mountCodeBrowser(h)
     h.flush()
     check vm.selectedPath.len > 0
-    discard h.snap("examples/code_browser")
+    # Compared, not only recorded: the golden shows the tree and the text
+    # area side by side, and a layout change that moves either fails here.
+    check h.snap("examples/code_browser")
     h.dispose()
 
   test "test_demos_log_viewer":
