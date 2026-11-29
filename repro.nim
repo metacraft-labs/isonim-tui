@@ -533,6 +533,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_code_browser_reactive",
        runtimeInputs = @["examples/code_browser"]),
   spec("test_log_viewer_reactive"),
+  spec("test_task_app_demo_reactive"),
 ]
 
 package isonim_tui:

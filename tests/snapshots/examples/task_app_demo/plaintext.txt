@@ -1,4 +1,4 @@
- ⭐            Tasks — demo
+ ⭐           Tasks — demo
 [x] Write docs
 [ ] Ship M27
 [ ] Celebrate

@@ -113,9 +113,9 @@
   <text id="t-4-37" x="296" y="78" style="fill:#aaaaaa">i</text>
   <text id="t-4-38" x="304" y="78" style="fill:#aaaaaa">t</text>
 
-  <rect id="box-3" x="0" y="0" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
-  <rect id="box-8" x="0" y="16" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
-  <rect id="box-12" x="0" y="32" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
-  <rect id="box-16" x="0" y="48" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
-  <rect id="box-19" x="0" y="64" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
+  <rect id="box-10" x="0" y="0" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
+  <rect id="box-2" x="0" y="16" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
+  <rect id="box-4" x="0" y="32" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
+  <rect id="box-6" x="0" y="48" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
+  <rect id="box-13" x="0" y="64" width="320" height="16" fill="none" stroke="#3399ff" stroke-width="1"/>
 </svg>

@@ -73,7 +73,15 @@ small enough that explicit re-renders read more clearly.
 ## When NOT to split the layers
 
 For demos that target a single platform and won't grow, you can
-collapse Layer 1+2+3 into a single file. The split pays off when:
+collapse Layer 1+2+3 into a single file. The single-file examples under
+`examples/` (`calculator`, `dictionary`, `code_browser`, `log_viewer`,
+`task_app_demo`) do: each ViewModel is created with `withViewModel`
+(`isonim/viewmodel`), keeps its state in signals written only by its
+actions and derives the rest with memos (or an async value, for the log
+viewer's stream of lines), and its view is built once and bound to it
+(see `dsl-pattern.md`, "Binding the view to the ViewModel").
+
+The split pays off when:
 
 - You'll ship the same logic to web and TUI (or any other IsoNim
   target).

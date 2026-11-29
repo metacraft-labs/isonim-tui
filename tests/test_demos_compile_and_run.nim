@@ -94,8 +94,10 @@ suite "M27: examples/ apps compile, mount, snapshot":
     let h = newTerminalTestHarness(40, 12)
     let vm = mountTaskAppDemo(h)
     h.flush()
-    check vm.tasks.len == 3
-    discard h.snap("examples/task_app_demo")
+    check vm.tasks.val.len == 3
+    # Compared, not only recorded: the list shows the three tasks, the
+    # first one done.
+    check h.snap("examples/task_app_demo")
     h.dispose()
 
   test "test_demos_datatable_demo":

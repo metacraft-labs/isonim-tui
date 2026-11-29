@@ -56,6 +56,10 @@ section expands the commit summary into 1–3 sentences of context.
   `standInLogSource` takes the lines that arrive later and their interval,
   `streamAll` is removed, and the stream is cancelled when the ViewModel is
   disposed, directly or with the owner it was mounted under.
+- The task app demo's ViewModel keeps its tasks in a signal; added and
+  toggled tasks repaint the list, and the empty-list placeholder follows
+  the tasks. `mountTaskAppDemo` takes the ViewModel to show;
+  `newDemoTaskAppVM` builds the demo's three tasks, its default.
 
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 
