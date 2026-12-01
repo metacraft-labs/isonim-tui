@@ -198,12 +198,21 @@ test-snapshots: grammars
 # `test` target — runs on PR but not on every iteration.
 test-real-terminal: grammars
     @mkdir -p test-logs/real-terminal
-    @for t in {{real-terminal-tests}}; do \
+    @failed=""; \
+    for t in {{real-terminal-tests}}; do \
       echo "[real-terminal] $t"; \
-      nim c {{nim-flags}} {{real-terminal-paths}} \
-        --mm:orc -d:release --threads:on \
-        -r $t 2>&1 | tee -a test-logs/real-terminal/run.log; \
-    done
+      if ! nim c {{nim-flags}} {{real-terminal-paths}} \
+          --mm:orc -d:release --threads:on \
+          -r $t 2>&1 | tee -a test-logs/real-terminal/run.log; then \
+        failed="$failed $t"; \
+        if [ "${TEST_FAIL_FAST:-0}" = 1 ]; then break; fi; \
+      fi; \
+    done; \
+    if [ -n "$failed" ]; then \
+      echo "[real-terminal] failed:"; \
+      for t in $failed; do echo "  $t"; done; \
+      exit 1; \
+    fi
 
 # M29 cross-emulator follow-up — runs `tests/real_terminal/
 # test_real_cross_emulator.nim` only, in isolation, so CI can pin a
