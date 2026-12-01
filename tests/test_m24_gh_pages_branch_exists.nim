@@ -33,6 +33,20 @@ proc git(args: varargs[string]): tuple[output: string, code: int] =
   finally:
     process.close()
 
+proc baselineRef(): string =
+  ## The published baseline branch, however this checkout was made: the local
+  ## branch when there is one, else the remote-tracking one, fetched first when
+  ## the checkout never had it (a single-branch or shallow CI checkout, a
+  ## worktree of a clone that never checked it out). "" when origin has none.
+  if git("show-ref", "--verify", "--quiet", "refs/heads/gh-pages").code == 0:
+    return "refs/heads/gh-pages"
+  const remote = "refs/remotes/origin/gh-pages"
+  if git("show-ref", "--verify", "--quiet", remote).code != 0:
+    discard git("fetch", "--quiet", "--depth=1", "origin", "+refs/heads/gh-pages:" & remote)
+  if git("show-ref", "--verify", "--quiet", remote).code == 0: remote else: ""
+
+let baseline = baselineRef()
+
 suite "M24: gh-pages baseline branch":
   test "test_repo_is_a_git_checkout":
     let (_, code) = git("rev-parse", "--is-inside-work-tree")
@@ -41,23 +55,22 @@ suite "M24: gh-pages baseline branch":
     check rootCode == 0
     check root.expandFilename() == repoRoot.expandFilename()
 
-  test "test_gh_pages_branch_exists_locally":
-    ## `git show-ref --verify` exits 0 iff the ref exists.
-    let (_, code) = git("show-ref", "--verify", "--quiet",
-                        "refs/heads/gh-pages")
-    check code == 0
+  test "test_gh_pages_branch_exists":
+    ## The baseline branch exists on origin and is readable from this checkout.
+    checkpoint "baseline ref: " & baseline
+    check baseline.len > 0
 
   test "test_gh_pages_perf_bench_dir_exists":
     ## `git ls-tree gh-pages -- perf/bench` lists the tree entry; an
     ## empty result means the path doesn't exist on that branch.
-    let (output, code) = git("ls-tree", "gh-pages", "--", "perf/bench")
+    let (output, code) = git("ls-tree", baseline, "--", "perf/bench")
     check code == 0
     check output.len > 0
     ## The entry is a tree (a directory), not a blob.
     check "tree" in output
 
   test "test_gh_pages_bigger_channel_dir_exists":
-    let (output, code) = git("ls-tree", "gh-pages", "--", "perf/bench-bigger")
+    let (output, code) = git("ls-tree", baseline, "--", "perf/bench-bigger")
     check code == 0
     check output.len > 0
     check "tree" in output
@@ -66,7 +79,7 @@ suite "M24: gh-pages baseline branch":
     ## `.nojekyll` tells GitHub Pages not to run Jekyll, which would
     ## otherwise hide files like `_data/` that github-action-benchmark
     ## writes underneath `perf/bench/`.
-    let (output, code) = git("ls-tree", "gh-pages", "--", ".nojekyll")
+    let (output, code) = git("ls-tree", baseline, "--", ".nojekyll")
     check code == 0
     check output.len > 0
     check "blob" in output

@@ -305,10 +305,19 @@ test-arc:
     just _matrix arc debug on
     just _matrix arc danger on
 
+# The three cells run whatever the one before found, so a red cell does not
+# hide the others; `TEST_FAIL_FAST=1` stops at the first.
 test-orc:
-    just _matrix orc release on
-    just _matrix orc debug on
-    just _matrix orc danger on
+    #!/usr/bin/env bash
+    set -u
+    rc=0
+    for mode in release debug danger; do
+      if ! just _matrix orc $mode on; then
+        rc=1
+        if [ "${TEST_FAIL_FAST:-0}" = 1 ]; then break; fi
+      fi
+    done
+    exit $rc
 
 test-refc:
     just _matrix refc release on
@@ -396,14 +405,27 @@ test-all: test-arc test-orc test-refc test-threads-off
     @echo "Charter primary matrix complete."
 
 # Internal: one matrix cell.  $1=mm, $2=mode, $3=threads
+# Every test file runs, and the cell fails at the end naming every file that
+# failed: one red file does not hide the files listed after it.
+# `TEST_FAIL_FAST=1` stops at the first failing file instead, for a quick
+# local loop; CI leaves it unset.
 _matrix mm mode threads: grammars
     @mkdir -p test-logs
-    @for t in {{tests}}; do \
+    @failed=""; \
+    for t in {{tests}}; do \
       echo "[{{mm}}/{{mode}}/threads:{{threads}}] $t"; \
-      nim c {{nim-flags}} {{src-paths}} \
-        --mm:{{mm}} -d:{{mode}} --threads:{{threads}} \
-        -r $t 2>&1 | tee -a test-logs/{{mm}}-{{mode}}-threads-{{threads}}.log; \
-    done
+      if ! nim c {{nim-flags}} {{src-paths}} \
+          --mm:{{mm}} -d:{{mode}} --threads:{{threads}} \
+          -r $t 2>&1 | tee -a test-logs/{{mm}}-{{mode}}-threads-{{threads}}.log; then \
+        failed="$failed $t"; \
+        if [ "${TEST_FAIL_FAST:-0}" = 1 ]; then break; fi; \
+      fi; \
+    done; \
+    if [ -n "$failed" ]; then \
+      echo "[{{mm}}/{{mode}}/threads:{{threads}}] failed:"; \
+      for t in $failed; do echo "  $t"; done; \
+      exit 1; \
+    fi
 
 # Clean test-logs and nim caches.
 clean:
