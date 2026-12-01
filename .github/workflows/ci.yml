@@ -19,7 +19,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev, stable]
+    branches: [main, dev, stable, "ci/**"]
   pull_request:
     branches-ignore: [agents]
 
