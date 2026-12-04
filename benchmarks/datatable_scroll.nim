@@ -7,6 +7,13 @@
 ##     scroll step (sum of dirty-region areas).
 ##   * "DataTable scroll FPS" — how many scroll-by-one operations
 ##     complete per second over the run.
+##   * "DataTable initial paint" — wall-clock milliseconds to mount the
+##     table and paint its first frame (`h.mount`, which constructs the
+##     widget and paints it). Building the dataset and the harness is not
+##     included. The M24 target is < 50 ms at 100k rows; it is a hard
+##     threshold only on the CPU-isolated benchmark runner (see
+##     `benchmarks/check_thresholds.nim`), because a duration measured on
+##     a shared host reflects that host's load as much as the code.
 
 import std/monotimes
 
@@ -38,6 +45,7 @@ proc main() =
   ]
 
   var table: DataTableWidget
+  let mountStart = getMonoTime()
   h.mount(proc(r: TerminalRenderer): TerminalNode =
     let root = r.createElement("div")
     table = newDataTable(r,
@@ -46,6 +54,7 @@ proc main() =
                          viewportHeight = viewportRows)
     r.appendChild(root, table.node)
     root)
+  let initialPaintMs = elapsedMs(mountStart)
 
   let p = newPilot(h)
   p.focus(table.node)
@@ -74,6 +83,7 @@ proc main() =
 
   stderr.writeLine "datatable_scroll: ", scrollSteps, " scrolls, ",
                    "avg cells=", avgCells, ", fps=", fps,
+                   ", initial paint=", initialPaintMs, " ms",
                    " (rows=", totalRows, ")"
 
   writeBenchFragment(opts, [
@@ -85,6 +95,10 @@ proc main() =
                unit: "fps",
                value: fps,
                extra: $scrollSteps & " scrolls on " & $totalRows & "-row table"),
+    BenchEntry(name: "DataTable initial paint",
+               unit: "ms",
+               value: initialPaintMs,
+               extra: "mount + first paint of a " & $totalRows & "-row table"),
   ])
 
   h.dispose()
