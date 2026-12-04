@@ -80,12 +80,9 @@ import isonim_tui/animation/scalar as animScalar
 # The Windows analogue lands as M10's `windows_driver.nim`.
 #
 # Both drivers below read input on a thread of their own and hand events
-# to the caller through a `Channel`, so they exist only in a
-# `--threads:on` build. A `--threads:off` build of the umbrella leaves
-# them out, so that code which uses the rest of the library (a renderer,
-# the test harness) still compiles; importing either driver directly
-# without threads stops with a message saying so.
-when not defined(windows) and compileOption("threads"):
+# to the caller through a `Channel`; the check at the top of this module
+# guarantees `--threads:on`.
+when not defined(windows):
   import isonim_tui/drivers/posix_driver as posixDriverMod
   # M26 surface — packet driver for the optional serve-as-browser path.
   # Same `Driver` concept; emits `D`/`M`/`P` packets over stdio so a
@@ -148,7 +145,7 @@ export cssEngine
 export themeEngine
 export styleEngineMod
 export animEasing, animAnimator, animScalar
-when not defined(windows) and compileOption("threads"):
+when not defined(windows):
   export posixDriverMod
   export webDriverMod
 when defined(windows):

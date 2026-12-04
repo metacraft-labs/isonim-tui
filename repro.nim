@@ -497,11 +497,6 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_tabs_wrap_option"),
   spec("test_nimcache_is_worktree_local", compilerLocality = true,
        runtimeInputs = @["src", "tests", "config.nims", "isonim_tui.nimble"]),
-  # Runs `nim check` at run time over the umbrella with and without
-  # threads, so like the nimcache probe it names the compiler as a tool
-  # and is not cached.
-  spec("test_threads_off_umbrella", compilerLocality = true,
-       runtimeInputs = @["src", "tests/fixtures/threads_off", "config.nims"]),
   # Reads the committed benchmark workflow; no repository state.
   spec("test_m24_benchmark_publishing_contract",
        runtimeInputs = @[".github/workflows/benchmark.yml"]),
