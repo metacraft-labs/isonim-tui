@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795433081126,
+  "lastUpdate": 1796371530210,
   "repoUrl": "https://github.com/metacraft-labs/isonim-tui",
   "entries": {
     "isonim-tui Performance (Linux)": [
@@ -144,6 +144,132 @@ window.BENCHMARK_DATA = {
             "value": 0,
             "unit": "ratio",
             "extra": "deferred (Textual subprocess unavailable on bench runner)"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "zahary@gmail.com",
+            "name": "zah",
+            "username": "zah"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "fd1cb53d339a6fb24a28b12ea7081e774e755838",
+          "message": "Merge pull request #12 from metacraft-labs/agents-to-dev-2026-11-08\n\nPromote agents to dev (2026-11-08)",
+          "timestamp": "2026-12-04T09:58:49+02:00",
+          "tree_id": "80ae7bf606e05bbf65eb00c5dd0f1a317778334e",
+          "url": "https://github.com/metacraft-labs/isonim-tui/commit/fd1cb53d339a6fb24a28b12ea7081e774e755838"
+        },
+        "date": 1796371529525,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Cold start to first paint",
+            "value": 1.993,
+            "unit": "ms",
+            "extra": "median of 5 runs, 30-widget standard app; target<="
+          },
+          {
+            "name": "Input latency p50",
+            "value": 0.306,
+            "unit": "ms",
+            "extra": "200 keystrokes typed into Input widget; target<="
+          },
+          {
+            "name": "Input latency p99",
+            "value": 5.535229999999993,
+            "unit": "ms",
+            "extra": "200 keystrokes typed into Input widget; target<="
+          },
+          {
+            "name": "Idle CPU",
+            "value": 0,
+            "unit": "%",
+            "extra": "observed over 1000 ms; target<="
+          },
+          {
+            "name": "DataTable scroll repaint cells",
+            "value": 176.84,
+            "unit": "cells",
+            "extra": "50 scrolls on 10000-row table; target<="
+          },
+          {
+            "name": "DataTable initial paint",
+            "value": 3.593,
+            "unit": "ms",
+            "extra": "mount + first paint of a 10000-row table; target<="
+          },
+          {
+            "name": "Single-cell mutation byte volume",
+            "value": 9,
+            "unit": "bytes",
+            "extra": "type one char into Input on standard app; target<="
+          },
+          {
+            "name": "Compositor frame paint",
+            "value": 0.333,
+            "unit": "ms",
+            "extra": "single-cell mutation paint; target<="
+          },
+          {
+            "name": "RSS at idle (standard app)",
+            "value": 4.3671875,
+            "unit": "MB",
+            "extra": "30-widget standard app, post first paint; target<="
+          },
+          {
+            "name": "RSS per added widget",
+            "value": 0.64,
+            "unit": "KB",
+            "extra": "amortised over 1000 Static widgets; target<="
+          },
+          {
+            "name": "CSS cascade per node",
+            "value": 4.52,
+            "unit": "us",
+            "extra": "50-node tree, cold lookup; target<="
+          },
+          {
+            "name": "CSS cascade cached",
+            "value": 3.2,
+            "unit": "us",
+            "extra": "50-node tree, warm cache; target<="
+          },
+          {
+            "name": "Reactive signal write->effect latency",
+            "value": 0.209,
+            "unit": "us",
+            "extra": "1000 writes, p50 (p99=0.32801us); target<="
+          },
+          {
+            "name": "Snapshot capture (six formats)",
+            "value": 9.006499999999999,
+            "unit": "ms",
+            "extra": "20 iterations, all six encoders; target<="
+          },
+          {
+            "name": "vs. Textual cold start ratio",
+            "value": 0,
+            "unit": "ratio",
+            "extra": "deferred (Textual subprocess unavailable on bench runner); target<="
+          },
+          {
+            "name": "vs. Textual p50 latency ratio",
+            "value": 0,
+            "unit": "ratio",
+            "extra": "deferred (Textual subprocess unavailable on bench runner); target<="
+          },
+          {
+            "name": "vs. Textual idle CPU ratio",
+            "value": 0,
+            "unit": "ratio",
+            "extra": "deferred (Textual subprocess unavailable on bench runner); target<="
           }
         ]
       }
