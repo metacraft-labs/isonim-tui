@@ -20,7 +20,7 @@ assert(changed.every(name => /^(perf\/bench|perf\/bench-bigger)\/(data\.js|index
 assert.equal(git('status', '--porcelain').trim(), '');
 const suite = 'isonim-tui Performance (Linux)';
 for (const [channel, tool, count, measuredFile] of [
-  ['perf/bench', 'customSmallerIsBetter', 16, smallFile],
+  ['perf/bench', 'customSmallerIsBetter', 17, smallFile],
   ['perf/bench-bigger', 'customBiggerIsBetter', 4, bigFile],
 ]) {
   const actual = data(fs.readFileSync(path.join(root, channel, 'data.js'), 'utf8'));
@@ -54,7 +54,7 @@ for (const [channel, tool, count, measuredFile] of [
     assert.deepEqual(Object.keys(actual.entries), [suite], 'unexpected suite refused');
   }
 }
-return { source, parent, counts: [16, 4], changed, clean: true };
+return { source, parent, counts: [17, 4], changed, clean: true };
 
 }
 

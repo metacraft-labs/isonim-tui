@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export function packageMeasurements(descriptors, measured, allowLegacy = false) {
-  if (!Array.isArray(descriptors) || descriptors.length !== 20) throw Error('required complete 20-descriptor census');
+  if (!Array.isArray(descriptors) || descriptors.length !== 21) throw Error('required complete 21-descriptor census');
   const definitions = new Map();
   for (const d of descriptors) {
     if (!d || typeof d.name !== 'string' || !d.name || typeof d.unit !== 'string' || !d.unit || !['smaller', 'bigger'].includes(d.direction) || definitions.has(d.name)) throw Error('invalid or duplicate descriptor');
@@ -26,7 +26,7 @@ export function packageMeasurements(descriptors, measured, allowLegacy = false) 
     const packaged = occurrences.length ? { ...entry } : { ...entry, extra: extra ? `${extra}; ${token}` : token };
     (d.direction === 'smaller' ? smaller : bigger).push(packaged);
   }
-  if (smaller.length !== 16 || bigger.length !== 4 || seen.size !== definitions.size || smaller.length + bigger.length !== measured.length) throw Error('direction conservation/nonempty census failed');
+  if (smaller.length !== 17 || bigger.length !== 4 || seen.size !== definitions.size || smaller.length + bigger.length !== measured.length) throw Error('direction conservation/nonempty census failed');
   return { smaller, bigger };
 }
 

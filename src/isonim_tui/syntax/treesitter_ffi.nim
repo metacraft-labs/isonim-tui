@@ -81,8 +81,7 @@ const
 #   {.compile(nimGrammarSrcDir & "/parser.c", ...).}   # + scanner.c, + aiken
 #
 # `tree-sitter-nim/src/parser.c` is a 42 MB generated single translation
-# unit -- it is gitignored, and `tree-sitter generate` produces it from
-# `grammar.js`. Measured on a 32-core host it costs 34 s to compile at -O0
+# unit (the grammar repository commits it). Measured on a 32-core host it costs 34 s to compile at -O0
 # (58 s at -O1, 37 s at -O2). Nim's nimcache is keyed per project, so each
 # of the 147 test binaries in the Justfile's `tests` list compiled it again
 # from scratch: ~88 minutes of grammar compilation per full-suite job,
@@ -94,8 +93,10 @@ const
 # recipe depends on `grammars`, which is what guarantees the archive exists
 # by the time anything links. A pleasant side effect: `nim check` no longer
 # needs the grammars on disk at all, because there is no longer a
-# `{.compile.}` path for it to resolve -- so `just lint` stops depending on
-# a multi-minute `tree-sitter generate`.
+# `{.compile.}` path for it to resolve.
+# `-ltree-sitter` is resolved by whoever links: the dev shell's library on
+# the `just` path, the runtime repro.nim builds from pinned source under
+# `repro build`.
 {.passl: grammarArchive & " -ltree-sitter".}
 
 # ----------------------------------------------------------------------------
@@ -271,9 +272,16 @@ proc releaseTree(raw: ptr TSTree) {.inline.} =
 # be proc[T: object](x: var T)"), which broke every refc build that
 # imports this module. See
 # https://nim-lang.org/docs/destructors.html
+#
+# A user-defined hook replaces the generated one, so it must destroy the
+# object's other fields itself: without the `=destroy(t.source)` every
+# parse leaked its copy of the source (LeakSanitizer, test_textarea_*).
+# Under refc the collector owns the string.
 when defined(gcDestructors):
   proc `=destroy`(p: ParserObj) = releaseParser(p.raw)
-  proc `=destroy`(t: TreeObj) = releaseTree(t.raw)
+  proc `=destroy`(t: TreeObj) =
+    releaseTree(t.raw)
+    `=destroy`(t.source)
 else:
   proc `=destroy`(p: var ParserObj) = releaseParser(p.raw)
   proc `=destroy`(t: var TreeObj) = releaseTree(t.raw)

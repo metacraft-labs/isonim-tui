@@ -73,8 +73,8 @@
 ## edge — both are provisioned by the ``nix develop`` environment the engine
 ## runs under (``defaultToolProvisioning "path"``).
 ##
-## A Mode 1 / Mode 3 hybrid (per
-## ``reprobuild-specs/Three-Mode-Convention-System.md``) modelled on the
+## A Mode 1 / Mode 3 hybrid (a convention-driven package that also declares
+## explicit edges) modelled on the
 ## canonical Nim-consumer recipes ``isonim-freya/repro.nim`` +
 ## ``isonim-gpui/repro.nim`` and the leaf ``nim-libvterm/repro.nim`` /
 ## ``nim-pty/repro.nim`` two-edge test template:
@@ -91,8 +91,8 @@
 ## * Emits, per HEADLESS-runnable test file in the ``Justfile`` ``tests``
 ##   list, a BUILD edge (``buildNimUnittest.build``) that compiles
 ##   ``build/test-bin/<stem>`` and an EXECUTE edge (``edge.testBinary.run``)
-##   that runs it — the two-edge test template from
-##   ``reprobuild-specs/Package-Model.md`` §"The test template". BUILD
+##   that runs it — the two-edge test template: compile once, run as a
+##   separate edge, so a re-run needs no rebuild. BUILD
 ##   halves collect into ``test-builds``; EXECUTE halves into ``test`` so
 ##   ``repro build test`` / ``repro test`` materialise the runnable closure
 ##   (each execute edge transitively depends on its build edge).
@@ -119,7 +119,7 @@
 ## ``pool = "isonim-tui.serial"`` on their EXECUTE edges — the reprobuild-
 ## native way to SERIALISE resource-contending tests WITHOUT touching any
 ## assertion (nothing skipped or weakened, only scheduled). They also need
-## ``-lutil`` on Linux (glibc splits ``openpty``/``forkpty`` into
+## ``-lutil`` on Linux only (glibc splits ``openpty``/``forkpty`` into
 ## ``libutil``), threaded via ``extraPassL = @["-lutil"]`` on their BUILD
 ## edges. Both facts are per-spec flagged on the ``PosixDriverSpec`` fields.
 ##
@@ -224,25 +224,6 @@
 ## to the effect-driven API. This is a documented deferral, NOT a weakening:
 ## no test is disabled in the repo and no assertion is touched.
 ##
-## ==========================================================================
-## NON-REPRODUCIBLE REPO-STATE precondition — one test excluded (not faked)
-## ==========================================================================
-##
-## ONE ``Justfile`` ``tests`` entry asserts local git-repository state that a
-## hermetic build cannot reproduce and that is NOT carried by any committed
-## file, so it is OMITTED from the modelled corpus (not disabled in the repo,
-## not weakened) and reported as a repo/CI-state precondition:
-##
-##   * ``test_m24_gh_pages_branch_exists.nim`` — asserts the local
-##     ``refs/heads/gh-pages`` branch exists and contains a ``perf/bench/``
-##     tree + ``.nojekyll`` blob (populated by the CI ``benchmark.yml`` run on
-##     the default branch). In a fresh checkout the ``gh-pages`` head is either
-##     absent or seeded with only ``.nojekyll`` + ``README.md``. Satisfying it
-##     depends on out-of-band git-ref state (not on any source file the recipe
-##     builds), so modelling it would make the closure pass or fail on ambient
-##     repository topology rather than on a reproducible artifact — excluded,
-##     not faked.
-##
 ## (A previously-flagged second red — ``test_textual_compat``'s
 ## ``m23_progress_gradient`` snapshot mismatch — was a genuine STALE golden:
 ## the port's ``barColor`` (``#99dd55``) is now correctly threaded through the
@@ -270,6 +251,9 @@ import repro_dsl_stdlib/foreign_env
 # the exit-0 verification this corpus needs — Nim ``unittest`` prints per-suite
 # results and exits non-zero on failure.
 import ct_test_nim_unittest
+# ``ar`` is not among the automatically imported tool wrappers.
+import repro_dsl_stdlib/packages/binutils
+import repro_dsl_stdlib/operations/pinned_fetch
 
 # Capacity-1 pool name that serialises the real-pty M9 tests (see the
 # real-pty note in the module docstring).
@@ -301,8 +285,9 @@ proc spec(stem: string; realPty = false;
     runtimeInputs: runtimeInputs, mutableGitState: mutableGitState,
     compilerLocality: compilerLocality)
 
-# Complete 158-file Justfile ``tests`` corpus, including genuine repo-state
-# baseline failure until an authorized real measured dev baseline is published.
+# The complete Justfile ``tests`` corpus: one entry per file, 162 today.
+# A test added to the Justfile needs an entry here too, or the repro CI
+# legs never build or run it.
 const tuiTestSpecs: seq[TuiTestSpec] = @[
   # ---- M0 renderer / cell primitives ----
   spec("test_renderer_concept_conformance"),
@@ -329,6 +314,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_grapheme_width_emoji_zwj"),
   spec("test_sgr_minimal_transition"),
   spec("test_sgr_truecolor"),
+  spec("test_sgr_underline_color"),
   spec("test_content_word_wrap_grapheme_aware"),
   spec("test_ambiguous_width_default_narrow"),
   spec("test_content_basics"),
@@ -414,6 +400,8 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_windows_driver_ctrl_c_clean_exit"),
   spec("test_windows_driver_alt_screen"),
   spec("test_windows_driver_vt_input"),
+  # The key-record decoder is pure Nim and runs on every host.
+  spec("test_windows_key_decoder"),
   # ---- widgets ----
   spec("test_static_borders_real_cells"),
   spec("test_label_rich_text_wraps"),
@@ -495,6 +483,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # ---- web driver ----
   spec("test_web_driver_byte_parity"),
   spec("test_web_driver_packet_roundtrip"),
+  spec("test_web_driver_caps_declaration"),
   # ---- demos ----
   spec("test_demos_compile_and_run"),
   # Nine additional original Justfile cases missing from the old143 graph.
@@ -513,9 +502,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # and is not cached.
   spec("test_threads_off_umbrella", compilerLocality = true,
        runtimeInputs = @["src", "tests/fixtures/threads_off", "config.nims"]),
-  # Runtime Git admin state is monitored and never cached as Nim source.
-  spec("test_m24_gh_pages_branch_exists", mutableGitState = true,
-       runtimeInputs = @[".git", ".github/workflows/benchmark.yml"]),
+  # Reads the committed benchmark workflow; no repository state.
+  spec("test_m24_benchmark_publishing_contract",
+       runtimeInputs = @[".github/workflows/benchmark.yml"]),
   # ---- the async primitive and the loading boundary ----
   spec("test_worker_stream"),
   spec("test_loading_boundary_conformance"),
@@ -551,20 +540,6 @@ package isonim_tui:
   # POSIX keeps the toolchain supplied by the captured Nix development shell.
   defaultToolProvisioning(when defined(windows): "tarball" else: "path")
 
-  # CI clones these siblings beside the checkout (.github/sibling-repos), and
-  # the clone actions resolve each one from the committed lock, so the lock
-  # must pin them. No build edge declares them with `uses:`: they reach the
-  # build through `paths:` and the Justfile, so they are pinned, not used.
-  pinned:
-    "TermAssert"
-    "TermAssertClient"
-    "isonim-examples"
-    "nim-faststreams"
-    "nim-libvterm"
-    "nim-stew"
-    "tree-sitter-aiken"
-    "tree-sitter-nim"
-
   uses:
     # Toolchain floor — the PATH-resolvable binaries the build needs. ``nim``
     # compiles every test binary (the ``buildNimUnittest.build`` edges below,
@@ -578,8 +553,10 @@ package isonim_tui:
       "clang"
     else:
       "gcc >=12"
-    # ``test_m24_gh_pages_branch_exists`` runs ``git`` against the live
-    # repository state; its execute action records git's tool identity.
+    # A test declared with ``mutableGitState`` runs ``git`` against the live
+    # repository state, and its execute action records git's tool identity.
+    # No test is declared that way at present; the option and this floor
+    # are kept so one can be without touching the toolchain.
     "git >=2"
 
     # The four landed sibling Nim-library producers this repo consumes from
@@ -593,6 +570,47 @@ package isonim_tui:
     "nim-pty"         # library nim_pty (real-pty driver tests, M9)
     "nim-everywhere"  # library nim_everywhere (isonim's platform seam)
 
+    # The grammar archive producer (``isonim-tui.grammars.*`` below): the
+    # compiler above builds the grammars' committed C sources and ``ar``
+    # archives them. No grammar is generated, so neither the tree-sitter
+    # CLI nor node is needed on any platform.
+    "ar"
+
+  # Siblings this repo needs at a locked revision but does not consume
+  # through ``uses:``. CI's ``setup-dev-env`` step clones every name in
+  # ``.github/sibling-repos`` at the revision ``repro.lock`` records, and it
+  # refuses a name the lock does not pin. Each one below is recorded as a
+  # plain lock entry; its own ``repro.nim`` is never compiled into this
+  # recipe and its own dependencies are not added to this lock. A ``uses:``
+  # edge would do more than that: it builds the sibling from source and
+  # folds its whole dependency closure into this lock. Each name says why it
+  # is pinned here rather than used.
+  pinned:
+    # The real-terminal suite (``just test-real-terminal`` and
+    # ``just test-cross-emulator``, through ``tests/real_terminal/config.nims``).
+    # No edge of this recipe models that suite (see "Not modelled" above),
+    # so nothing in this recipe reads these three trees.
+    "TermAssert"
+    "TermAssertClient"
+    "nim-libvterm"
+    # The two status-im trees on every test compile's ``--path:``
+    # (``basePaths`` below). They have no ``repro.nim``, so there is no
+    # producer for a ``uses:`` edge to build. The compile actions read them
+    # as plain source paths.
+    "nim-faststreams"
+    "nim-stew"
+    # The ``task_app`` sources four test specs read through ``extraPaths``
+    # and ``runtimeInputs``. A ``uses:`` edge is wrong here: isonim-examples
+    # itself ``uses: "isonim-tui"``, and its library exports no ``src/``
+    # root (see "Why ``paths:``" above).
+    "isonim-examples"
+    # The committed grammar C sources that the ``isonim-tui.grammars.*``
+    # edges compile into the grammar archive. tree-sitter-aiken has no
+    # ``repro.nim``, and tree-sitter-nim's exports no library, so neither
+    # has a producer edge.
+    "tree-sitter-aiken"
+    "tree-sitter-nim"
+
   # Library declaration — the ``src/`` tree is importable when this package
   # is consumed via ``uses: "isonim-tui"`` (e.g. the isonim-examples
   # ``task_app`` composition roots in PASS 2). The umbrella is
@@ -603,6 +621,114 @@ package isonim_tui:
   build:
     # Serial pool for the M9 real-pty tests (capacity 1 — see docstring).
     discard buildPool(serialPool, 1)
+
+    proc compileGrammarC(source, output: string; includeDirs: seq[string];
+                         optimization: string; pic: bool; actionId: string;
+                         after: seq[BuildActionDef] = @[]): BuildActionDef =
+      ## One C compile of the grammar archive, through the C compiler this
+      ## recipe's ``uses:`` declares for the platform: clang on macOS, gcc
+      ## elsewhere (Windows included). Each typed compiler wrapper is in scope
+      ## only on the platforms that declare it, so the choice is made here,
+      ## once, rather than at every call site.
+      when defined(macosx):
+        clang(source = source, output = output, compileOnly = true, pic = pic,
+          optimization = optimization, includeDirs = includeDirs,
+          after = after, actionId = actionId)
+      else:
+        gcc(source = source, output = output, compileOnly = true, pic = pic,
+          optimization = optimization, includeDirs = includeDirs,
+          after = after, actionId = actionId)
+
+    # ---- The tree-sitter grammar archive ---------------------------------
+    #
+    # ``src/isonim_tui/syntax/treesitter_ffi.nim`` links
+    # ``build/grammars/libisonim_tui_grammars.a`` and then the tree-sitter
+    # runtime. The archive holds the Nim grammar (tree-sitter-nim's
+    # committed, generated ``src/parser.c`` -- ABI 15 -- and its
+    # hand-written ``src/scanner.c``) and the Aiken grammar
+    # (tree-sitter-aiken's committed ``src/parser.c``, ABI 14). Both grammar
+    # repositories are siblings, declared in ``.github/sibling-repos`` and
+    # pinned by ``repro.lock``; their files are read, never written.
+    #
+    # These are typed edges, not a script, so that a grammar change rebuilds
+    # the archive, every compile that links it depends on it, and each
+    # step's reads are monitored as its own. The ``grammars`` recipe in the
+    # Justfile builds the same objects for the ``just`` path; keep the two
+    # in step until that path is retired. ``-O0 -fPIC`` as there: the
+    # generated tables have no hot loops of their own, and -O0 is the
+    # fastest to compile.
+    #
+    # The RUNTIME (``-ltree-sitter``) for every test build here is built from
+    # tree-sitter's own 0.25.10 source, pinned by sha256, into
+    # ``build/tree-sitter-runtime/libtree-sitter.a`` (see ``tsRuntime*``
+    # below), on every platform. A declared edge, rather than whatever
+    # ``libtree-sitter`` a host or dev shell happens to have: the hermetic
+    # action environment has none, and on Windows no package provides one.
+    # It is the version the dev shell's library has, which is what the
+    # ``just`` path links.
+    const grammarDir = "build/grammars"
+    const tsNimSrc = "../tree-sitter-nim/src"
+    const tsAikenSrc = "../tree-sitter-aiken/src"
+    let tsNimParser = compileGrammarC(
+      source = tsNimSrc & "/parser.c",
+      output = grammarDir & "/ts_nim_parser.o",
+      includeDirs = @[tsNimSrc], optimization = "0", pic = true,
+      actionId = "isonim-tui.grammars.compile_nim_parser")
+    let tsNimScanner = compileGrammarC(
+      source = tsNimSrc & "/scanner.c",
+      output = grammarDir & "/ts_nim_scanner.o",
+      includeDirs = @[tsNimSrc], optimization = "0", pic = true,
+      actionId = "isonim-tui.grammars.compile_nim_scanner")
+    let tsAikenParser = compileGrammarC(
+      source = tsAikenSrc & "/parser.c",
+      output = grammarDir & "/ts_aiken_parser.o",
+      includeDirs = @[tsAikenSrc], optimization = "0", pic = true,
+      actionId = "isonim-tui.grammars.compile_aiken_parser")
+    let archiveObjects = @[tsNimParser, tsNimScanner, tsAikenParser]
+    var archiveObjectPaths: seq[string]
+    for o in archiveObjects: archiveObjectPaths.add o.outputs[0]
+    let grammarArchive = ar(
+      modifiers = "rcs",
+      archive = grammarDir & "/libisonim_tui_grammars.a",
+      objects = archiveObjectPaths,
+      after = archiveObjects,
+      actionId = "isonim-tui.grammars.archive")
+    # The tree-sitter runtime from pinned source. Upstream builds it as the
+    # single translation unit ``lib/src/lib.c`` with ``lib/include`` and
+    # ``lib/src`` on the include path
+    # (https://github.com/tree-sitter/tree-sitter/blob/v0.25.10/Makefile).
+    # The tag archive is fetched and verified by a typed pinned-fetch edge
+    # into ``build/tree-sitter-runtime/src``; nothing is taken from PATH or
+    # from a system library directory.
+    const tsRuntimeDir = "build/tree-sitter-runtime"
+    const tsRuntimeSrc = tsRuntimeDir & "/src"
+    const tsRuntimeInclude = tsRuntimeSrc & "/lib/include"
+    let tsRuntimeFetch = emitPinnedFetchAction(activeProviderProjectRoot(),
+      "isonim-tui", PinnedArchive(
+        name: "tree-sitter-0.25.10",
+        url: "https://github.com/tree-sitter/tree-sitter/archive/refs/tags/v0.25.10.tar.gz",
+        sha256: "ad5040537537012b16ef6e1210a572b927c7cdc2b99d1ee88d44a7dcdc3ff44c",
+        kind: pakTarball, stripComponents: 1),
+      activeProviderProjectRoot() / tsRuntimeSrc)
+    let tsRuntimeObj = compileGrammarC(
+      source = tsRuntimeSrc & "/lib/src/lib.c",
+      output = tsRuntimeDir & "/lib.o",
+      includeDirs = @[tsRuntimeInclude, tsRuntimeSrc & "/lib/src"],
+      optimization = "2", pic = true,
+      after = @[tsRuntimeFetch],
+      actionId = "isonim-tui.tree_sitter_runtime.compile")
+    let tsRuntimeArchive = ar(
+      modifiers = "rcs",
+      archive = tsRuntimeDir & "/libtree-sitter.a",
+      objects = @[tsRuntimeObj.outputs[0]],
+      after = @[tsRuntimeObj],
+      actionId = "isonim-tui.tree_sitter_runtime.archive")
+    # Every test build compiles against the runtime's headers and links it:
+    # ``treesitter_ffi.nim`` passes ``-ltree-sitter``, which the ``-L`` here
+    # resolves to the archive above.
+    let tsRuntimePassC = @["-I" & activeProviderProjectRoot() / tsRuntimeInclude]
+    let tsRuntimePassL = @["-L" & activeProviderProjectRoot() / tsRuntimeDir]
+    discard collect("grammars", @[grammarArchive, tsRuntimeArchive])
 
     # Two-edge test template (Package-Model.md §"The test template"): one
     # compile BUILD edge + one EXECUTE edge per test file. BUILD halves
@@ -628,10 +754,16 @@ package isonim_tui:
     for s in tuiTestSpecs:
       let source = "tests/" & s.stem & ".nim"
       let binary = "build/test-bin/" & s.stem
-      # ``-lutil`` on Linux for the real-pty tests (glibc splits
-      # ``openpty``/``forkpty`` into ``libutil``); other tests need no
-      # extra link flag.
-      let extraPassL = if s.realPty: @["-lutil"] else: newSeq[string]()
+      # ``-lutil`` on Linux only, for the real-pty tests: glibc splits
+      # ``openpty``/``forkpty`` into ``libutil``, while macOS keeps them in
+      # libSystem and Windows has neither (those tests skip there, and
+      # mingw has no ``libutil`` to link). nim-pty's own recipe gates it
+      # the same way. Other tests need no extra link flag.
+      let extraPassL =
+        when defined(linux):
+          (if s.realPty: @["-lutil"] else: newSeq[string]())
+        else:
+          newSeq[string]()
 
       # The modelled PASS-2 ``task_app`` byte-identity test appends
       # ``../isonim-examples`` via ``s.extraPaths``; every other edge uses
@@ -644,7 +776,8 @@ package isonim_tui:
         defines = @["release"],
         paths = paths,
         mm = "orc",
-        extraPassL = extraPassL,
+        extraPassC = tsRuntimePassC,
+        extraPassL = extraPassL & tsRuntimePassL,
         actionId = "isonim-tui.test_build." & s.stem,
         cacheable = not s.compilerLocality,
         dependencyPolicy = (if s.compilerLocality: automaticMonitorPolicy()
@@ -652,7 +785,10 @@ package isonim_tui:
         # ``src`` + the nimble file are declared inputs so the monitor tracks
         # the transitively imported ``src/isonim_tui/**`` module tree.
         extraInputs = @["src", "tests", "config.nims", "isonim_tui.nimble"] &
-          (if s.mutableGitState: @[] else: s.runtimeInputs))
+          (if s.mutableGitState: @[] else: s.runtimeInputs),
+        # Every test links the grammar archive through
+        # ``treesitter_ffi.nim``'s ``{.passl.}``.
+        after = @[grammarArchive, tsRuntimeArchive])
       testBuildActions.add(edge.action)
 
       # ``registerImplicitName = false``: the BUILD edge already owns the

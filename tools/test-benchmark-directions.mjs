@@ -23,8 +23,8 @@ const tagged = [...channels.smaller, ...channels.bigger];
 const copy = value => structuredClone(value);
 const tuples = values => values.map(({name, unit, value}) => ({name, unit, value})).sort((a,b) => a.name.localeCompare(b.name));
 
-test('twenty genuine tuples conserved across sixteen smaller and four bigger channels', () => {
-  assert.equal(channels.smaller.length, 16);
+test('twenty-one genuine tuples conserved across seventeen smaller and four bigger channels', () => {
+  assert.equal(channels.smaller.length, 17);
   assert.equal(channels.bigger.length, 4);
   assert.deepEqual(tuples(tagged), tuples(raw));
   assert.deepEqual(packageMeasurements(descriptors, tagged), channels);
@@ -92,7 +92,7 @@ const fixture = callback => {
   } finally { fs.rmSync(owned, {recursive:true}); }
 };
 test('publication verifier preserves complete genuine tuples and historical records', () => fixture(f => {
-  assert.deepEqual(verifyPublication(f.repo, source, f.parent, f.small, f.big).counts, [16,4]);
+  assert.deepEqual(verifyPublication(f.repo, source, f.parent, f.small, f.big).counts, [17,4]);
 }));
 for (const [name, mutate, diagnostic] of [
   ['wrong data source', f => {}, undefined],

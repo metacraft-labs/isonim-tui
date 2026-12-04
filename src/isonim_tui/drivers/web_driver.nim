@@ -54,6 +54,8 @@ import ../cells
 import ../events
 import ../text/ansi
 import ./driver
+import ./event_channel
+import ./stop_flag
 
 # ---------------------------------------------------------------------------
 # Wire-format helpers — packet framing
@@ -300,27 +302,12 @@ proc decodeInputPacket*(payload: string): events.TerminalEvent =
 # Inter-thread event queue
 # ---------------------------------------------------------------------------
 
-type
-  EventChannel = object
-    chan: Channel[events.TerminalEvent]
+# `EventChannel` is shared with the other threaded drivers
+# (`./event_channel`); it owns the channel and releases it on destruction.
 
-proc initEventChannel(ch: var EventChannel) =
-  open(ch.chan)
-
-proc pushEvent(ch: var EventChannel; ev: events.TerminalEvent) =
-  ch.chan.send(ev)
-
-proc drainAll(ch: var EventChannel): seq[events.TerminalEvent] =
-  result = @[]
-  while true:
-    let (got, ev) = ch.chan.tryRecv()
-    if not got: break
-    result.add ev
+# The reader thread's exit request is a `StopFlag` (`./stop_flag`).
 
 type
-  StopFlag = object
-    value: bool
-
   CapsSlot = object
     ## The last `caps|` declaration's JSON body, written by the reader
     ## thread and read by the app's.
@@ -331,7 +318,7 @@ type
   ReaderArgs = object
     inputFd: cint
     chan: ptr EventChannel
-    stopRequested: ptr bool
+    stopRequested: ptr StopFlag
     caps: ptr CapsSlot
 
 # ---------------------------------------------------------------------------
@@ -403,7 +390,7 @@ proc newWebDriver*(cols, rows: int;
 proc readerLoop(args: ptr ReaderArgs) {.thread, nimcall.} =
   var parser = initPacketParser()
   var buf: array[4096, byte]
-  while not args.stopRequested[]:
+  while not args.stopRequested.requested:
     var rs: TFdSet
     FD_ZERO(rs)
     FD_SET(args.inputFd, rs)
@@ -411,7 +398,7 @@ proc readerLoop(args: ptr ReaderArgs) {.thread, nimcall.} =
     tv.tv_sec = posix.Time(0)
     tv.tv_usec = posix.Suseconds(50_000)
     let n = posix.select(args.inputFd + 1, addr rs, nil, nil, addr tv)
-    if args.stopRequested[]: break
+    if args.stopRequested.requested: break
     if n <= 0:
       if n == -1:
         let e = osLastError()
@@ -466,11 +453,11 @@ proc start*(d: WebDriver) =
       "WebDriver.start: already started (state=" &
         $d.lifecycleState & ")")
   d.lifecycleState = dsStarting
-  d.stopFlag.value = false
+  d.stopFlag.clear()
   d.readerArgs = ReaderArgs(
     inputFd: d.inputFd,
     chan: addr d.channel,
-    stopRequested: addr d.stopFlag.value,
+    stopRequested: addr d.stopFlag,
     caps: addr d.capsSlot)
   createThread(d.readerThread, readerLoop, addr d.readerArgs)
   d.readerSpawned = true
@@ -480,7 +467,7 @@ proc stop*(d: WebDriver) =
   if d.lifecycleState == dsStopped: return
   d.lifecycleState = dsStopping
   if d.readerSpawned:
-    d.stopFlag.value = true
+    d.stopFlag.request()
     joinThread(d.readerThread)
     d.readerSpawned = false
   d.lifecycleState = dsStopped

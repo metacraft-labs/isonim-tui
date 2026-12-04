@@ -30,6 +30,11 @@
     "direction": "bigger"
   },
   {
+    "name": "DataTable initial paint",
+    "unit": "ms",
+    "direction": "smaller"
+  },
+  {
     "name": "Single-cell mutation byte volume",
     "unit": "bytes",
     "direction": "smaller"

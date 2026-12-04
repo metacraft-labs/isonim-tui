@@ -4,10 +4,9 @@ name: CI (reprobuild)
 # deterministic dev env through reprobuild instead of `nix develop` or
 # `env.ps1`. Runs alongside the existing `ci.yml` (`nix`) and any
 # `windows-build.yml` (`windows-diy`) entries so regressions in either
-# of the older paths still gate merges — see
-# `codetracer-specs/Repo-Requirements.md` §2.9 and
-# `metacraft-dev-guidelines/policies/ci-shared-dev-env.md` §4 for the
-# rollout shape.
+# of the older paths still gate merges. The reprobuild path is meant to
+# replace the others once it has run green beside them for long enough;
+# until then it is additive and the older paths stay authoritative.
 #
 # The `setup-dev-env` composite action accepts `env-flavor: reprobuild`
 # (target state per the policy). When the action's reprobuild branch
@@ -38,20 +37,31 @@ jobs:
         include:
           - os: linux
             arch: x64
+            timeout: 360
             runner: [self-hosted, linux, x64]
           - os: linux
             arch: arm64
+            timeout: 240
             runner: [self-hosted, linux, arm64]
           - os: macos
             arch: arm64
+            timeout: 120
             runner: [self-hosted, macos, arm64]
           - os: windows
             arch: x64
+            timeout: 360
             runner: [self-hosted, windows, x64]
           - os: windows
             arch: arm64
+            timeout: 360
             runner: [self-hosted, windows, arm64]
     runs-on: ${{ matrix.runner }}
+    # A hung job must not hold a scarce runner for GitHub's 6-hour default. No leg has completed
+    # yet, so each value is sized from the longest run that was still making progress before it
+    # failed (jobs API, through b5e896e, 2026-11-22): linux-x64 155 min, linux-arm64 19,
+    # macos-arm64 68, windows-x64 222, windows-arm64 152. Margins are wide because a complete
+    # build and test runs past those points.
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v4
 
