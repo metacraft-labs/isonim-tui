@@ -75,8 +75,16 @@ jobs:
           path: test-logs/
           retention-days: 30
 
+  # `just build` and `just test` are `repro build` and `repro test`, which the
+  # `CI (reprobuild)` workflow runs. This job runs the Justfile's `tests` list
+  # at the orc release, debug and danger points and the native-HMR suites
+  # directly in the nix dev shell, through `just test-matrix`: the matrix
+  # `just test` ran before. It stays until the `CI (reprobuild)` lane passes,
+  # and is removed then as a duplicate of its `repro test` step. Heavy
+  # commands take a RunQuota lease through the Justfile's `{{rq}}` prefix
+  # where the runner has RunQuota.
   test:
-    name: Test (orc/release/threads:on) (${{ join(matrix.runner, '-') }})
+    name: Test (orc/release+debug+danger/threads:on + HMR) (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false
       matrix:
@@ -112,7 +120,7 @@ jobs:
           gh-token: ${{ steps.app-token.outputs.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
-      - run: dev-exec just test
+      - run: dev-exec just test-matrix
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -343,6 +351,8 @@ jobs:
           path: test-logs/
           retention-days: 30
 
+  # The same `just test-matrix` as the `test` job, and kept for the same
+  # reason: until the `CI (reprobuild)` lane passes on macOS.
   test-macos:
     name: Test (macOS)
     runs-on: [self-hosted, macos, arm64]
@@ -376,7 +386,7 @@ jobs:
           gh-token: ${{ steps.app-token.outputs.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
-      - run: dev-exec just test
+      - run: dev-exec just test-matrix
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -525,4 +535,4 @@ jobs:
           gh-token: ${{ steps.app-token.outputs.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
-      - run: nix build .#default
+      - run: dev-exec just nix-build

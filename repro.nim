@@ -1,15 +1,30 @@
-## Complete TUI corpus: all 158 Justfile ``tests`` files are modeled.
-## Historical rollout notes below describe the earlier143 subset and its now
-## corrected exclusions; they are not current acceptance exceptions.
-## Current source/runtime binding is specified in owning
-## Tui-CI-Source-Closure-and-Corpus-Restoration.md and
-## Tui-Baseline-Runtime-Graph-Binding.md. All existing actions/flags/platform
-## guards remain; the fourteen missing cases are restored, with real runtime
-## inputs and uncached mutable Git baseline execution. The three cases
-## ``agents`` added to the Justfile after that restoration
-## (``test_compositor_ambiguous_width_policy``,
-## ``test_compositor_grapheme_continuation``, ``test_event_propagation``)
-## are modeled too.
+## Complete TUI corpus: every suite in the ``Justfile``'s ``tests`` list is
+## modelled, in each of the three profiles the former ``just test`` ran.
+## Historical rollout notes below describe earlier, smaller subsets and their
+## since-corrected exclusions; they are not current acceptance exceptions.
+## All existing actions/flags/platform guards remain.
+##
+## **This graph is what ``just build`` and ``just test`` run** (they are
+## ``repro build`` and ``repro test``, so every compile and every test run
+## takes a RunQuota lease through the engine). It therefore carries every leg
+## the direct recipes ran, and must keep doing so:
+##
+## * ``just test`` was ``test-orc`` + ``test-hmr``: ``_matrix orc release
+##   on``, ``_matrix orc debug on`` and ``_matrix orc danger on`` over the
+##   ``Justfile``'s ``tests`` list, then the two native-HMR suites
+##   (``test_native_hmr_tui``, ``test_tui_reconciler_identity``) with
+##   ``-d:isonimHmr`` at the release point. Every suite in ``tuiTestSpecs``
+##   has a build/execute pair per profile (``matrixProfiles`` below): the
+##   release pair keeps the binary ``build/test-bin/<stem>`` and its action
+##   ids, debug and danger add ``_debug`` / ``_danger`` to both. The HMR
+##   suites are ``hmrSuites``.
+## * ``just build`` was ``grammars`` and then a release compile of every
+##   suite. The graph's ``isonim-tui.grammars.*`` edges build the same
+##   grammar archive, and every compile runs after them.
+## * The style gate (``--styleCheck:usages --styleCheck:error``, the
+##   ``Justfile``'s ``nim-flags``) is not a flag of the typed ``nim c``
+##   calls, so it lives in ``config.nims``, which every compile in this graph
+##   reads.
 ##
 ## Reprobuild project file for isonim-tui.
 ##
@@ -97,20 +112,16 @@
 ##   ``repro build test`` / ``repro test`` materialise the runnable closure
 ##   (each execute edge transitively depends on its build edge).
 ##
-## **Compile profile.** Each edge reproduces the repo's DEFAULT matrix point
-## — ``just test`` → ``test-orc`` → ``nim c … --mm:orc -d:release
-## --threads:on`` (``Justfile`` ``_matrix orc release on`` + ``nim-flags``).
-## ``--mm:orc`` via ``mm:``; ``-d:release`` via ``defines:``; ``--threads:on``
-## via ``threadsOn`` (the wrapper default). ``paths = @["src", "tests",
+## **Compile profile.** Each edge reproduces one point of the ``Justfile``'s
+## ``_matrix`` — ``nim c … --mm:orc -d:<profile> --threads:on`` with
+## ``nim-flags``. ``--mm:orc`` via ``mm:``; ``-d:release`` / ``-d:debug`` /
+## ``-d:danger`` via ``defines:``; ``--threads:on`` via ``threadsOn`` (the
+## wrapper default). ``paths = @["src", "tests",
 ## "../nim-faststreams", "../nim-stew"]`` supplies this repo's own two roots
 ## plus the two THIRD-PARTY status-im trees; the FOUR sibling ``src`` roots
 ## (isonim / nim-termctl / nim-pty / nim-everywhere) are threaded off the
 ## ``uses:`` ``nimPathDirs`` channel, not spelled here. The ``--styleCheck``
-## / ``--skipParentCfg`` / ``--skipUserCfg`` switches from ``nim-flags`` are
-## style/hermeticity flags that don't affect the produced binary and aren't
-## part of the typed ``nim c`` surface, so they're omitted — the engine
-## compile is already hermetic and the corpus compiles + runs identically
-## without them (style-check hints are non-fatal, per the task charter).
+## gate comes from ``config.nims`` (see the top of this file).
 ##
 ## **Real-pty serialisation (M9).** The five ``test_posix_driver_*`` tests
 ## fork a child + open a real pty. Run in parallel with the whole corpus
@@ -138,7 +149,7 @@
 ## needs TermAssert + a real pty/libvterm/X11 stack) → no edge. The charter
 ## matrix / sanitizer / valgrind recipes (``test-arc`` / ``test-asan`` / …)
 ## are alternate configurations of the SAME test list, not additional tests
-## → the single default matrix point stands in for them.
+## → the three orc points ``just test`` ran stand in for them.
 ##
 ## ==========================================================================
 ## PASS-2 — isonim-examples landed: 1 task_app test modelled, 3 still deferred
@@ -237,7 +248,7 @@
 ## ``uses:`` declarations to resolve at all ("typed tool provisioning is
 ## required for uses declarations").
 
-import std/os
+import std/[os, strutils]
 import repro_project_dsl
 import repro_dsl_stdlib/foreign_env
 
@@ -285,9 +296,11 @@ proc spec(stem: string; realPty = false;
     runtimeInputs: runtimeInputs, mutableGitState: mutableGitState,
     compilerLocality: compilerLocality)
 
-# The complete Justfile ``tests`` corpus: one entry per file, 162 today.
-# A test added to the Justfile needs an entry here too, or the repro CI
-# legs never build or run it.
+# The complete Justfile ``tests`` corpus: one entry per file. Keep it equal
+# to that list: the ``static:`` check after it fails this recipe when a suite
+# is in one and not in the other, because a suite missing here would silently
+# lose all three of the runs ``just test`` gives it, and the repro CI legs
+# would never build or run it.
 const tuiTestSpecs: seq[TuiTestSpec] = @[
   # ---- M0 renderer / cell primitives ----
   spec("test_renderer_concept_conformance"),
@@ -434,6 +447,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_palette_open_search_run"),
   # ---- datatable ----
   spec("test_datatable_virtualisation_perf"),
+  # Imports the benchmark gate's decision procedure from outside ``src`` and
+  # ``tests``; ``runtimeInputs`` also declares it on the BUILD edge.
+  spec("test_check_thresholds_isolated",
+       runtimeInputs = @["benchmarks/check_thresholds.nim"]),
   spec("test_datatable_sort_keyboard"),
   spec("test_datatable_selection"),
   spec("test_datatable_snapshot_coverage"),
@@ -524,6 +541,48 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_log_viewer_reactive"),
   spec("test_task_app_demo_reactive"),
 ]
+
+proc justfileTestStems(justfile: string): seq[string] =
+  ## The stems of the ``tests := "..."`` list of the ``Justfile`` text.
+  for line in justfile.splitLines:
+    if line.startsWith("tests := \""):
+      for word in line["tests := \"".len .. ^2].splitWhitespace:
+        doAssert word.startsWith("tests/") and word.endsWith(".nim"),
+          "unexpected entry in the Justfile's tests list: " & word
+        result.add(word["tests/".len .. ^(".nim".len + 1)])
+  doAssert result.len > 0, "the Justfile has no `tests := \"...\"` line"
+
+static:
+  # ``tuiTestSpecs`` and the ``Justfile``'s ``tests`` list name the same
+  # suites, each once. ``just test`` runs this graph, so a suite that only
+  # the ``Justfile`` lists would otherwise drop out of it unnoticed.
+  let listed = justfileTestStems(staticRead("Justfile"))
+  var modelled: seq[string] = @[]
+  for s in tuiTestSpecs:
+    doAssert s.stem notin modelled, "tuiTestSpecs names " & s.stem & " twice"
+    modelled.add(s.stem)
+  for stem in listed:
+    doAssert stem in modelled, "the Justfile's tests list names " & stem &
+      ", which tuiTestSpecs does not model"
+  for stem in modelled:
+    doAssert stem in listed, "tuiTestSpecs models " & stem &
+      ", which is not in the Justfile's tests list"
+
+# The three ``_matrix`` points the former ``just test`` (``test-orc``) ran
+# over the ``Justfile``'s ``tests`` list: ``-d:<define>`` and the suffix of
+# the binary and action ids. ``release`` keeps the ids and binaries this graph
+# has always had.
+const matrixProfiles = [
+  (define: "release", suffix: ""),
+  (define: "debug", suffix: "_debug"),
+  (define: "danger", suffix: "_danger"),
+]
+
+# The suites the former ``just test`` ran in ``test-hmr``: not in the
+# ``tests`` list because each requires ``-d:isonimHmr`` (without it
+# ``isonim/native/hmr`` has no registry, and the file refuses to compile),
+# at the release point.
+const hmrSuites = ["test_native_hmr_tui", "test_tui_reconciler_identity"]
 
 package isonim_tui:
   devEnv:
@@ -746,9 +805,19 @@ package isonim_tui:
     var testBuildActions: seq[BuildActionDef] = @[]
     var testExecuteActions: seq[BuildActionDef] = @[]
 
-    for s in tuiTestSpecs:
+    # Every suite at every ``matrixProfiles`` point, then the HMR suites at
+    # the release point with ``-d:isonimHmr``.
+    var testPoints: seq[tuple[spec: TuiTestSpec, define, suffix: string]] = @[]
+    for profile in matrixProfiles:
+      for s in tuiTestSpecs:
+        testPoints.add((s, profile.define, profile.suffix))
+    for stem in hmrSuites:
+      testPoints.add((spec(stem), "release isonimHmr", ""))
+
+    for point in testPoints:
+      let s = point.spec
       let source = "tests/" & s.stem & ".nim"
-      let binary = "build/test-bin/" & s.stem
+      let binary = "build/test-bin/" & s.stem & point.suffix
       # ``-lutil`` on Linux only, for the real-pty tests: glibc splits
       # ``openpty``/``forkpty`` into ``libutil``, while macOS keeps them in
       # libSystem and Windows has neither (those tests skip there, and
@@ -768,12 +837,12 @@ package isonim_tui:
       let edge = buildNimUnittest.build(
         source = source,
         binary = binary,
-        defines = @["release"],
+        defines = point.define.splitWhitespace,
         paths = paths,
         mm = "orc",
         extraPassC = tsRuntimePassC,
         extraPassL = extraPassL & tsRuntimePassL,
-        actionId = "isonim-tui.test_build." & s.stem,
+        actionId = "isonim-tui.test_build." & s.stem & point.suffix,
         cacheable = not s.compilerLocality,
         dependencyPolicy = (if s.compilerLocality: automaticMonitorPolicy()
                             else: defaultDependencyPolicy()),
@@ -789,17 +858,18 @@ package isonim_tui:
       # ``registerImplicitName = false``: the BUILD edge already owns the
       # binary basename as the implicit target name; the explicit ``actionId``
       # is the execute edge's selector (two-edge shape). The real-pty tests
-      # route through the capacity-1 serial pool.
+      # route through the capacity-1 serial pool in every profile.
+      let executeId = "isonim-tui.test_execute." & s.stem & point.suffix
       let executeEdge =
         if s.realPty:
           edge.testBinary.run(
-            actionId = "isonim-tui.test_execute." & s.stem,
+            actionId = executeId,
             pool = serialPool,
             extraInputs = s.runtimeInputs,
             registerImplicitName = false)
         else:
           edge.testBinary.run(
-            actionId = "isonim-tui.test_execute." & s.stem,
+            actionId = executeId,
             extraInputs = s.runtimeInputs,
             cacheable = not (s.mutableGitState or s.compilerLocality),
             registerImplicitName = false)
