@@ -44,7 +44,7 @@
 ## When run via `nix develop --command just test-cross-emulator` all
 ## five binaries are present and the tests execute for real.
 
-import std/[unittest, os, osproc, strutils, times]
+import std/[unittest, os, osproc, strutils, times, monotimes]
 
 import ./test_helpers
 
@@ -99,11 +99,54 @@ proc capturePane(sock, name: string): string =
 proc killTmux(sock: string) =
   discard execCmdEx("tmux -L " & sock & " kill-server 2>/dev/null")
 
+proc descendants(pid: int): seq[int] =
+  ## Every live descendant of `pid`, children before grandchildren, read
+  ## with `pgrep -P` one generation at a time.
+  var frontier = @[pid]
+  while frontier.len > 0:
+    var next: seq[int] = @[]
+    for parent in frontier:
+      let (output, code) = execCmdEx("pgrep -P " & $parent)
+      if code != 0: continue
+      for line in output.splitLines:
+        let s = line.strip
+        if s.len == 0: continue
+        try:
+          let child = parseInt(s)
+          result.add child
+          next.add child
+        except ValueError:
+          discard
+    frontier = next
+
 proc killProcess(pid: int) =
+  ## Stop the spawned `xvfb-run` and everything under it: Xvfb, the
+  ## emulator, and whatever the emulator started.
+  ##
+  ## The tree is collected BEFORE anything is signalled. Killing `xvfb-run`
+  ## first (as this used to) reparents its Xvfb child at once, so a
+  ## `pkill -P <pid>` afterwards matched nothing and one Xvfb per emulator
+  ## outlived the test. Descendants are signalled before the wrapper, then
+  ## anything that ignored SIGTERM gets SIGKILL after a short grace.
   if pid <= 0: return
+  let tree = descendants(pid)
+  for child in tree:
+    discard execCmdEx("kill " & $child & " 2>/dev/null")
   discard execCmdEx("kill " & $pid & " 2>/dev/null")
-  # Also clean up any stray Xvfb the xvfb-run wrapper spawned.
-  discard execCmdEx("pkill -P " & $pid & " 2>/dev/null")
+  let deadline = getMonoTime() + initDuration(seconds = 3)
+  # The wrapper itself is this process's child: the caller reaps it with
+  # `waitForExit`, so only its descendants are waited for here.
+  var alive = tree
+  while alive.len > 0 and getMonoTime() < deadline:
+    var still: seq[int] = @[]
+    for p in alive:
+      # `kill -0` succeeds while the process exists.
+      if execCmdEx("kill -0 " & $p & " 2>/dev/null").exitCode == 0:
+        still.add p
+    alive = still
+    if alive.len > 0: sleep(100)
+  for p in alive:
+    discard execCmdEx("kill -9 " & $p & " 2>/dev/null")
 
 proc spawnEmulator(emu, app, sock, logPath: string): Process =
   ## Spawn the emulator under xvfb-run, instructed to run tmux which
