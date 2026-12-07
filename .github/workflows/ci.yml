@@ -461,12 +461,13 @@ jobs:
       # `choco`, which is what this job used to call, so it failed before
       # running a test) and no Nix. Windows lanes provision through
       # setup-dev-env instead. This is the reprobuild flavour that
-      # ci-reprobuild.yml's Windows legs use, at the same pins: it installs
-      # repro, clones the siblings the Justfile's `src-paths` names at the
-      # revisions repro.lock pins, and makes `dev-exec` run a command inside
-      # the dev env that repro.nim's `uses:` declares (nim and the C
-      # compiler among it). The images provide `bash` (PortableGit), which
-      # the Justfile's recipes run under.
+      # ci-reprobuild.yml's Windows legs use, at the same revision
+      # (`setup-dev-env@dev`, no `repro-version`, so it installs the org's
+      # Reprobuild pin): it installs repro, clones the siblings the
+      # Justfile's `src-paths` names at the revisions repro.lock pins, and
+      # makes `dev-exec` run a command inside the dev env that repro.nim's
+      # `uses:` declares (nim and the C compiler among it). The images
+      # provide `bash` (PortableGit), which the Justfile's recipes run under.
       - name: Generate CI token
         id: app-token
         uses: actions/create-github-app-token@v1
@@ -477,10 +478,9 @@ jobs:
 
       - uses: actions/checkout@v4
       - name: Setup dev env (reprobuild flavor, as ci-reprobuild.yml)
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@343eabc6109dbaa282d0b63aaf87a3566e17fc4e
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: reprobuild
-          repro-version: v0.2.36
           sibling-strategy: repro-lock
           gh-token: ${{ steps.app-token.outputs.token }}
       # `just` the way the CI workflow standard installs it on every leg,
