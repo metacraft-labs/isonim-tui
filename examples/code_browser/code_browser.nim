@@ -25,7 +25,7 @@
 ## widgets compose via the `w*` wrappers in
 ## `isonim_tui/dsl/widget_blocks`.
 
-import std/os
+import std/[algorithm, os]
 import isonim_tui
 import isonim_tui/dsl/widget_blocks
 import isonim/dsl/ui
@@ -58,15 +58,23 @@ type
       ## The directory the browser shows.
     listFiles*: proc(dir: string): seq[string] {.closure.}
       ## The files (not directories) directly in `dir`, in listing order.
+      ## The browser shows the first of them on startup.
     readText*: proc(path: string): string {.closure.}
       ## The contents of `path`; raises `IOError` when it cannot be read.
 
 proc diskCodeFiles*(root = fixtureRoot()): CodeFiles =
   ## The real file system, rooted at `root` (the bundled fixtures by
-  ## default).
+  ## default). It lists a directory's files sorted by name, as the
+  ## `DirectoryTree` shows them.
   proc listOnDisk(dir: string): seq[string] =
+    # `walkDir` yields entries in the file system's own directory order,
+    # which differs between file systems and between checkouts of the
+    # same tree (btrfs: creation order, tmpfs: newest first, ext4: hash
+    # order), so the file shown on startup would depend on the host.
+    # Sorting makes it the tree's first file everywhere.
     for kind, path in walkDir(dir):
       if kind == pcFile: result.add path
+    result.sort()
   CodeFiles(
     root: root,
     listFiles: listOnDisk,
