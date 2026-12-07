@@ -242,11 +242,25 @@ jobs:
       # action authenticates its gh-pages fetch itself, so git sent two
       # Authorization headers and GitHub refused the request ("Duplicate
       # header: Authorization", HTTP 400). These steps use only their own.
+      #
+      # PRE_COMMIT_ALLOW_NO_CONFIG=1 on the two PR comparisons. Without a
+      # `gh-repository` the action switches THIS checkout to gh-pages and
+      # commits the merged data.js there (auto-push is off, so the commit
+      # stays local and `git checkout -` returns to the measured tree). The
+      # dev shell's shellHook installed the pre-commit hook into this
+      # checkout (scripts/install-git-hooks.sh), and gh-pages carries no
+      # .pre-commit-config.yaml, so the hook refused the commit, the
+      # checkout back aborted on the dirty data.js, and every later step ran
+      # on gh-pages. The variable makes the hook skip only when the config
+      # is absent; on this repo's own branches it still runs every check.
+      # The dev-baseline steps below commit in the clone the action makes
+      # for `gh-repository`, which has no hooks, so they need no override.
       - name: Compare smaller benchmarks (PR)
         if: github.event_name == 'pull_request' && steps.baseline.outputs.smaller == 'true'
         uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
         env:
           GIT_CONFIG_COUNT: "0"
+          PRE_COMMIT_ALLOW_NO_CONFIG: "1"
         with:
           name: "isonim-tui Performance (Linux)"
           tool: customSmallerIsBetter
@@ -265,6 +279,7 @@ jobs:
         uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
         env:
           GIT_CONFIG_COUNT: "0"
+          PRE_COMMIT_ALLOW_NO_CONFIG: "1"
         with:
           name: "isonim-tui Performance (Linux)"
           tool: customBiggerIsBetter
