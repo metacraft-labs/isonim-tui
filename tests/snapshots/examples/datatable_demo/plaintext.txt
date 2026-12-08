@@ -1,4 +1,4 @@
- ⭐  DataTable Demo — 1000 rows, virtu
+ ⭐ DataTable Demo — 1000 rows, virtu
 ┌───────────────────────────┐
 │id    name         amount  │
 │───────────────────────────│

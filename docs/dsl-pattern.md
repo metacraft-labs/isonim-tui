@@ -30,7 +30,9 @@ result = ui(r):
     wFooter(r, bindings, cols, true)
 ```
 
-That is the worked example from `examples/task_app_demo/task_app_demo.nim`.
+That is the worked example from `examples/task_app_demo/task_app_demo.nim`
+as the DSL pilot left it; the example now binds its list to the
+ViewModel (see [Binding the view to the ViewModel](#binding-the-view-to-the-viewmodel)).
 
 ## What the DSL accepts
 
@@ -170,6 +172,42 @@ behaviour, or a different child order under control flow), the
 authoring agent must (a) re-record goldens, (b) document the diff in
 this file under a new "Known DSL tree-shape differences" section,
 and (c) reference the milestone where the divergence first appears.
+
+## Binding the view to the ViewModel
+
+A `ui(r):` block runs once: an `if` or a `for` in it reads the
+ViewModel when the tree is built, and never again. The examples build
+their view once and bind the parts that change:
+
+- a dynamic `text` (`text rowText(item())`) is updated by the DSL's own
+  render effect;
+- a widget whose content changes is built outside the block, bound with
+  `createRenderEffect` to the widget's setter (`setContent`, `setItems`,
+  `setText`, `write`), and placed in the block with `embedNode`;
+- a list is `indexEach` (`isonim/dsl/components`) over the ViewModel's
+  list signal, and a part shown only in one state is `show`.
+
+```nim
+let display = newStatic(r, align(vm.display.value, width, ' '),
+                        width = width, height = 1, border = bsRound)
+createRenderEffect proc() =
+  display.setContent(align(vm.display.val, width, ' '))
+
+result = ui(r):
+  tdiv(class = "calculator"):
+    embedNode(display.node)
+```
+
+The harness repaints on `flush` (which `Pilot` calls after every input
+event), so a ViewModel action reaches the screen at the next flush.
+
+## Known DSL tree-shape differences
+
+- `task_app_demo`: since its list became reactive, each row is a `div`
+  holding the row's text node, built by `indexEach`; it used to be a
+  `div` holding a `Label`'s `div`. The painted cells are unchanged; the
+  treedump and annotated SVG were re-recorded (see `CHANGELOG.md`,
+  Unreleased).
 
 ## DSL gaps discovered in DM-M0
 

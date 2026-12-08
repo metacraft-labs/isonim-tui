@@ -4,6 +4,63 @@ A milestone-by-milestone record of the 27-milestone IsoNim-TUI journey.
 Entries are sourced from the actual commit history (`git log`); each
 section expands the commit summary into 1–3 sentences of context.
 
+## Unreleased
+
+- Workers reach ViewModels through IsoNim's async values:
+  `isonim_tui/worker/worker_stream` adds `toServiceStream` (a worker as a
+  service stream whose one chunk is its result) and `createWorkerValue`
+  (the async value of a worker's result, with loading, pending, failure,
+  and the cancellation of a replaced question's worker).
+- **Breaking:** the bridge to IsoNim's retired resource API,
+  `bindToDeferredResource` and `toDeferredResource`, is removed from
+  `isonim_tui/worker/worker` (and from the testing harness's re-exports),
+  together with the worker module's re-exports of IsoNim's resource types.
+  IsoNim is removing that resource API, so the bridge could not be kept.
+  Replace `w.toDeferredResource()` with `createWorkerValue` (an async
+  value that spawns a worker per question), or with `toServiceStream(w)`
+  for a single worker you already hold.
+- `isonim_tui/loading` adds `Loading`, the terminal renderer's loading
+  boundary: a fallback while a value read under it has no answer, the
+  content once it has, the content kept while a new question is asked.
+- A horizontal `Container` keeps the style a child sets on one of its
+  rows (a tree's cursor row in reverse video, say) on that child's slot of
+  the row; it used to paint the whole row in the container's style. Rows
+  no child styles are built exactly as before.
+- The code browser example shows the directory tree and the text area
+  side by side, each in half of the screen, so the selected file's
+  contents are visible; at 80x20 the text area used to be laid out below
+  the tree, off screen. Its golden snapshot is re-recorded and now
+  compared by `test_demos_compile_and_run`.
+- The system monitor example's golden is re-recorded: it predated the
+  compositor's ghost-cell fix for wide glyphs and still showed a space
+  after the header's star. It is now compared by
+  `test_demos_compile_and_run`.
+- The data table example's golden is re-recorded for the same reason, and
+  is now compared too.
+- The markdown viewer example's golden, which already matched, is now
+  compared too, so every example's case fails on a painting change.
+- The calculator example's ViewModel keeps its state in signals and its
+  display follows them: clicking the keypad paints the result, where the
+  display used to stay at the value it was mounted with. Its `pendingOp`
+  field is now the `operation` signal.
+- The dictionary example's ViewModel keeps the query in a signal and
+  derives the matching entries with a memo; typing filters the painted
+  list. `newDictionaryVM` and `mountDictionary` take the word list
+  (`WordList` by default).
+- The code browser example's ViewModel keeps the selected file in a
+  signal and derives its contents with a memo; `select` shows another
+  file in the text area.
+- The log viewer example follows its log: `LogSource` is now a stream of
+  lines (`follow`) instead of a one-time read, the ViewModel folds it into
+  an async value, and lines that arrive later are appended to the log.
+  `standInLogSource` takes the lines that arrive later and their interval,
+  `streamAll` is removed, and the stream is cancelled when the ViewModel is
+  disposed, directly or with the owner it was mounted under.
+- The task app demo's ViewModel keeps its tasks in a signal; added and
+  toggled tasks repaint the list, and the empty-list placeholder follows
+  the tasks. `mountTaskAppDemo` takes the ViewModel to show;
+  `newDemoTaskAppVM` builds the demo's three tasks, its default.
+
 ## M27 — Production Release: Docs, Examples, Catalog (current)
 
 The stamp-of-readiness milestone. Ships `docs/` covering every

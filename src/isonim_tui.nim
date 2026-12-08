@@ -78,6 +78,10 @@ import isonim_tui/animation/scalar as animScalar
 # `when not defined(windows)` because the implementation consumes the
 # POSIX half of nim-termctl (raw mode, alt-screen, SIGWINCH self-pipe).
 # The Windows analogue lands as M10's `windows_driver.nim`.
+#
+# Both drivers below read input on a thread of their own and hand events
+# to the caller through a `Channel`; the check at the top of this module
+# guarantees `--threads:on`.
 when not defined(windows):
   import isonim_tui/drivers/posix_driver as posixDriverMod
   # M26 surface — packet driver for the optional serve-as-browser path.

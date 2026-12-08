@@ -42,6 +42,11 @@
 ## No chronos, no stdlib `asyncdispatch`. The driver is a 1:1 packet
 ## bridge.
 
+when not compileOption("threads"):
+  # The reader thread and the event channel below need thread support.
+  {.error: "isonim_tui/drivers/web_driver needs --threads:on " &
+    "(it reads packets on a thread of its own)".}
+
 import std/[json, locks, monotimes, oserrors, os, posix, strutils, times,
             unicode]
 

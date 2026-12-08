@@ -36,8 +36,10 @@ suite "M27: examples/ apps compile, mount, snapshot":
     vm.equals()
     discard h.renderer  # keep compiler happy
     h.flush()
-    check vm.display == "5"
-    discard h.snap("examples/calculator")
+    check vm.display.val == "5"
+    # Compared, not only recorded: the display shows the result of the
+    # scenario, so a view that stops following the ViewModel fails here.
+    check h.snap("examples/calculator")
     h.dispose()
 
   test "test_demos_dictionary":
@@ -46,51 +48,63 @@ suite "M27: examples/ apps compile, mount, snapshot":
     # Recorded scenario: filter to a substring.
     vm.setQuery("a")
     h.flush()
-    check vm.results.len > 0
-    discard h.snap("examples/dictionary")
+    check vm.results.val.len > 0
+    # Compared, not only recorded: the list shows only the entries that
+    # match the query, so a list that stops following it fails here.
+    check h.snap("examples/dictionary")
     h.dispose()
 
   test "test_demos_code_browser":
     let h = newTerminalTestHarness(80, 20)
     let vm = mountCodeBrowser(h)
     h.flush()
-    check vm.selectedPath.len > 0
-    discard h.snap("examples/code_browser")
+    check vm.selectedPath.val.len > 0
+    # Compared, not only recorded: the golden shows the tree and the text
+    # area side by side, and a layout change that moves either fails here.
+    check h.snap("examples/code_browser")
     h.dispose()
 
   test "test_demos_log_viewer":
     let h = newTerminalTestHarness(80, 20)
     let vm = mountLogViewer(h)
     h.flush()
-    check vm.lines.len > 0
-    discard h.snap("examples/log_viewer")
+    check vm.lines.val.len > 0
+    # Compared, not only recorded: the log shows every line of the sample.
+    check h.snap("examples/log_viewer")
     h.dispose()
 
   test "test_demos_system_monitor":
     let h = newTerminalTestHarness(60, 22)
     mountSystemMonitor(h)
     h.flush()
-    discard h.snap("examples/system_monitor")
+    # Compared, not only recorded: the fixture is deterministic, so any
+    # change to what the screen paints fails here.
+    check h.snap("examples/system_monitor")
     h.dispose()
 
   test "test_demos_markdown_viewer":
     let h = newTerminalTestHarness(60, 24)
     mountMarkdownViewer(h)
     h.flush()
-    discard h.snap("examples/markdown_viewer")
+    # Compared, not only recorded.
+    check h.snap("examples/markdown_viewer")
     h.dispose()
 
   test "test_demos_task_app_demo":
     let h = newTerminalTestHarness(40, 12)
     let vm = mountTaskAppDemo(h)
     h.flush()
-    check vm.tasks.len == 3
-    discard h.snap("examples/task_app_demo")
+    check vm.tasks.val.len == 3
+    # Compared, not only recorded: the list shows the three tasks, the
+    # first one done.
+    check h.snap("examples/task_app_demo")
     h.dispose()
 
   test "test_demos_datatable_demo":
     let h = newTerminalTestHarness(40, 18)
     mountDataTableDemo(h)
     h.flush()
-    discard h.snap("examples/datatable_demo")
+    # Compared, not only recorded: the header and the table's first
+    # rows, so any change to what the screen paints fails here.
+    check h.snap("examples/datatable_demo")
     h.dispose()

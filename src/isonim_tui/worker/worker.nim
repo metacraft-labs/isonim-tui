@@ -26,13 +26,13 @@
 ##   implementation runs the work-loop synchronously today; future
 ##   async integration drops in here without API changes — see
 ##   `isonim/core/clock.nim`).
-## * **Bridge to `isonim/core/resource.nim`.** The worker's terminal
-##   states map onto the existing `ResourceState` enum: `running` →
-##   `rsPending`, `completed` → `rsReady`, `errored` → `rsErrored`,
-##   `cancelled` → `rsErrored` with a sentinel error message. The
-##   bridge proc `toDeferredResource` returns a `DeferredResource[T]`
-##   that resolves/rejects when the worker terminates — UI code that
-##   already consumes `Resource[T]` plugs in unchanged.
+## * **Bridge to the async primitive.** A ViewModel reads a worker's
+##   result through IsoNim's async values: `isonim_tui/worker/worker_stream`
+##   turns a worker into a service stream (`toServiceStream`) and a
+##   question into an async value of its worker's result
+##   (`createWorkerValue`), with loading, pending, failure and the
+##   cancellation of a replaced question's worker. It is a module of its
+##   own, so code that only runs workers does not carry the primitive.
 ## * **Type-erased base.** The manager owns a heterogeneous set of
 ##   workers (different `T`s coexist), so we split the type into a
 ##   non-generic `WorkerBase` (state + lifecycle plumbing) and a
@@ -79,7 +79,7 @@ type
   WorkerStateChangeProc* = proc (state: WorkerState) {.closure.}
     ## Signal-equivalent fired on every state transition. Delivered
     ## synchronously by the worker; subscribers may perform reactive
-    ## writes (e.g. resolve a `DeferredResource`).
+    ## writes (e.g. end the stream `toServiceStream` made of it).
 
   WorkerBase* = ref object of RootRef
     ## Non-generic surface shared by every typed worker. The manager
@@ -326,39 +326,9 @@ proc start*[T](w: Worker[T]) =
       w.fail(e.msg)
 
 # ----------------------------------------------------------------------------
-# Bridge to isonim/core/resource.nim
+# Re-exports kept for callers that read signals through this module
 # ----------------------------------------------------------------------------
 
-import isonim/core/resource
 import isonim/core/signals
 
-proc bindToDeferredResource*[T](w: Worker[T]; dr: DeferredResource[T]) =
-  ## Wire the worker's terminal transitions into a `DeferredResource`.
-  ## On `wsCompleted` the resource resolves with the worker's result;
-  ## on `wsErrored` it rejects with the worker's error message; on
-  ## `wsCancelled` it rejects with the sentinel `"cancelled"`. This is
-  ## the canonical hand-off for UI code that already speaks
-  ## `Resource[T]`.
-  let prev = w.onStateChange
-  w.onStateChange = proc (s: WorkerState) {.closure.} =
-    if prev != nil: prev(s)
-    case s
-    of wsCompleted:
-      dr.resolve(w.res)
-    of wsErrored:
-      dr.reject(w.error)
-    of wsCancelled:
-      dr.reject("cancelled")
-    else: discard
-
-proc toDeferredResource*[T](w: Worker[T];
-                            initialValue: T = default(T)): DeferredResource[T] =
-  ## Convenience: build a fresh `DeferredResource[T]` and bind the
-  ## worker's terminal transitions onto it.
-  result = createDeferredResource[T](initialValue)
-  w.bindToDeferredResource(result)
-
-# Re-export the resource state enum so consumers don't need a second
-# import to read the bridged state.
-export resource.ResourceState, resource.Resource, resource.DeferredResource
 export signals.Signal, signals.val

@@ -112,6 +112,39 @@ proc childRows(child: TerminalNode): seq[string] =
   # Fall back: single row from the concatenated content.
   return @[textContent(child)]
 
+proc childRowStyles(child: TerminalNode): seq[Table[string, string]] =
+  ## The style each row of `child` sets on itself, parallel to
+  ## `childRows(child)`: a row wrapper's own inline styles (a widget's
+  ## cursor row in reverse video, say), or an empty table for a row that
+  ## sets none. Styles on nodes nested inside a row are not carried.
+  result = @[]
+  if child == nil: return
+  if child.children.len > 0:
+    for sub in child.children:
+      if sub.kind == tnkText:
+        result.add initTable[string, string]()
+      else:
+        result.add sub.styles
+    return
+  result.add initTable[string, string]()
+
+proc emitSlotRow(r: TerminalRenderer; parent: TerminalNode;
+                 slots: openArray[(string, Table[string, string])];
+                 color: string) =
+  ## Emit one row built from `slots`, each a text segment and the style
+  ## it is painted in. The row wrapper carries `color` (the border colour)
+  ## as `emitTextRow` does; each segment's own style overrides it, so the
+  ## compositor paints every segment at adjacent columns of the one row.
+  let box = r.createElement("div")
+  if color.len > 0:
+    r.setStyle(box, "color", color)
+  for (text, styles) in slots:
+    let seg = r.createTextNode(text)
+    for prop, value in styles:
+      r.setStyle(seg, prop, value)
+    r.appendChild(box, seg)
+  r.appendChild(parent, box)
+
 proc renderVertical(c: ContainerWidget) =
   ## Real vertical stack — children are stacked top-to-bottom within
   ## the inner viewport height. Each child contributes its full row
@@ -212,8 +245,10 @@ proc renderHorizontal(c: ContainerWidget) =
   # Pre-extract each child's per-row text. We use the row count to
   # paint, and the maximum row 0 / row N width as the natural width.
   var rowsOf = newSeq[seq[string]](n)
+  var stylesOf = newSeq[seq[Table[string, string]]](n)
   for i, child in c.childWidgets:
     rowsOf[i] = childRows(child)
+    stylesOf[i] = childRowStyles(child)
 
   # Distribute width across children. If a child carries a
   # `data-cell-width` attribute (set by widgets like Static / Label),
@@ -283,17 +318,39 @@ proc renderHorizontal(c: ContainerWidget) =
     emitTextRow(r, c.node, topBorderRow(glyphs, c.width), c.borderColor)
   for row in 0 ..< c.viewportHeight:
     var body = ""
+    var slots: seq[(string, Table[string, string])] = @[]
+    var anyStyled = false
     for i in 0 ..< n:
       let raw =
         if row < rowsOf[i].len: rowsOf[i][row]
         else: ""
-      body.add(padOrTruncate(raw, widths[i]))
+      let slot = padOrTruncate(raw, widths[i])
+      body.add(slot)
+      let styles =
+        if row < stylesOf[i].len: stylesOf[i][row]
+        else: initTable[string, string]()
+      if styles.len > 0: anyStyled = true
+      slots.add (slot, styles)
     # Final safety pad / truncate to the inner width.
-    if cellWidth(body) < c.width:
-      body.add(spaces(c.width - cellWidth(body)))
-    elif cellWidth(body) > c.width:
+    let bodyWidth = cellWidth(body)
+    if bodyWidth < c.width:
+      let pad = spaces(c.width - bodyWidth)
+      body.add(pad)
+      slots.add (pad, initTable[string, string]())
+    elif bodyWidth > c.width:
       body = padOrTruncate(body, c.width)
-    if useBorder:
+      # The slots no longer line up with the truncated row: paint it in
+      # one style rather than misplace a slot's.
+      anyStyled = false
+    if anyStyled:
+      # A child styled this row: keep each slot's style on its own
+      # columns. Rows no child styles take the single-text path below,
+      # so their tree is the same as before styles were carried.
+      if useBorder:
+        slots.insert((glyphs.left, initTable[string, string]()), 0)
+        slots.add (glyphs.right, initTable[string, string]())
+      emitSlotRow(r, c.node, slots, c.borderColor)
+    elif useBorder:
       emitTextRow(r, c.node,
                   glyphs.left & body & glyphs.right, c.borderColor)
     else:

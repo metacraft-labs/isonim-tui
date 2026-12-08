@@ -66,8 +66,7 @@ export workerMod.WorkerState, workerMod.Worker, workerMod.WorkerBase,
        workerMod.complete, workerMod.fail, workerMod.cancel, workerMod.checkCancelled,
        workerMod.scheduleStep, workerMod.advance, workerMod.updateTotal,
        workerMod.progress, workerMod.isFinished, workerMod.isRunning,
-       workerMod.isCancelled, workerMod.bindToDeferredResource,
-       workerMod.toDeferredResource
+       workerMod.isCancelled
 
 type
   TerminalTestHarness* = ref object

@@ -57,8 +57,35 @@ let handle = h.workerManager.spawn(name = "scan", fn = longJob)
 h.workerManager.cancelGroup("scan")
 ```
 
-The handle exposes progress, state, and a `bindToDeferredResource`
-hook so a downstream signal updates when the worker completes.
+The handle exposes progress and state.
+
+## A worker's result in a ViewModel
+
+`isonim_tui/worker/worker_stream` connects workers to IsoNim's async
+values, so a ViewModel shows a worker's result the way it shows any
+service answer:
+
+```nim
+import isonim_tui/worker/worker_stream
+
+# The size of the selected directory, computed by a worker.
+vm.size = createWorkerValue(
+  proc(): string = vm.selected.val,
+  proc(dir: string): Worker[int] =
+    manager.spawn[:int](body = sizeOf(dir), name = "size"))
+```
+
+The value is `loading` until the worker finishes, then shows its result;
+while the worker for a new question runs, the old result stays shown
+(`pending`). The worker of a question that is no longer asked is
+cancelled, so its result never reaches the screen. A worker that fails
+makes the value `failed` with its message, and one cancelled by its
+manager fails it with `"cancelled"`. Disposing the value's owner cancels
+the worker in progress. `toServiceStream(worker)` is the lower-level
+piece: the worker as a stream whose one chunk is its result.
+
+A View can read the value under a `Loading` boundary
+(`isonim_tui/loading`), which shows a fallback until the result arrives.
 
 ## `{.work.}` decorator
 

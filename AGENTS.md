@@ -29,11 +29,23 @@ widgets — every later milestone builds on the M0 surface.
 ## Commands
 
 ```sh
-just build           # compile every test as a smoke check
-just test            # run the default matrix point (orc + release + threads:on)
+just build           # repro build: the grammar archive + every suite, all points
+just test            # repro test: every suite at orc release/debug/danger + HMR
+just test-matrix     # the same matrix as `just test`, run directly with nim
 just lint            # nim check + nixfmt --check
 just format          # nimpretty + nixfmt
 ```
+
+`just build` and `just test` run the Reprobuild graph in `repro.nim`, which
+takes a RunQuota lease for each action. `repro.nim` models every suite of the
+Justfile's `tests` list and refuses to evaluate when the two disagree, so a
+new suite goes into both. The recipes that still call `nim` and the C
+toolchain directly (`grammars`, `_matrix` and the `test-*` matrix recipes,
+`test-hmr`, `lint-nim`, the snapshot, real-terminal, sanitizer, valgrind and
+Windows recipes) put the `{{rq}}` prefix from `runquota.just` in front of each
+heavy command; it is empty where RunQuota is not installed.
+`just test-runquota-bridge` checks that every one of them really takes a
+lease.
 
 Charter matrix recipes (CI runs each as a separate matrix cell):
 

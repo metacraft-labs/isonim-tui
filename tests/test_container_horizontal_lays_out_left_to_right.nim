@@ -7,7 +7,9 @@
 ## change-set).
 ##
 ## We mount a Container with `clHorizontal` and assert each child's
-## text occupies its expected slot.
+## text occupies its expected slot, and that a style a child sets on one
+## of its rows (a selected row in reverse video, say) stays on that
+## child's slot of the row.
 
 import unittest
 import std/unicode
@@ -71,5 +73,66 @@ suite "M23 horizontal: container lays out left-to-right":
     check h.cellAt(0, 3).rune == Rune('Z'.ord)
     check h.cellAt(0, 5).rune == Rune('Z'.ord)
     check h.cellAt(0, 6).rune == Rune(' '.ord)
+
+    h.dispose()
+
+  test "test_horizontal_keeps_a_childs_row_style_in_its_slot":
+    # Two children of two rows each. The left child's first row is in
+    # reverse video and the right child's second row is bold, the way a
+    # tree marks its cursor row; every other row is plain.
+    let h = newTerminalTestHarness(10, 2)
+    var container: ContainerWidget
+    h.mount(proc(r: TerminalRenderer): TerminalNode =
+      proc child(rows: openArray[(string, string)]): TerminalNode =
+        result = r.createElement("div")
+        for (text, style) in rows:
+          let row = r.createElement("div")
+          if style.len > 0:
+            r.setStyle(row, style, "true")
+          r.appendChild(row, r.createTextNode(text))
+          r.appendChild(result, row)
+      let root = r.createElement("div")
+      container = newContainer(r, width = 8, viewportHeight = 2,
+                               layout = clHorizontal)
+      container.appendAll([
+        child([("AAAA", "reverse"), ("aaaa", "")]),
+        child([("BBBB", ""), ("bbbb", "bold")])])
+      r.appendChild(root, container.node)
+      root)
+
+    for col in 0 .. 3:
+      check h.cellAt(0, col).rune == Rune('A'.ord)
+      check attrReverse in h.cellAt(0, col).attrs
+      check h.cellAt(1, col).attrs == {}
+    for col in 4 .. 7:
+      check h.cellAt(0, col).rune == Rune('B'.ord)
+      check h.cellAt(0, col).attrs == {}
+      check h.cellAt(1, col).rune == Rune('b'.ord)
+      check attrBold in h.cellAt(1, col).attrs
+    # Past the container's width nothing is styled.
+    check h.cellAt(0, 8).attrs == {}
+
+    h.dispose()
+
+  test "test_horizontal_plain_rows_stay_one_text_node":
+    # A row whose slots carry no style is painted from a single text
+    # node, as before styles were carried, so unstyled layouts keep
+    # their exact tree.
+    let h = newTerminalTestHarness(10, 1)
+    var container: ContainerWidget
+    h.mount(proc(r: TerminalRenderer): TerminalNode =
+      let root = r.createElement("div")
+      container = newContainer(r, width = 6, viewportHeight = 1,
+                               layout = clHorizontal)
+      for label in ["XYZ", "UVW"]:
+        container.append(newStatic(r, label, width = 3, height = 1).node)
+      r.appendChild(root, container.node)
+      root)
+
+    check container.node.children.len == 1
+    let row = container.node.children[0]
+    check row.children.len == 1
+    check row.children[0].kind == tnkText
+    check row.children[0].text == "XYZUVW"
 
     h.dispose()
