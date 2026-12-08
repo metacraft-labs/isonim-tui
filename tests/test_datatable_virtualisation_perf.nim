@@ -4,14 +4,16 @@
 ## virtualised: the work of the first paint follows the visible window,
 ## not the row count, and scrolling reuses what was already painted.
 ##
-##   * Mounting the 10k-row table costs about as much as mounting a table
-##     that holds only the viewport's rows. Both are timed in this
-##     process, on this host, under the same load, and the test bounds
-##     their RATIO, not either duration. A loaded or slow host stretches
-##     both mounts alike, so the ratio does not depend on host speed. A
-##     table that builds a node and a strip for every row makes the large
-##     mount roughly `totalRows / viewportRows` times dearer, and the
-##     ratio grows with the row count.
+##   * Building the view of the 10k-row table and painting it for the
+##     first time costs about as much as it does for a table that holds
+##     only the viewport's rows. Both are timed in this process, on this
+##     host, under the same load, and the test bounds their RATIO, not
+##     either duration. A loaded or slow host stretches both alike, so the
+##     ratio does not depend on host speed. A table that builds a node and
+##     a strip for every row makes the large side roughly
+##     `totalRows / viewportRows` times dearer, and the ratio grows with
+##     the row count. Constructing the widget, which copies the row data
+##     in any table, is not timed (see `mountTable`).
 ##   * The first paint of the 10k-row table builds strips for the visible
 ##     window only: `h.stripCacheStats` shows exactly the misses the
 ##     viewport-sized table produced, with no hits.
@@ -39,26 +41,30 @@ const
   ## The minimum is the run least disturbed by the scheduler, the
   ## allocator or a cold cache, so it is the most repeatable figure.
   mountRepeats = 5
-  ## Upper bound on `mount(10k rows) / mount(viewportRows rows)`.
+  ## Upper bound on `mount(10k rows) / mount(viewportRows rows)`, where a
+  ## mount is the timed region of `mountTable`: `renderTree` and the
+  ## first compositor paint, with the widget already constructed.
   ##
-  ## The large mount still does some O(rows) work that virtualisation does
-  ## not remove: `newDataTable` copies the row data and primes the sort
-  ## order. That copy is the whole difference between the two mounts, and
-  ## it puts the virtualised ratio between about 1.4 and 4.6 (highest under
-  ## arc). With the body loop de-virtualised (one node and one strip per
-  ## row) the large mount costs about 10 to 45 microseconds per row more,
-  ## and the ratio measured between about 14 and 420.
+  ## History: the timed region used to include `newDataTable`, whose copy
+  ## of the row data is O(rows) in any table. That copy was the whole
+  ## difference between the two mounts. It put the virtualised ratio at
+  ## about 1.4 to 4.7 in ordinary builds and up to 5.6 under asan, but at
+  ## 6.7 to 7.2 under LeakSanitizer, whose allocator makes each copied
+  ## row dearer, and CI lsan runs failed at 8.46 and 11.43 on virtualised
+  ## code. The copy is now outside the timed region, so both sides do the
+  ## same work and the virtualised ratio sits near 1.
   ##
-  ## The two sides are closest under refc, whose mounts carry a large fixed
-  ## cost that dilutes the ratio in both directions (about 1.4 to 1.8
-  ## virtualised, once 3.2 on a heavily loaded host; about 14 to 34
-  ## de-virtualised). Under orc and arc the virtualised ratio is highest
-  ## (2.7 to 4.6) and the de-virtualised one is 144 to 420. 8 is about 1.7
-  ## times the highest virtualised ratio and about 1.7 times below the
-  ## lowest de-virtualised one, the geometric middle of the two. That
-  ## margin is real but not wide: a refc build that de-virtualised only
-  ## part of the body could stay under the bound, and the strip-cache
-  ## checks below are what catch it.
+  ## Measured on one Linux x86_64 host with the current timed region
+  ## (isonim-tui 5b1cff3 plus this change, 2026-12-08):
+  ## virtualised, 0.88 to 1.03 under lsan (five runs), and 0.92 to 1.10
+  ## under orc release and debug, arc release, refc release, asan release
+  ## and ubsan. With the body loop de-virtualised
+  ## (`renderTree` emitting one node and one strip per row), the ratio was
+  ## 314 under lsan, 380 under orc release and 40 under refc release.
+  ## The refc side is again the closest: its mounts carry a large fixed
+  ## cost that dilutes the ratio. 8 leaves a wide margin on both sides of
+  ## every build measured, and the strip-cache checks below still catch a
+  ## table that de-virtualised only part of the body.
   maxMountRatio = 8.0
 
 let columns = @[
@@ -88,24 +94,44 @@ type Mounted = object
   ms: float
 
 proc mountTable(rows: seq[RowData]): Mounted =
-  ## Mounts a DataTable over `rows` in a fresh harness and times only the
-  ## mount, which constructs the widget and performs its first paint.
-  ## Building the dataset and the harness is outside the timed region.
+  ## Mounts a DataTable over `rows` in a fresh harness and times the work
+  ## virtualisation bounds: the table building its view (`renderTree`)
+  ## and the compositor's first paint of it.
+  ##
+  ## Constructing the widget is outside the timed region. `newDataTable`
+  ## ingests the data: it copies `rows` into the widget and primes the
+  ## row order, which is O(rows) in any table, virtualised or not. Under
+  ## LeakSanitizer that copy dominates the large mount: in one measurement
+  ## the O(rows) part of construction was about 3.5 ms (4.0 ms to
+  ## construct over 10k rows, 0.5 ms over 20), while the view build and
+  ## the paint together took about 0.6 ms at either size. It pushed the
+  ## ratio to the bound on correct code. Building the dataset and the
+  ## harness is untimed as well.
+  ##
+  ## The tree is built with the harness's renderer and handed over with
+  ## `mountTree`, which is `mount` without the build closure: the harness
+  ## constructor has already reset the node ids, so the nodes get the
+  ## same ids `mount` would give them. `renderTree` runs once more inside
+  ## the timed region. It rebuilds the table's children for the current
+  ## scroll position, as it does on every scroll, so a table that emits a
+  ## node per row pays for every row there, and the compositor paints
+  ## every node it emitted. The compositor has painted nothing yet, so
+  ## the first paint starts from an empty strip cache.
   result.harness = newTerminalTestHarness(80, viewportRows + 4)
-  var table: DataTableWidget
+  let r = result.harness.renderer
+  let root = r.createElement("div")
+  let table = newDataTable(r,
+                           columns = columns,
+                           rows = rows,
+                           viewportHeight = viewportRows)
+  r.appendChild(root, table.node)
   # Start the timed region from a collected heap, so a mount never pays
   # for collecting the garbage an earlier mount (or a disposed harness)
   # left behind.
   GC_fullCollect()
   let t0 = getMonoTime()
-  result.harness.mount(proc(r: TerminalRenderer): TerminalNode =
-    let root = r.createElement("div")
-    table = newDataTable(r,
-                         columns = columns,
-                         rows = rows,
-                         viewportHeight = viewportRows)
-    r.appendChild(root, table.node)
-    root)
+  table.renderTree()
+  result.harness.mountTree(root)
   result.ms = float(inNanoseconds(getMonoTime() - t0)) / 1e6
   result.table = table
 
