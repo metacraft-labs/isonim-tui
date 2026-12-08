@@ -13,6 +13,10 @@
 ## serialises a seq into a JSON array file.
 
 import std/[algorithm, json, os, strutils, monotimes, times]
+when defined(linux):
+  # Only these names: std/posix also exports a `sleep(cint)` and a `Time`
+  # that would clash with std/os and std/times.
+  from std/posix import Timespec, clock_gettime, CLOCK_PROCESS_CPUTIME_ID
 
 type
   BenchEntry* = object
@@ -122,32 +126,25 @@ proc mean*(samples: openArray[float]): float =
   for v in samples: s += v
   s / float(samples.len)
 
-proc cpuJiffies*(pid: int = 0): tuple[utime, stime: int64] =
-  ## Read /proc/<pid>/stat utime+stime (Linux). Returns (0, 0) on other
-  ## platforms. PID 0 means "self".
+proc processCpuNs*(): int64 =
+  ## CPU time consumed so far by this process — every thread, user plus
+  ## system — in nanoseconds, from `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)`
+  ## (Linux). Returns 0 on other platforms.
+  ##
+  ## This is the quantity /proc/self/stat reports as utime+stime, read
+  ## from the scheduler's nanosecond runtime counter instead of the
+  ## tick-sampled field: /proc/self/stat counts in clock ticks (1/100 s),
+  ## so over a 1 s window it can only say 0 % or ~1 %, which is coarser
+  ## than the 0.5 % idle-CPU bound it is checked against.
+  ## https://man7.org/linux/man-pages/man2/clock_gettime.2.html
+  ## https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html (fields 14-15)
   when defined(linux):
-    let target =
-      if pid == 0: "/proc/self/stat"
-      else: "/proc/" & $pid & "/stat"
-    if not fileExists(target): return (0'i64, 0'i64)
-    let raw = readFile(target)
-    # Format: <pid> (<comm>) <state> <ppid> ...
-    # utime is field 14, stime is field 15 (1-indexed). Find the last ')'
-    # before tokenising — comm may contain spaces.
-    let lastClose = raw.rfind(')')
-    if lastClose < 0: return (0'i64, 0'i64)
-    let tail = raw[lastClose + 1 .. ^1].strip()
-    let parts = tail.splitWhitespace()
-    if parts.len < 13: return (0'i64, 0'i64)
-    # state is parts[0]; ppid parts[1]; ... utime is parts[11], stime parts[12].
-    try:
-      let utime = parseBiggestInt(parts[11]).int64
-      let stime = parseBiggestInt(parts[12]).int64
-      return (utime, stime)
-    except ValueError:
-      return (0'i64, 0'i64)
+    var ts: Timespec
+    if clock_gettime(CLOCK_PROCESS_CPUTIME_ID, ts) != 0:
+      return 0'i64
+    return ts.tv_sec.int64 * 1_000_000_000'i64 + ts.tv_nsec.int64
   else:
-    return (0'i64, 0'i64)
+    return 0'i64
 
 proc rssKb*(): int64 =
   ## Read /proc/self/statm (Linux) and return resident-set size in KB.

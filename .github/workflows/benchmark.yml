@@ -242,11 +242,25 @@ jobs:
       # action authenticates its gh-pages fetch itself, so git sent two
       # Authorization headers and GitHub refused the request ("Duplicate
       # header: Authorization", HTTP 400). These steps use only their own.
+      #
+      # PRE_COMMIT_ALLOW_NO_CONFIG=1 on the two PR comparisons. Without a
+      # `gh-repository` the action switches THIS checkout to gh-pages and
+      # commits the merged data.js there (auto-push is off, so the commit
+      # stays local and `git checkout -` returns to the measured tree). The
+      # dev shell's shellHook installed the pre-commit hook into this
+      # checkout (scripts/install-git-hooks.sh), and gh-pages carries no
+      # .pre-commit-config.yaml, so the hook refused the commit, the
+      # checkout back aborted on the dirty data.js, and every later step ran
+      # on gh-pages. The variable makes the hook skip only when the config
+      # is absent; on this repo's own branches it still runs every check.
+      # The dev-baseline steps below commit in the clone the action makes
+      # for `gh-repository`, which has no hooks, so they need no override.
       - name: Compare smaller benchmarks (PR)
         if: github.event_name == 'pull_request' && steps.baseline.outputs.smaller == 'true'
         uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
         env:
           GIT_CONFIG_COUNT: "0"
+          PRE_COMMIT_ALLOW_NO_CONFIG: "1"
         with:
           name: "isonim-tui Performance (Linux)"
           tool: customSmallerIsBetter
@@ -260,11 +274,34 @@ jobs:
           auto-push: false
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # The smaller comparison leaves its local, never-pushed data.js commit
+      # on this checkout's gh-pages branch. The bigger comparison starts with
+      # `git fetch <remote> gh-pages:gh-pages`, which git refuses as a
+      # non-fast-forward because the local branch is ahead of the remote, so
+      # that step failed and its comparison and comment were lost. Drop the
+      # local branch so the next fetch recreates it from the remote and the
+      # bigger channel compares against the published gh-pages, exactly as
+      # the smaller one did. The ref exists only because the action created
+      # it in this job (actions/checkout makes none), it holds nothing but
+      # that throwaway commit, and nothing later reads it. Local only: the
+      # remote is not touched. No-op when the smaller step did not run.
+      - name: Drop the smaller comparison's local gh-pages commit (PR)
+        if: github.event_name == 'pull_request' && steps.baseline.outputs.bigger == 'true'
+        run: |
+          set -euo pipefail
+          if git show-ref --verify --quiet refs/heads/gh-pages; then
+            # Never delete the branch HEAD is on; the action returns to the
+            # measured tree with `git checkout -` before this runs.
+            test "$(git symbolic-ref -q --short HEAD || true)" != gh-pages
+            git update-ref -d refs/heads/gh-pages
+          fi
+
       - name: Compare bigger benchmarks (PR)
         if: github.event_name == 'pull_request' && steps.baseline.outputs.bigger == 'true'
         uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
         env:
           GIT_CONFIG_COUNT: "0"
+          PRE_COMMIT_ALLOW_NO_CONFIG: "1"
         with:
           name: "isonim-tui Performance (Linux)"
           tool: customBiggerIsBetter
