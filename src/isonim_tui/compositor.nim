@@ -141,6 +141,9 @@ type
       ## The width questions this terminal left unanswered: the cells
       ## `text/fences` says may be drawn at another width are followed by an
       ## absolute move (Terminal-Adaptation §6.5). The zero value fences none.
+    syncOutput*: bool
+      ## When true, wrap dirty-frame emissions in `DEC ?2026` Synchronized
+      ## Output markers (`\x1b[?2026h` ... `\x1b[?2026l`) per Spec §5.2.
 
 # ----------------------------------------------------------------------------
 # Construction
@@ -175,6 +178,10 @@ proc resize*(c: Compositor; cols, rows: int) =
 # ----------------------------------------------------------------------------
 # Strip cache accessors
 # ----------------------------------------------------------------------------
+
+proc enableSyncOutput*(c: Compositor; enabled: bool = true) =
+  ## Toggle `DEC ?2026` Synchronized Output atomic frame wrapping.
+  c.syncOutput = enabled
 
 proc stats*(c: Compositor): StripCacheStats {.inline.} =
   ## Return a snapshot of the cache's hit / miss counters.
@@ -900,6 +907,8 @@ proc paint*(c: Compositor; root: TerminalNode; driver: HeadlessDriver) =
     if regions.len == 0:
       c.lastBuffer = buf
       return
+    if c.syncOutput:
+      driver.writeRaw("\x1b[?2026h")
     var prev = defaultStyle()
     var i = 0
     while i < regions.len:
@@ -912,13 +921,19 @@ proc paint*(c: Compositor; root: TerminalNode; driver: HeadlessDriver) =
       driver.writeRaw(bytes)
       prev = after
       i = j
+    if c.syncOutput:
+      driver.writeRaw("\x1b[?2026l")
     for r in 0 ..< buf.rowsCount:
       driver.buffer.setRow(r, buf.rows[r])
     c.lastBuffer = buf
   else:
     let regions = coalesce(diff(c.lastBuffer, buf))
     c.lastDirty = regions
+    if c.syncOutput:
+      driver.writeRaw("\x1b[?2026h")
     driver.paintBuffer(buf)
+    if c.syncOutput:
+      driver.writeRaw("\x1b[?2026l")
     c.lastBuffer = buf
     c.initialPainted = true
 

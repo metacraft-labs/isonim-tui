@@ -135,14 +135,21 @@ type
     enableMouse*: bool       ## Whether to claim mouse mode on `start`
     enablePaste*: bool       ## Whether to claim bracketed paste on `start`
     enableAlt*: bool         ## Whether to switch to alt-screen on `start`
+    enableFocus*: bool       ## Whether to claim DEC ?1004 focus events on `start`
+    syncOutput*: bool        ## Wrap non-empty `flushPending` frames in DEC ?2026
+    focused*: bool           ## Live terminal focus state (FocusIn/FocusOut)
+    muxDepth*: int           ## Detected multiplexer depth (0 = direct, >=1 = mux)
+    cursorAnchoredGraphics*: bool ## True for Sixel/iTerm2/KittyDirect tiers
     rawMode: RawMode
     altScreen: AltScreen
     mouseCapture: MouseCapture
     bracketedPaste: BracketedPaste
+    focusReporting: FocusReporting
     rawModeOwned: bool
     altScreenOwned: bool
     mouseOwned: bool
     pasteOwned: bool
+    focusOwned: bool
     cursorHidden: bool
     writeBufLock: Lock
     writeBuf: string
@@ -171,7 +178,9 @@ proc newPosixDriver*(cols, rows: int;
                      outputFd: cint = STDOUT_FILENO;
                      enableMouse: bool = true;
                      enablePaste: bool = true;
-                     enableAlt: bool = true): PosixDriver =
+                     enableAlt: bool = true;
+                     enableFocus: bool = false;
+                     syncOutput: bool = false): PosixDriver =
   ## Allocate a new PosixDriver. No OS state is touched until `start()`
   ## fires. `inputFd` and `outputFd` default to STDIN/STDOUT for the
   ## production case; tests pass pty slave FDs to drive the same path
@@ -184,10 +193,16 @@ proc newPosixDriver*(cols, rows: int;
     enableMouse: enableMouse,
     enablePaste: enablePaste,
     enableAlt: enableAlt,
+    enableFocus: enableFocus,
+    syncOutput: syncOutput,
+    focused: true,
+    muxDepth: 0,
+    cursorAnchoredGraphics: false,
     rawModeOwned: false,
     altScreenOwned: false,
     mouseOwned: false,
     pasteOwned: false,
+    focusOwned: false,
     cursorHidden: false,
     writeBuf: "",
     currentStyle: defaultStyle(),
@@ -312,6 +327,23 @@ proc enableKittyKeyboard*(d: PosixDriver) =
   ## `CSI ... u` as Kitty progressive-enhancement key events.
   d.parserUsesKitty = true
 
+proc setSyncOutput*(d: PosixDriver; enabled: bool) =
+  ## Toggle `DEC ?2026` Synchronized Output atomic frame wrapping on flush.
+  d.syncOutput = enabled
+
+proc configureFocusThrottle*(d: PosixDriver; muxDepth: int;
+                             cursorAnchored: bool) =
+  ## Configure focus-aware animation throttling for unfocused multiplexer
+  ## panes (Spec §5.3).
+  d.muxDepth = max(0, muxDepth)
+  d.cursorAnchoredGraphics = cursorAnchored
+
+proc shouldPauseAnimations*(d: PosixDriver): bool =
+  ## True when continuous background animations should pause because this
+  ## multiplexer pane received `FocusOut` (`\x1b[O`) while emitting a
+  ## cursor-anchored graphics protocol (Sixel/iTerm2/KittyDirect).
+  (not d.focused) and d.muxDepth >= 1 and d.cursorAnchoredGraphics
+
 # ---------------------------------------------------------------------------
 # Start / stop
 # ---------------------------------------------------------------------------
@@ -345,13 +377,16 @@ proc start*(d: PosixDriver) =
   d.cursorHidden = true
   installCursorShowAtexit(d.outputFd)
 
-  # Step 5 — mouse + paste.
+  # Step 5 — mouse + paste + focus.
   if d.enableMouse:
     d.mouseCapture = enableMouseCapture(d.outputFd)
     d.mouseOwned = true
   if d.enablePaste:
     d.bracketedPaste = enableBracketedPaste(d.outputFd)
     d.pasteOwned = true
+  if d.enableFocus:
+    d.focusReporting = enableFocusReporting(d.outputFd)
+    d.focusOwned = true
 
   # Step 6 — reader thread.
   d.stopFlag.clear()
@@ -381,7 +416,10 @@ proc stop*(d: PosixDriver) =
     joinThread(d.readerThread)
     d.readerSpawned = false
 
-  # 2) Drop alt-screen / mouse / paste.
+  # 2) Drop alt-screen / mouse / paste / focus.
+  if d.focusOwned:
+    disableFocusReporting(d.focusReporting)
+    d.focusOwned = false
   if d.pasteOwned:
     disableBracketedPaste(d.bracketedPaste)
     d.pasteOwned = false
@@ -465,8 +503,11 @@ proc flushPending*(d: PosixDriver) =
   d.writeBuf = ""
   release(d.writeBufLock)
   if pending.len == 0: return
-  d.bytesEmitted.add(pending)
-  writeStringRaw(d.outputFd, pending)
+  let frame =
+    if d.syncOutput: "\x1b[?2026h" & pending & "\x1b[?2026l"
+    else: pending
+  d.bytesEmitted.add(frame)
+  writeStringRaw(d.outputFd, frame)
 
 # ---------------------------------------------------------------------------
 # Driver concept implementation — readEvents / resize / state
@@ -520,6 +561,11 @@ proc readEvents*(d: PosixDriver): seq[events.TerminalEvent] =
   ## empty seq when idle. Non-blocking — callers that need to wait
   ## for an event should poll this method on a timer.
   result = drainAll(d.channel)
+  for ev in result:
+    if ev.kind == events.ekFocus:
+      d.focused = true
+    elif ev.kind == events.ekBlur:
+      d.focused = false
   let resizes = d.pollWinchPipe()
   for ev in resizes:
     result.add(ev)

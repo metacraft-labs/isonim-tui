@@ -438,6 +438,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_image_widget_kitty"),
   spec("test_image_widget_protocol_fallback"),
   spec("test_image_widget_hot_reload"),
+  spec("test_graphics_integration"),
   # ---- workers ----
   spec("test_worker_runs_to_completion"),
   spec("test_worker_cancellation"),
