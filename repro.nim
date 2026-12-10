@@ -317,6 +317,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_strip_diff"),
   spec("test_screenbuffer_diff_empty"),
   spec("test_cell_value_semantics"),
+  spec("test_screenbuffer_resize_and_mutation"),
   # ---- repo-requirements conformance ----
   spec("test_repo_requirements_envrc"),
   spec("test_repo_requirements_agents_md_symlinks"),
