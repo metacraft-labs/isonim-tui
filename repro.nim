@@ -330,6 +330,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_sgr_minimal_transition"),
   spec("test_sgr_truecolor"),
   spec("test_sgr_underline_color"),
+  spec("test_sgr_attribute_and_escape_codes"),
   spec("test_content_word_wrap_grapheme_aware"),
   spec("test_ambiguous_width_default_narrow"),
   spec("test_content_basics"),
