@@ -513,6 +513,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_compositor_wide_glyph_ghost_cell"),
   spec("test_css_cascade_reaches_compositor"),
   spec("test_display_width_explicit_policy"),
+  spec("test_width_zero_width_and_presentation"),
   spec("test_menu_keyboard"),
   spec("test_render_native_tui_reactive"),
   spec("test_tabs_wrap_option"),
