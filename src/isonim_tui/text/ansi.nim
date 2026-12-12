@@ -59,7 +59,7 @@ proc attrOnCode(a: Attr): int {.inline.} =
 
 proc attrOffCode(a: Attr): int {.inline.} =
   case a
-  of attrBold, attrDim:  22  ## bold/dim share an off-code
+  of attrBold, attrDim:  22  ## bold/dim share an off-code; it clears both
   of attrItalic:         23
   of attrUnderline:      24
   of attrBlink:          25
@@ -119,6 +119,9 @@ proc renderSgr*(prev, curr: Style): string =
   ##   * If only attributes were *added*, emits each add code.
   ##   * If attributes were *removed*, prefers the targeted off-code
   ##     (e.g. `\e[24m` for underline-off) over a full `\e[0m` reset.
+  ##   * Bold and dim share the off-code `\e[22m`, which clears both, so
+  ##     when one of the pair is removed and the other kept, the kept one
+  ##     is sent again after it (`{bold, dim}` -> `{dim}` is `\e[22;2m`).
   ##   * `\e[0m` reset is only emitted when removing bold/dim simultaneously
   ##     would not work cleanly (handled implicitly by the targeted codes
   ##     so `reset` is rarely emitted from this function).
@@ -130,7 +133,11 @@ proc renderSgr*(prev, curr: Style): string =
   for a in removed:
     params.add($attrOffCode(a))
   # Attributes added (in curr, not in prev)
-  let added = curr.attrs - prev.attrs
+  var added = curr.attrs - prev.attrs
+  # SGR 22 turns bold and dim off together: once it is sent, whichever of
+  # the pair `curr` keeps has to be turned on again.
+  if (removed * {attrBold, attrDim}) != {}:
+    added = added + (curr.attrs * {attrBold, attrDim})
   for a in added:
     params.add($attrOnCode(a))
   if curr.fg != prev.fg:

@@ -3,14 +3,17 @@
 ## The byte-level contract of `isonim_tui/text/ansi` that the other SGR
 ## suites leave implicit: the ECMA-48 / xterm code each `Attr` is turned on
 ## and off with, the 16-colour foreground / background codes (30-37 / 90-97,
-## 40-47 / 100-107), the order a transition puts its codes in, the cursor
-## and screen-mode escapes, and the colour helpers (`namedColor`, `colorB`).
+## 40-47 / 100-107), the order a transition puts its codes in, that a
+## transition leaves exactly the target attributes on (SGR 22 turns bold and
+## dim off together), the cursor and screen-mode escapes, and the colour
+## helpers (`namedColor`, `colorB`).
 ##
 ## A wrong code here is a wrong picture on every terminal (SGR 21 is double
 ## underline, not "bold off"; SGR 38 opens an extended colour), so each code
 ## is pinned individually. No mocks: the real encoder.
 
 import unittest
+import std/strutils
 
 import isonim_tui/cells
 import isonim_tui/text/ansi
@@ -19,6 +22,38 @@ const allAnsi = [acBlack, acRed, acGreen, acYellow, acBlue, acMagenta,
                  acCyan, acWhite, acBrightBlack, acBrightRed, acBrightGreen,
                  acBrightYellow, acBrightBlue, acBrightMagenta, acBrightCyan,
                  acBrightWhite]
+
+proc afterSgr(shown: set[Attr]; bytes: string): set[Attr] =
+  ## The attributes a terminal that shows `shown` shows once it has read the
+  ## SGR sequences in `bytes`, by the ECMA-48 (8.3.117) / xterm meaning of
+  ## each code: 22 is "normal intensity", neither bold nor faint.
+  result = shown
+  var i = 0
+  while i < bytes.len:
+    let stop = bytes.find('m', i)
+    doAssert bytes.continuesWith("\x1b[", i) and stop > i,
+      "not an SGR sequence: " & bytes.escape
+    for p in bytes[i + 2 ..< stop].split(';'):
+      let code = if p.len == 0: 0 else: parseInt(p)
+      case code
+      of 0: result = {}
+      of 1: result.incl attrBold
+      of 2: result.incl attrDim
+      of 3: result.incl attrItalic
+      of 4: result.incl attrUnderline
+      of 5: result.incl attrBlink
+      of 7: result.incl attrReverse
+      of 8: result.incl attrInvisible
+      of 9: result.incl attrStrike
+      of 22: result = result - {attrBold, attrDim}
+      of 23: result.excl attrItalic
+      of 24: result.excl attrUnderline
+      of 25: result.excl attrBlink
+      of 27: result.excl attrReverse
+      of 28: result.excl attrInvisible
+      of 29: result.excl attrStrike
+      else: doAssert false, "not an attribute code: " & p
+    i = stop + 1
 
 suite "SGR attribute codes":
   test "test_sgr_attribute_on_codes":
@@ -46,6 +81,35 @@ suite "SGR attribute codes":
     check renderSgr(bold, dim) == "\x1b[22;2m"
     check renderSgr(newStyle(attrs = {attrItalic}),
                     newStyle(attrs = {attrUnderline})) == "\x1b[23;4m"
+
+  test "test_sgr_22_resends_the_kept_bold_or_dim":
+    # SGR 22 turns bold and dim off together, so a transition that drops
+    # one of the pair must turn the other back on after it: a bare 22
+    # leaves neither.
+    let both = newStyle(attrs = {attrBold, attrDim})
+    check renderSgr(both, newStyle(attrs = {attrDim})) == "\x1b[22;2m"
+    check renderSgr(both, newStyle(attrs = {attrBold})) == "\x1b[22;1m"
+
+  test "test_sgr_every_attribute_transition_reaches_its_target":
+    # For each of the 256 x 256 pairs of attribute sets, a terminal that
+    # shows prev's attributes and reads renderSgr(prev, curr) shows
+    # exactly curr's.
+    var sets = @[default(set[Attr])]
+    for a in Attr:
+      for i in 0 ..< sets.len:
+        sets.add(sets[i] + {a})
+    check sets.len == 256
+    var wrong: seq[string] = @[]
+    for prev in sets:
+      for curr in sets:
+        let bytes = renderSgr(newStyle(attrs = prev), newStyle(attrs = curr))
+        let shown = afterSgr(prev, bytes)
+        if shown != curr:
+          wrong.add($prev & " -> " & $curr & ": " & bytes.escape &
+                    " leaves " & $shown)
+    for w in wrong[0 ..< min(wrong.len, 3)]:
+      checkpoint w
+    check wrong.len == 0
 
   test "test_sgr_attributes_and_colours_in_one_sequence":
     let prev = newStyle()
