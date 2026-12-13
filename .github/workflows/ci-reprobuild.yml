@@ -66,14 +66,14 @@ jobs:
       - uses: actions/checkout@v4
 
       # Mint a GitHub App installation token via the CI Token Provider
-      # app so the reprobuild flake/sibling steps can clone private
-      # metacraft-labs repos (codetracer-native-recorder, runquota,
-      # repo-workspaces, etc.).  GitHub free plan restricts org-level
+      # app so the reprobuild flake/sibling steps can clone the private
+      # metacraft-labs repositories they need (private build tooling and
+      # sibling sources).  GitHub free plan restricts org-level
       # secrets with visibility ALL from being readable in private repos,
       # so we mint per-run tokens from the app secrets stored at repo
       # level (CI_TOKEN_PROVIDER_APP_ID + CI_TOKEN_PROVIDER_PRIVATE_KEY).
-      # Minted before the sibling clones so the workspace-lock manifest
-      # checkout (private metacraft-manifests) can authenticate.
+      # Minted before the sibling clones so the checkout of the private
+      # manifest repository holding the workspace locks can authenticate.
       - name: Mint installation token for cross-repo sibling clones
         id: ci_token
         uses: actions/create-github-app-token@v2
