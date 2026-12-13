@@ -320,7 +320,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_screenbuffer_resize_and_mutation"),
   # ---- repo-requirements conformance ----
   spec("test_repo_requirements_envrc"),
-  spec("test_repo_requirements_agents_md_symlinks"),
+  # Reads the committed symlink entry with ``git ls-files`` / ``cat-file``
+  # (Nim's ``expandSymlink`` is a no-op on Windows).
+  spec("test_repo_requirements_agents_md_symlinks", mutableGitState = true,
+       runtimeInputs = @[".git"]),
   spec("test_repo_requirements_justfile_recipes"),
   spec("test_repo_requirements_ci_yaml"),
   spec("test_repo_requirements_flake"),
@@ -613,9 +616,9 @@ package isonim_tui:
     else:
       "gcc >=12"
     # A test declared with ``mutableGitState`` runs ``git`` against the live
-    # repository state, and its execute action records git's tool identity.
-    # No test is declared that way at present; the option and this floor
-    # are kept so one can be without touching the toolchain.
+    # repository state, and its execute action records git's tool identity:
+    # ``test_repo_requirements_agents_md_symlinks`` reads the committed
+    # symlink entry with it.
     "git >=2"
 
     # The four landed sibling Nim-library producers this repo consumes from
