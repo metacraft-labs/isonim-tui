@@ -123,9 +123,16 @@ grammars:
     fi
     echo "[grammars] building $archive"
     rm -f "$archive"
-    {{rq}} "${CC:-cc}" -c -O0 -fPIC -I"$nim_dir/src" "$nim_dir/src/parser.c" -o "$out_dir/ts_nim_parser.o"
-    {{rq}} "${CC:-cc}" -c -O0 -fPIC -I"$nim_dir/src" "$nim_dir/src/scanner.c" -o "$out_dir/ts_nim_scanner.o"
-    {{rq}} "${CC:-cc}" -c -O0 -fPIC -I"$aiken_dir/src" "$aiken_dir/src/parser.c" -o "$out_dir/ts_aiken_parser.o"
+    # The C compiler: `$CC` when set, else `cc`, else `gcc`. The Windows dev
+    # env has gcc and no `cc`; gcc is also the backend Nim itself uses off
+    # Darwin, and the one repro.nim's `uses:` declares there.
+    c_compiler="${CC:-}"
+    if [ -z "$c_compiler" ]; then
+      if command -v cc >/dev/null 2>&1; then c_compiler=cc; else c_compiler=gcc; fi
+    fi
+    {{rq}} "$c_compiler" -c -O0 -fPIC -I"$nim_dir/src" "$nim_dir/src/parser.c" -o "$out_dir/ts_nim_parser.o"
+    {{rq}} "$c_compiler" -c -O0 -fPIC -I"$nim_dir/src" "$nim_dir/src/scanner.c" -o "$out_dir/ts_nim_scanner.o"
+    {{rq}} "$c_compiler" -c -O0 -fPIC -I"$aiken_dir/src" "$aiken_dir/src/parser.c" -o "$out_dir/ts_aiken_parser.o"
     {{rq}} "${AR:-ar}" rcs "$archive" "$out_dir/ts_nim_parser.o" "$out_dir/ts_nim_scanner.o" "$out_dir/ts_aiken_parser.o"
     echo "[grammars] $archive: $(stat -c%s "$archive") bytes"
 

@@ -41,17 +41,54 @@ mkdir -p "$OUTPUT_DIR"
 BIN_DIR="$OUTPUT_DIR/_bin"
 mkdir -p "$BIN_DIR"
 
+# The source roots of the Nim libraries this repo consumes from its sibling
+# producers (isonim, nim-termctl, nim-pty, nim-everywhere).
+#
+# Inside a Reprobuild action (`repro test` runs this script from the
+# `test_m24_bench_full` execute edge) the engine names them in
+# `REPRO_NIM_PATH_DIRS`, separated like PATH (`;` on Windows, `:`
+# elsewhere). These are the roots the graph's own compiles get, and they are
+# not always the sibling's working tree: isonim's library declares Yoga as a
+# required submodule, so its root is an owned copy of `src/` with Yoga in
+# place, which exists even where the sibling checkout's submodule was never
+# initialised (CI clones siblings without submodules). Each root is passed as
+# `--excludePath:<root> --path:<root>`, the projection the engine applies to
+# its own `nim c` edges: Nim parses the command line, then the config files,
+# then the command line again, and a repeated `--path` is not moved, so a
+# plain `--path` would rank below the `../isonim/src` that `config.nims`
+# adds. Excluding the root first makes the second pass put it back on top.
+#
+# Outside an action (`just bench` from a developer shell) the variable is
+# unset, and the siblings' working trees are used, as `config.nims` does.
+PRODUCER_PATHS=()
+if [ -n "${REPRO_NIM_PATH_DIRS:-}" ]; then
+  case "${OSTYPE:-}" in
+    msys* | cygwin* | win32*) path_sep=';' ;;
+    *) path_sep=':' ;;
+  esac
+  IFS="$path_sep" read -ra producer_roots <<<"$REPRO_NIM_PATH_DIRS"
+  for root in "${producer_roots[@]}"; do
+    [ -n "$root" ] || continue
+    PRODUCER_PATHS+=("--excludePath:$root" "--path:$root")
+  done
+  log "Nim producer roots from REPRO_NIM_PATH_DIRS: ${producer_roots[*]}"
+else
+  PRODUCER_PATHS=(
+    "--path:$REPO_ROOT/../isonim/src"
+    "--path:$REPO_ROOT/../nim-termctl/src"
+    "--path:$REPO_ROOT/../nim-pty/src"
+    "--path:$REPO_ROOT/../nim-everywhere/src"
+  )
+fi
+
 NIM_PATHS=(
+  "${PRODUCER_PATHS[@]}"
   "--path:$REPO_ROOT/src"
   "--path:$REPO_ROOT/tests"
   "--path:$REPO_ROOT/benchmarks"
   "--path:$REPO_ROOT/benchmarks/standard_app"
-  "--path:$REPO_ROOT/../isonim/src"
-  "--path:$REPO_ROOT/../nim-termctl/src"
-  "--path:$REPO_ROOT/../nim-pty/src"
   "--path:$REPO_ROOT/../nim-faststreams"
   "--path:$REPO_ROOT/../nim-stew"
-  "--path:$REPO_ROOT/../nim-everywhere/src"
 )
 
 # --parallelBuild bounded by the CPUs this process may use (nproc reads
