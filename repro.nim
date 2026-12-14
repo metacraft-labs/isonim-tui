@@ -45,7 +45,8 @@
 ##     ``nim_termctl/*``. Producer: ``nim-termctl/repro.nim`` →
 ##     ``library nim_termctl`` (exported path ``src``).
 ##   * ``nim-pty`` — the pseudo-terminal library (M9). The
-##     ``test_posix_driver_*`` real-pty tests open real ptys via
+##     ``test_posix_driver_*`` real-pty tests and the PosixDriver case of
+##     ``test_graphics_integration`` open real ptys via
 ##     ``nim_pty`` to drive the ``PosixDriver`` against simulated terminal
 ##     I/O. Producer: ``nim-pty/repro.nim`` → ``library nim_pty`` (exported
 ##     path ``src``).
@@ -133,6 +134,10 @@
 ## ``-lutil`` on Linux only (glibc splits ``openpty``/``forkpty`` into
 ## ``libutil``), threaded via ``extraPassL = @["-lutil"]`` on their BUILD
 ## edges. Both facts are per-spec flagged on the ``PosixDriverSpec`` fields.
+## ``test_graphics_integration`` carries the same flag: its PosixDriver
+## case opens a real pty with ``openpty`` and reads the master on a drain
+## thread while waiting on focus events within a deadline, so it needs the
+## same link flag and the same scheduling.
 ##
 ## **Windows-driver tests (M10).** The six ``test_windows_driver_*`` /
 ## ``test_widget_set_snapshot_windows`` files carry ``when defined(windows)``
@@ -274,8 +279,9 @@ type
   TuiTestSpec = object
     ## One entry per HEADLESS-runnable test file in the ``Justfile``
     ## ``tests`` list. ``stem`` is the ``tests/<stem>.nim`` source /
-    ## ``build/test-bin/<stem>`` output basename. ``realPty`` marks the M9
-    ## ``test_posix_driver_*`` tests that need ``-lutil`` + the serial pool.
+    ## ``build/test-bin/<stem>`` output basename. ``realPty`` marks the
+    ## tests that open a real pty (the M9 ``test_posix_driver_*`` tests and
+    ## ``test_graphics_integration``) and need ``-lutil`` + the serial pool.
     ## ``extraPaths`` carries additional ``nim c --path:`` roots — used only by
     ## the modelled PASS-2 M22 ``task_app`` byte-identity test to thread
     ## ``../isonim-examples`` (see the "Why ``paths:``" note in the module
@@ -316,9 +322,14 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_threadvar_id_isolation"),
   spec("test_strip_diff"),
   spec("test_screenbuffer_diff_empty"),
+  spec("test_cell_value_semantics"),
+  spec("test_screenbuffer_resize_and_mutation"),
   # ---- repo-requirements conformance ----
   spec("test_repo_requirements_envrc"),
-  spec("test_repo_requirements_agents_md_symlinks"),
+  # Reads the committed symlink entry with ``git ls-files`` / ``cat-file``
+  # (Nim's ``expandSymlink`` is a no-op on Windows).
+  spec("test_repo_requirements_agents_md_symlinks", mutableGitState = true,
+       runtimeInputs = @[".git"]),
   spec("test_repo_requirements_justfile_recipes"),
   spec("test_repo_requirements_ci_yaml"),
   spec("test_repo_requirements_flake"),
@@ -328,6 +339,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_sgr_minimal_transition"),
   spec("test_sgr_truecolor"),
   spec("test_sgr_underline_color"),
+  spec("test_sgr_attribute_and_escape_codes"),
   spec("test_content_word_wrap_grapheme_aware"),
   spec("test_ambiguous_width_default_narrow"),
   spec("test_content_basics"),
@@ -438,6 +450,8 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_image_widget_kitty"),
   spec("test_image_widget_protocol_fallback"),
   spec("test_image_widget_hot_reload"),
+  # Opens a real pty for its PosixDriver case (serialised + -lutil).
+  spec("test_graphics_integration", realPty = true),
   # ---- workers ----
   spec("test_worker_runs_to_completion"),
   spec("test_worker_cancellation"),
@@ -509,6 +523,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_compositor_wide_glyph_ghost_cell"),
   spec("test_css_cascade_reaches_compositor"),
   spec("test_display_width_explicit_policy"),
+  spec("test_width_zero_width_and_presentation"),
   spec("test_menu_keyboard"),
   spec("test_render_native_tui_reactive"),
   spec("test_tabs_wrap_option"),
@@ -608,9 +623,9 @@ package isonim_tui:
     else:
       "gcc >=12"
     # A test declared with ``mutableGitState`` runs ``git`` against the live
-    # repository state, and its execute action records git's tool identity.
-    # No test is declared that way at present; the option and this floor
-    # are kept so one can be without touching the toolchain.
+    # repository state, and its execute action records git's tool identity:
+    # ``test_repo_requirements_agents_md_symlinks`` reads the committed
+    # symlink entry with it.
     "git >=2"
 
     # The four landed sibling Nim-library producers this repo consumes from

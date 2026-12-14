@@ -127,7 +127,7 @@ jobs:
       # `setup-dev-env` resolves `.github/sibling-repos` against the per-commit
       # workspace lock.
       #
-      # The manifest repo holding the locks (metacraft-manifests) is private, so
+      # The manifest repository holding the locks is private, so
       # `secrets.GITHUB_TOKEN` cannot read it. Mint an installation token from
       # the org's CI Token Provider app. The app id is an ORG VARIABLE and only
       # the private key is a secret -- `secrets.CI_TOKEN_PROVIDER_APP_ID` does

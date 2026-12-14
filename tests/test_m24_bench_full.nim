@@ -44,30 +44,51 @@ const reportHtml = repoRoot / "bench-results" / "report.html"
 # Suite-level fixture: run the bench suite once.
 # ----------------------------------------------------------------------------
 
+proc runRepoScript(script: string) =
+  ## Run `bash <script> --quick` from the repository root, the way the
+  ## Justfile's `bench` recipe does, and copy everything it prints to
+  ## stderr so a failure is diagnosable and stdout stays the test's own.
+  ##
+  ## No shell is involved: on Windows `execCmd` passes its string to
+  ## `CreateProcessW` as a command line (lib/pure/osproc.nim, the
+  ## Windows `execCmd`), so a `cd … && bash …` line finds no `cd`
+  ## program. `startProcess` with `workingDir` replaces the `cd`.
+  ##
+  ## `bash` comes from PATH. Windows has none of its own: the test
+  ## assumes the one the dev env puts there (Git for Windows' bash, which
+  ## the Justfile's recipes run under as well). `findExe` searches PATH
+  ## in order; `CreateProcessW` given a bare `bash` would look in the
+  ## system directory first, where `bash.exe` is the WSL launcher.
+  ##
+  ## The script path stays relative to `workingDir`: the scripts locate
+  ## the repository with `dirname "${BASH_SOURCE[0]}"`, which does not
+  ## split a Windows path with backslashes.
+  let bash = findExe("bash", followSymlinks = false)
+  doAssert bash.len > 0, "bash not found on PATH"
+  let p = startProcess(bash, workingDir = repoRoot,
+                       args = ["scripts/" & script, "--quick"],
+                       options = {poStdErrToStdOut})
+  defer: p.close()
+  for line in p.lines:
+    stderr.writeLine line
+  let exit = p.waitForExit()
+  doAssert exit == 0, script & " exited " & $exit
+
 proc runBenchSuite() =
   ## Invoke the same `just bench --quick` recipe a developer would run.
-  ## We use the underlying script directly so we don't depend on `just`
+  ## We use the underlying scripts directly so we don't depend on `just`
   ## being available in the test environment (it always is in the
   ## `nix develop` shell, but a sanitizer build that bypasses just
-  ## still works this way). Output is streamed to stderr so failures
-  ## are diagnosable.
+  ## still works this way).
   if fileExists(benchJson) and fileExists(reportHtml):
     # Already produced by an outer `just bench --quick` run — reuse.
     return
 
   if not fileExists(benchJson):
-    let exit = execCmd(
-      "cd " & quoteShell(repoRoot) & " && bash " &
-      quoteShell(repoRoot / "scripts" / "collect-benchmark-metrics.sh") &
-      " --quick 1>&2")
-    doAssert exit == 0, "collect script exited " & $exit
+    runRepoScript("collect-benchmark-metrics.sh")
 
   if not fileExists(reportHtml):
-    let exit = execCmd(
-      "cd " & quoteShell(repoRoot) & " && bash " &
-      quoteShell(repoRoot / "scripts" / "render-bench-report.sh") &
-      " --quick 1>&2")
-    doAssert exit == 0, "render script exited " & $exit
+    runRepoScript("render-bench-report.sh")
 
 proc loadResults(): JsonNode =
   runBenchSuite()

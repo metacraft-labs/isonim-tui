@@ -41,17 +41,97 @@ mkdir -p "$OUTPUT_DIR"
 BIN_DIR="$OUTPUT_DIR/_bin"
 mkdir -p "$BIN_DIR"
 
+# The source roots of the Nim libraries this repo consumes from its sibling
+# producers (isonim, nim-termctl, nim-pty, nim-everywhere).
+#
+# Inside a Reprobuild action (`repro test` runs this script from the
+# `test_m24_bench_full` execute edge) the engine names them in
+# `REPRO_NIM_PATH_DIRS`, separated like PATH (`;` on Windows, `:`
+# elsewhere). These are the roots the graph's own compiles get, and they are
+# not always the sibling's working tree: isonim's library declares Yoga as a
+# required submodule, so its root is an owned copy of `src/` with Yoga in
+# place, which exists even where the sibling checkout's submodule was never
+# initialised (CI clones siblings without submodules). Each root is passed as
+# `--excludePath:<root> --path:<root>`, the projection the engine applies to
+# its own `nim c` edges: Nim parses the command line, then the config files,
+# then the command line again, and a repeated `--path` is not moved, so a
+# plain `--path` would rank below the `../isonim/src` that `config.nims`
+# adds. Excluding the root first makes the second pass put it back on top.
+#
+# Outside an action (`just bench` from a developer shell) the variable is
+# unset, and the siblings' working trees are used, as `config.nims` does.
+PRODUCER_PATHS=()
+if [ -n "${REPRO_NIM_PATH_DIRS:-}" ]; then
+  case "${OSTYPE:-}" in
+    msys* | cygwin* | win32*) path_sep=';' ;;
+    *) path_sep=':' ;;
+  esac
+  IFS="$path_sep" read -ra producer_roots <<<"$REPRO_NIM_PATH_DIRS"
+  for root in "${producer_roots[@]}"; do
+    [ -n "$root" ] || continue
+    PRODUCER_PATHS+=("--excludePath:$root" "--path:$root")
+  done
+  log "Nim producer roots from REPRO_NIM_PATH_DIRS: ${producer_roots[*]}"
+else
+  PRODUCER_PATHS=(
+    "--path:$REPO_ROOT/../isonim/src"
+    "--path:$REPO_ROOT/../nim-termctl/src"
+    "--path:$REPO_ROOT/../nim-pty/src"
+    "--path:$REPO_ROOT/../nim-everywhere/src"
+  )
+fi
+
+# The tree-sitter runtime the benchmarks link. `treesitter_ffi.nim` passes
+# `-ltree-sitter` and leaves its resolution to whoever links.
+#
+# Inside a Reprobuild action the graph has built that runtime from pinned
+# tree-sitter source into `build/tree-sitter-runtime/libtree-sitter.a`
+# (action `isonim-tui.tree_sitter_runtime.archive` in `repro.nim`), and every
+# test build edge gets `-I<root>/build/tree-sitter-runtime/src/lib/include`
+# and `-L<root>/build/tree-sitter-runtime` for it. The bench test's execute
+# edge runs after its build edge, which runs after the archive, so the
+# archive exists by the time this script runs. Passing the same two flags
+# links the benchmarks against the runtime the tests link, rather than
+# whatever `libtree-sitter` the host has: the Windows environment has none,
+# and the Linux dev shell's comes from nixpkgs, not from the pin. A missing
+# archive here means the graph changed under the script, so it is an error,
+# not a reason to fall back to a host library.
+#
+# Outside an action (`just bench`) nothing is added: the dev shell supplies
+# the runtime, as it does for every other `just` recipe.
+#
+# Under Git for Windows' bash `$REPO_ROOT` reads `/c/...`, which the native
+# gcc does not understand inside a `--passC:`/`--passL:` value (MSYS rewrites
+# only arguments that are paths as a whole), so it is converted to `C:/...`.
+TS_RUNTIME_FLAGS=()
+if [ -n "${REPRO_NIM_PATH_DIRS:-}" ]; then
+  ts_runtime_dir="$REPO_ROOT/build/tree-sitter-runtime"
+  for required in "$ts_runtime_dir/libtree-sitter.a" \
+    "$ts_runtime_dir/src/lib/include/tree_sitter/api.h"; do
+    if [ ! -f "$required" ]; then
+      log "ERROR: $required is missing; the graph's tree_sitter_runtime" \
+        "actions should have produced it before this script ran"
+      exit 1
+    fi
+  done
+  case "${OSTYPE:-}" in
+    msys* | cygwin*) ts_runtime_dir="$(cygpath -m "$ts_runtime_dir")" ;;
+  esac
+  TS_RUNTIME_FLAGS=(
+    "--passC:-I$ts_runtime_dir/src/lib/include"
+    "--passL:-L$ts_runtime_dir"
+  )
+  log "tree-sitter runtime from the graph: $ts_runtime_dir"
+fi
+
 NIM_PATHS=(
+  "${PRODUCER_PATHS[@]}"
   "--path:$REPO_ROOT/src"
   "--path:$REPO_ROOT/tests"
   "--path:$REPO_ROOT/benchmarks"
   "--path:$REPO_ROOT/benchmarks/standard_app"
-  "--path:$REPO_ROOT/../isonim/src"
-  "--path:$REPO_ROOT/../nim-termctl/src"
-  "--path:$REPO_ROOT/../nim-pty/src"
   "--path:$REPO_ROOT/../nim-faststreams"
   "--path:$REPO_ROOT/../nim-stew"
-  "--path:$REPO_ROOT/../nim-everywhere/src"
 )
 
 # --parallelBuild bounded by the CPUs this process may use (nproc reads
@@ -65,6 +145,7 @@ NIM_FLAGS=(
   "--hints:off"
   "--warnings:off"
   "--parallelBuild:$(nproc)"
+  "${TS_RUNTIME_FLAGS[@]}"
 )
 
 # Ordered list of benchmark sources. Each name corresponds to
