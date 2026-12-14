@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796736789263,
+  "lastUpdate": 1797285497524,
   "repoUrl": "https://github.com/metacraft-labs/isonim-tui",
   "entries": {
     "isonim-tui Performance (Linux)": [
@@ -376,6 +376,132 @@ window.BENCHMARK_DATA = {
           {
             "name": "Snapshot capture (six formats)",
             "value": 12.7735,
+            "unit": "ms",
+            "extra": "20 iterations, all six encoders; target<="
+          },
+          {
+            "name": "vs. Textual cold start ratio",
+            "value": 0,
+            "unit": "ratio",
+            "extra": "deferred (Textual subprocess unavailable on bench runner); target<="
+          },
+          {
+            "name": "vs. Textual p50 latency ratio",
+            "value": 0,
+            "unit": "ratio",
+            "extra": "deferred (Textual subprocess unavailable on bench runner); target<="
+          },
+          {
+            "name": "vs. Textual idle CPU ratio",
+            "value": 0,
+            "unit": "ratio",
+            "extra": "deferred (Textual subprocess unavailable on bench runner); target<="
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "zahary@gmail.com",
+            "name": "zah",
+            "username": "zah"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4bdd86e2ac76ab8342c06aa0e7e084aec25de009",
+          "message": "Merge pull request #16 from metacraft-labs/agents-to-dev-2026-12-13\n\nPromote agents to dev (agents-to-dev-2026-12-13)",
+          "timestamp": "2026-12-14T23:51:58+02:00",
+          "tree_id": "7007f5d726b3750c62f9c52cb449882e9201d8e8",
+          "url": "https://github.com/metacraft-labs/isonim-tui/commit/4bdd86e2ac76ab8342c06aa0e7e084aec25de009"
+        },
+        "date": 1797285496777,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Cold start to first paint",
+            "value": 3.057,
+            "unit": "ms",
+            "extra": "median of 5 runs, 30-widget standard app; target<="
+          },
+          {
+            "name": "Input latency p50",
+            "value": 0.5105,
+            "unit": "ms",
+            "extra": "200 keystrokes typed into Input widget; target<="
+          },
+          {
+            "name": "Input latency p99",
+            "value": 0.5894799999999996,
+            "unit": "ms",
+            "extra": "200 keystrokes typed into Input widget; target<="
+          },
+          {
+            "name": "Idle CPU",
+            "value": 0.0024303201563084333,
+            "unit": "%",
+            "extra": "observed over 1000 ms; target<="
+          },
+          {
+            "name": "DataTable scroll repaint cells",
+            "value": 176.84,
+            "unit": "cells",
+            "extra": "50 scrolls on 10000-row table; target<="
+          },
+          {
+            "name": "DataTable initial paint",
+            "value": 5.505,
+            "unit": "ms",
+            "extra": "mount + first paint of a 10000-row table; target<="
+          },
+          {
+            "name": "Single-cell mutation byte volume",
+            "value": 9,
+            "unit": "bytes",
+            "extra": "type one char into Input on standard app; target<="
+          },
+          {
+            "name": "Compositor frame paint",
+            "value": 0.56,
+            "unit": "ms",
+            "extra": "single-cell mutation paint; target<="
+          },
+          {
+            "name": "RSS at idle (standard app)",
+            "value": 4.22265625,
+            "unit": "MB",
+            "extra": "30-widget standard app, post first paint; target<="
+          },
+          {
+            "name": "RSS per added widget",
+            "value": 0.644,
+            "unit": "KB",
+            "extra": "amortised over 1000 Static widgets; target<="
+          },
+          {
+            "name": "CSS cascade per node",
+            "value": 5.96,
+            "unit": "us",
+            "extra": "50-node tree, cold lookup; target<="
+          },
+          {
+            "name": "CSS cascade cached",
+            "value": 21.58,
+            "unit": "us",
+            "extra": "50-node tree, warm cache; target<="
+          },
+          {
+            "name": "Reactive signal write->effect latency",
+            "value": 0.3,
+            "unit": "us",
+            "extra": "1000 writes, p50 (p99=0.4481199999999999us); target<="
+          },
+          {
+            "name": "Snapshot capture (six formats)",
+            "value": 10.5765,
             "unit": "ms",
             "extra": "20 iterations, all six encoders; target<="
           },
