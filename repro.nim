@@ -45,7 +45,8 @@
 ##     ``nim_termctl/*``. Producer: ``nim-termctl/repro.nim`` →
 ##     ``library nim_termctl`` (exported path ``src``).
 ##   * ``nim-pty`` — the pseudo-terminal library (M9). The
-##     ``test_posix_driver_*`` real-pty tests open real ptys via
+##     ``test_posix_driver_*`` real-pty tests and the PosixDriver case of
+##     ``test_graphics_integration`` open real ptys via
 ##     ``nim_pty`` to drive the ``PosixDriver`` against simulated terminal
 ##     I/O. Producer: ``nim-pty/repro.nim`` → ``library nim_pty`` (exported
 ##     path ``src``).
@@ -133,6 +134,10 @@
 ## ``-lutil`` on Linux only (glibc splits ``openpty``/``forkpty`` into
 ## ``libutil``), threaded via ``extraPassL = @["-lutil"]`` on their BUILD
 ## edges. Both facts are per-spec flagged on the ``PosixDriverSpec`` fields.
+## ``test_graphics_integration`` carries the same flag: its PosixDriver
+## case opens a real pty with ``openpty`` and reads the master on a drain
+## thread while waiting on focus events within a deadline, so it needs the
+## same link flag and the same scheduling.
 ##
 ## **Windows-driver tests (M10).** The six ``test_windows_driver_*`` /
 ## ``test_widget_set_snapshot_windows`` files carry ``when defined(windows)``
@@ -274,8 +279,9 @@ type
   TuiTestSpec = object
     ## One entry per HEADLESS-runnable test file in the ``Justfile``
     ## ``tests`` list. ``stem`` is the ``tests/<stem>.nim`` source /
-    ## ``build/test-bin/<stem>`` output basename. ``realPty`` marks the M9
-    ## ``test_posix_driver_*`` tests that need ``-lutil`` + the serial pool.
+    ## ``build/test-bin/<stem>`` output basename. ``realPty`` marks the
+    ## tests that open a real pty (the M9 ``test_posix_driver_*`` tests and
+    ## ``test_graphics_integration``) and need ``-lutil`` + the serial pool.
     ## ``extraPaths`` carries additional ``nim c --path:`` roots — used only by
     ## the modelled PASS-2 M22 ``task_app`` byte-identity test to thread
     ## ``../isonim-examples`` (see the "Why ``paths:``" note in the module
@@ -444,7 +450,8 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_image_widget_kitty"),
   spec("test_image_widget_protocol_fallback"),
   spec("test_image_widget_hot_reload"),
-  spec("test_graphics_integration"),
+  # Opens a real pty for its PosixDriver case (serialised + -lutil).
+  spec("test_graphics_integration", realPty = true),
   # ---- workers ----
   spec("test_worker_runs_to_completion"),
   spec("test_worker_cancellation"),

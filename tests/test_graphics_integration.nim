@@ -5,21 +5,22 @@
 ##   * PosixDriver DEC ?2026 sync flush & DEC ?1004 FocusOut animation throttle
 ##   * `--diagnose-graphics` diagnostic helper
 ##   * 7-tier `newImageWidgetForCaps` when compiled against upgraded nim-termctl
+##
+## The PosixDriver test runs on a real pty, and its master is read
+## continuously while the driver runs (`PtyMasterDrain`), as a terminal
+## emulator would: on macOS `stop()` restores termios with
+## `tcsetattr(TCSAFLUSH)`, which waits until everything written to the
+## slave has been read from the master, so a test that never read the
+## master hung in `stop()`. A `PhaseWatchdog` fails the test, naming the
+## phase, if any phase blocks. See `pty_test_support.nim`.
 
 import std/[strutils, unittest]
 import isonim_tui
 
 when not defined(windows):
-  import std/[os, posix]
-  when defined(linux):
-    const ptyHeader = "<pty.h>"
-  elif defined(macosx) or defined(bsd):
-    const ptyHeader = "<util.h>"
-  else:
-    const ptyHeader = "<pty.h>"
-  proc cOpenptyGfx(amaster, aslave: ptr cint; name: ptr cchar;
-                   termp, winp: pointer): cint
-    {.importc: "openpty", header: ptyHeader.}
+  import std/[os, posix, times]
+  import nim_pty
+  import ./pty_test_support
 
 proc makeTwoBandRgba(w, h: int): seq[byte] =
   result = newSeq[byte](w * h * 4)
@@ -126,28 +127,43 @@ suite "IsoNim-TUI Graphics Integration":
 
   when not defined(windows):
     test "PosixDriver DEC ?2026 sync flush & DEC ?1004 FocusOut animation throttle on real PTY":
-      var master, slave: cint = -1
-      doAssert cOpenptyGfx(addr master, addr slave, nil, nil, nil) == 0
-      defer:
-        discard close(master)
-        discard close(slave)
+      var wd = startPhaseWatchdog("test_graphics_integration",
+                                  initDuration(seconds = 20), "openPty")
+      defer: stopPhaseWatchdog(wd)
 
-      let d = newPosixDriver(40, 10, inputFd = slave, outputFd = slave,
+      # Allocate a real pty pair and read its master the way a terminal
+      # emulator does for as long as the driver runs. The `defer`s run in
+      # reverse order, so the drain is stopped only after `d.stop()` has
+      # returned: on macOS `stop()` needs the master read to get past its
+      # termios restore.
+      var (master, slave) = openPty()
+      var drain = startMasterDrain(master.fd)
+      defer: stopMasterDrain(drain)
+
+      wd.phase("newPosixDriver + start")
+      let d = newPosixDriver(40, 10, inputFd = slave.fd, outputFd = slave.fd,
                              enableMouse = false, enablePaste = false,
                              enableAlt = false, enableFocus = true,
                              syncOutput = true)
       d.configureFocusThrottle(muxDepth = 1, cursorAnchored = true)
       d.start()
+      # Idempotent; covers an early exit. The normal path stops below.
       defer: d.stop()
 
+      wd.phase("sync-wrapped flush")
       check not d.shouldPauseAnimations()
       d.writeRaw("FRAME1")
       d.flushPending()
       check d.bytesEmitted.contains("\x1b[?2026hFRAME1\x1b[?2026l")
+      # The frame must reach the terminal (the master), not only the
+      # driver's mirror of what it wrote.
+      check drain.waitForOutput("\x1b[?2026hFRAME1\x1b[?2026l",
+                                initDuration(seconds = 5))
 
       # Deliver FocusOut (`\x1b[O`) over real PTY master
+      wd.phase("FocusOut -> blur")
       let focusOut = "\x1b[O"
-      discard posix.write(master, unsafeAddr focusOut[0], focusOut.len)
+      discard posix.write(master.fd, unsafeAddr focusOut[0], focusOut.len)
       var sawBlur = false
       for _ in 0 ..< 40:
         for ev in d.readEvents():
@@ -160,8 +176,9 @@ suite "IsoNim-TUI Graphics Integration":
       check d.shouldPauseAnimations()
 
       # Deliver FocusIn (`\x1b[I`) -> resumes smoothly!
+      wd.phase("FocusIn -> focus")
       let focusIn = "\x1b[I"
-      discard posix.write(master, unsafeAddr focusIn[0], focusIn.len)
+      discard posix.write(master.fd, unsafeAddr focusIn[0], focusIn.len)
       var sawFocus = false
       for _ in 0 ..< 40:
         for ev in d.readEvents():
@@ -172,6 +189,9 @@ suite "IsoNim-TUI Graphics Integration":
       check sawFocus
       check d.focused
       check not d.shouldPauseAnimations()
+
+      wd.phase("stop")
+      d.stop()
 
   when declared(TerminalCaps):
     test "Upgraded 7-tier TerminalCaps integration: KittyPlaceholder, SixelNative, Octant":
