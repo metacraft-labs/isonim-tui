@@ -81,6 +81,49 @@ else
   )
 fi
 
+# The tree-sitter runtime the benchmarks link. `treesitter_ffi.nim` passes
+# `-ltree-sitter` and leaves its resolution to whoever links.
+#
+# Inside a Reprobuild action the graph has built that runtime from pinned
+# tree-sitter source into `build/tree-sitter-runtime/libtree-sitter.a`
+# (action `isonim-tui.tree_sitter_runtime.archive` in `repro.nim`), and every
+# test build edge gets `-I<root>/build/tree-sitter-runtime/src/lib/include`
+# and `-L<root>/build/tree-sitter-runtime` for it. The bench test's execute
+# edge runs after its build edge, which runs after the archive, so the
+# archive exists by the time this script runs. Passing the same two flags
+# links the benchmarks against the runtime the tests link, rather than
+# whatever `libtree-sitter` the host has: the Windows environment has none,
+# and the Linux dev shell's comes from nixpkgs, not from the pin. A missing
+# archive here means the graph changed under the script, so it is an error,
+# not a reason to fall back to a host library.
+#
+# Outside an action (`just bench`) nothing is added: the dev shell supplies
+# the runtime, as it does for every other `just` recipe.
+#
+# Under Git for Windows' bash `$REPO_ROOT` reads `/c/...`, which the native
+# gcc does not understand inside a `--passC:`/`--passL:` value (MSYS rewrites
+# only arguments that are paths as a whole), so it is converted to `C:/...`.
+TS_RUNTIME_FLAGS=()
+if [ -n "${REPRO_NIM_PATH_DIRS:-}" ]; then
+  ts_runtime_dir="$REPO_ROOT/build/tree-sitter-runtime"
+  for required in "$ts_runtime_dir/libtree-sitter.a" \
+    "$ts_runtime_dir/src/lib/include/tree_sitter/api.h"; do
+    if [ ! -f "$required" ]; then
+      log "ERROR: $required is missing; the graph's tree_sitter_runtime" \
+        "actions should have produced it before this script ran"
+      exit 1
+    fi
+  done
+  case "${OSTYPE:-}" in
+    msys* | cygwin*) ts_runtime_dir="$(cygpath -m "$ts_runtime_dir")" ;;
+  esac
+  TS_RUNTIME_FLAGS=(
+    "--passC:-I$ts_runtime_dir/src/lib/include"
+    "--passL:-L$ts_runtime_dir"
+  )
+  log "tree-sitter runtime from the graph: $ts_runtime_dir"
+fi
+
 NIM_PATHS=(
   "${PRODUCER_PATHS[@]}"
   "--path:$REPO_ROOT/src"
@@ -102,6 +145,7 @@ NIM_FLAGS=(
   "--hints:off"
   "--warnings:off"
   "--parallelBuild:$(nproc)"
+  "${TS_RUNTIME_FLAGS[@]}"
 )
 
 # Ordered list of benchmark sources. Each name corresponds to
