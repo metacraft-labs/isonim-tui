@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796736791159,
+  "lastUpdate": 1797285499520,
   "repoUrl": "https://github.com/metacraft-labs/isonim-tui",
   "entries": {
     "isonim-tui Performance (Linux)": [
@@ -96,6 +96,54 @@ window.BENCHMARK_DATA = {
             "value": 1869951.131943752,
             "unit": "events/s",
             "extra": "150000 events in 0.080216s (5.171640665661698 MB/s); target>="
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "zahary@gmail.com",
+            "name": "zah",
+            "username": "zah"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4bdd86e2ac76ab8342c06aa0e7e084aec25de009",
+          "message": "Merge pull request #16 from metacraft-labs/agents-to-dev-2026-12-13\n\nPromote agents to dev (agents-to-dev-2026-12-13)",
+          "timestamp": "2026-12-14T23:51:58+02:00",
+          "tree_id": "7007f5d726b3750c62f9c52cb449882e9201d8e8",
+          "url": "https://github.com/metacraft-labs/isonim-tui/commit/4bdd86e2ac76ab8342c06aa0e7e084aec25de009"
+        },
+        "date": 1797285498708,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "DataTable scroll FPS",
+            "value": 1369.8630136986303,
+            "unit": "fps",
+            "extra": "50 scrolls on 10000-row table; target>="
+          },
+          {
+            "name": "Strip cache hit rate",
+            "value": 98,
+            "unit": "%",
+            "extra": "200 steady-state DataTable scrolls (9800 hits / 10000 lookups); target>="
+          },
+          {
+            "name": "Animation frame rate",
+            "value": 2403.0759371996155,
+            "unit": "fps",
+            "extra": "60-frame easing animation, virtual clock; target>="
+          },
+          {
+            "name": "Input parser throughput",
+            "value": 2372441.717015152,
+            "unit": "events/s",
+            "extra": "150000 events in 0.063226s (6.5613565247954755 MB/s); target>="
           }
         ]
       }
