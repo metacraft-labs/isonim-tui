@@ -256,8 +256,13 @@ proc translate*(src: termctlEvent.Event): events.TerminalEvent =
     result = newKeyTerminalEvent(evName, keyOut)
   of termctlEvent.ekMouse:
     let m = src.mouse
+    # nim-termctl reports SGR-1006 coordinates as the terminal sends them,
+    # 1-based; `events.MouseEvent` is 0-based like every cell position in
+    # this library (and like the Windows driver's console coordinates), so
+    # a click on screen row 0 / column 0 arrives as row 0 / col 0.
     let me = newMouseEvent(toMouseButton(m.button, m.kind),
-                           m.row, m.col, toModifierSet(m.mods))
+                           max(0, m.row - 1), max(0, m.col - 1),
+                           toModifierSet(m.mods))
     let evKind = toEventKind(m.kind)
     let name = case evKind
                of events.ekMouseDown: "mousedown"

@@ -86,10 +86,10 @@ suite "M9: PosixDriver real-pty mouse":
 
       check sawMouse
       check mouseButton == mbLeft
-      # nim-termctl decodes the SGR-1006 form col/row faithfully; the
-      # input parser preserves them in `events.MouseEvent`.
-      check mouseRow == 5
-      check mouseCol == 10
+      # nim-termctl decodes the SGR-1006 form's 1-based col/row; the
+      # input parser makes them 0-based in `events.MouseEvent`.
+      check mouseRow == 4
+      check mouseCol == 9
 
       # 4) Stop the driver; mouse mode disable bytes go out.
       wd.phase("stop")

@@ -7,6 +7,11 @@
 ##
 ## Real-stack: bytes flow through the M4 input adapter (which delegates
 ## to nim-termctl's L3 byte parser) and surface as `TerminalEvent`s.
+##
+## The wire coordinates are 1-based; `MouseEvent.row` / `col` are 0-based
+## (events.nim), so `CSI < 0 ; 10 ; 5 M` is row 4, col 9.
+## falsifying_mutation: in `input/parser.translate`, pass termctl's row /
+##   col through unchanged — every coordinate check here fails by one.
 
 import std/[unittest]
 import isonim_tui/events
@@ -20,15 +25,21 @@ proc parseAll(s: string): seq[TerminalEvent] =
 
 suite "M4: SGR-1006 mouse corpus":
 
-  test "Left button press at (col=10, row=5) -> mousedown":
+  test "Left button press at wire (col=10, row=5) -> mousedown at (9, 4)":
     let evs = parseAll("\x1b[<0;10;5M")
     check evs.len == 1
     check evs[0].kind == ekMouseDown
     check evs[0].`type` == "mousedown"
     check evs[0].mouse.button == mbLeft
-    check evs[0].mouse.col == 10
-    check evs[0].mouse.row == 5
+    check evs[0].mouse.col == 9
+    check evs[0].mouse.row == 4
     check evs[0].mouse.modifiers == {}
+
+  test "the top-left cell (wire 1;1) is row 0, col 0":
+    let evs = parseAll("\x1b[<0;1;1M")
+    check evs.len == 1
+    check evs[0].mouse.row == 0
+    check evs[0].mouse.col == 0
 
   test "Left button release -> mouseup at the same coords":
     let evs = parseAll("\x1b[<0;10;5m")
@@ -42,8 +53,8 @@ suite "M4: SGR-1006 mouse corpus":
     check evs.len == 1
     check evs[0].kind == ekMouseDown
     check evs[0].mouse.button == mbRight
-    check evs[0].mouse.col == 42
-    check evs[0].mouse.row == 24
+    check evs[0].mouse.col == 41
+    check evs[0].mouse.row == 23
 
   test "Middle button press":
     let evs = parseAll("\x1b[<1;5;5M")
@@ -68,8 +79,8 @@ suite "M4: SGR-1006 mouse corpus":
     let evs = parseAll("\x1b[<32;15;8M")
     check evs.len == 1
     check evs[0].kind == ekMouseMove
-    check evs[0].mouse.col == 15
-    check evs[0].mouse.row == 8
+    check evs[0].mouse.col == 14
+    check evs[0].mouse.row == 7
 
   test "Shift+Click (modifier bit on the SGR button)":
     # Bit 4 set = Shift; button=0 (left). 0+4=4.
@@ -96,5 +107,5 @@ suite "M4: SGR-1006 mouse corpus":
     check evs[0].kind == ekMouseDown
     check evs[1].kind == ekMouseUp
     check evs[2].kind == ekMouseDown
-    check evs[2].mouse.col == 5
-    check evs[2].mouse.row == 5
+    check evs[2].mouse.col == 4
+    check evs[2].mouse.row == 4
