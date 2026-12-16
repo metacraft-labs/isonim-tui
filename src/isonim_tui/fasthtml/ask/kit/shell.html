@@ -76,6 +76,16 @@
   .ln.hunk .tx { color: var(--ah-brand); } .ln.meta .tx { color: var(--ah-fg-muted); font-weight: 600; }
   .ln.hl { background: rgba(235, 203, 139, .22); box-shadow: inset 3px 0 0 var(--ah-accent); }
   #file-status { padding: 8px 10px; color: var(--ah-fg-muted); font-size: .9em; }
+  /* Connection (FHA-AREQ11): a pill in the top bar, a banner when it is lost. */
+  #conn { font-size: .85em; white-space: nowrap; }
+  #conn.ok { color: var(--ah-ok); }
+  #conn.wait { color: var(--ah-accent); }
+  #conn.down { color: var(--ah-danger); font-weight: 600; }
+  #offline { display: none; padding: 8px 16px; background: var(--ah-danger); color: #fff;
+    font-weight: 600; border-bottom: 1px solid var(--ah-border); }
+  #offline.on { display: block; }
+  #offline .detail { font-weight: 400; opacity: .9; margin-left: 8px; }
+  #notice.error { color: var(--ah-danger); font-weight: 600; font-size: .95em; }
 </style>
 </head>
 <body>
@@ -89,9 +99,12 @@
     <button id="files-toggle" class="chip" hidden aria-pressed="false" title="Referenced files">Files (0)</button>
     <span id="pending" class="muted"></span>
     <button id="undo" class="chip" hidden title="Undo the most recent send (Ctrl+Z)">Undo</button>
+    <span id="conn" class="wait" role="status" aria-live="polite">● Connecting…</span>
   </span>
-  <span id="notice" class="muted"></span>
+  <span id="notice" class="muted" role="status" aria-live="polite"></span>
 </div>
+<div id="offline" role="alert"><span id="offline-title">Disconnected from Questions server — reconnecting…</span>
+  <span id="offline-hint"></span><span id="offline-detail" class="detail"></span></div>
 <div id="main">
   <div id="content">
     <div id="held"><span id="held-text"></span><button id="cancel-send">Cancel send</button></div>
@@ -123,12 +136,73 @@
   var $ = function (id) { return document.getElementById(id); };
   var frame = $("frame");
 
+  /* --- the connection (FHA-AREQ11): never fail silently ---------------- */
+  var conn = { up: false, invalid: false, lastOk: 0, why: "" };
+  var hint = "If it was restarted on another port, open the URL it prints.";
+  var resync = false;            // accept the next state whatever its version (a restarted core)
+  var local = null;              // {text, error}: a notice of this page, shown over the server's
+  function clock(t) { return t ? new Date(t).toLocaleTimeString() : "never"; }
+  function drawConn() {
+    var pill = $("conn");
+    pill.className = conn.up ? "ok" : (conn.lastOk || conn.why ? "down" : "wait");
+    pill.textContent = conn.up ? "● Connected" : (conn.lastOk || conn.why ? "● Disconnected" : "● Connecting…");
+    var off = $("offline");
+    off.classList.toggle("on", !conn.up && !!conn.why);
+    $("offline-title").textContent = conn.invalid
+      ? "This URL is no longer valid — the server restarted with a new token; open the URL it prints."
+      : "Disconnected from Questions server — reconnecting…";
+    $("offline-hint").textContent = conn.invalid ? "" : " " + hint;
+    $("offline-detail").textContent = conn.why ? "(" + conn.why + "; last contact " + clock(conn.lastOk) + ")" : "";
+  }
+  function markUp() {
+    conn.lastOk = Date.now();
+    if (!conn.up) { conn.up = true; conn.invalid = false; conn.why = ""; drawConn(); }
+  }
+  function markDown(why, invalid) {
+    var changed = conn.up || conn.why !== why || conn.invalid !== !!invalid;
+    conn.up = false; conn.why = why; conn.invalid = !!invalid;
+    resync = true;
+    if (changed) drawConn();
+  }
+  function showNotice(text, error) {
+    local = text ? { text: text, error: !!error } : null;
+    drawNotice();
+  }
+  function drawNotice() {
+    var n = $("notice");
+    var text = local ? local.text : (state && state.notice) || "";
+    n.textContent = text;
+    n.className = local && local.error ? "error" : "muted";
+  }
+  function ApiError(message, network) { this.message = message; this.network = !!network; }
   function api(path, body) {
+    // Resolves with the JSON body (its HTTP status in `_status`); rejects with
+    // an ApiError when the server cannot be reached or does not answer JSON.
     return fetch("api/" + path, {
       method: body === undefined ? "GET" : "POST",
       headers: { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body)
-    }).then(function (r) { return r.json().then(function (j) { j._status = r.status; return j; }); });
+    }).then(function (r) {
+      return r.text().then(function (t) {
+        if (r.status === 401 || r.status === 403) {
+          markDown("HTTP " + r.status + ": " + t.trim(), true);
+          throw new ApiError("the server refused this URL (HTTP " + r.status + ")", true);
+        }
+        var j = null;
+        try { j = JSON.parse(t); } catch (e) { j = null; }
+        if (!j || typeof j !== "object") throw new ApiError("HTTP " + r.status + ": " + (t.trim().slice(0, 120) || "an empty answer"));
+        conn.lastOk = Date.now();
+        j._status = r.status;
+        return j;
+      });
+    }, function (e) {
+      markDown("network error: " + (e && e.message || e));
+      throw new ApiError("could not reach the server", true);
+    });
+  }
+  function failed(what) {
+    // The rejection handler of every request: the failure is always shown.
+    return function (e) { showNotice(what + " failed: " + (e && e.message || e), true); };
   }
 
   function neighbour(delta) {
@@ -137,8 +211,20 @@
     var i = state.current ? ids.indexOf(state.current.id) : -1;
     return ids[(i + delta + ids.length) % ids.length];
   }
-  function go(delta) { var id = neighbour(delta); if (id) api("select", { id: id }).then(render); }
-  function undo(id) { api(id ? "questions/" + encodeURIComponent(id) + "/undo" : "undo", {}).then(function (j) { if (j.state) render(j.state); }); }
+  function go(delta) {
+    var id = neighbour(delta);
+    if (id) api("select", { id: id }).then(function (j) {
+      if (j._status >= 400) { showNotice(j.error || ("error " + j._status), true); return; }
+      render(j);
+    }, failed(delta < 0 ? "Prev" : "Next"));
+  }
+  function undo(id) {
+    api(id ? "questions/" + encodeURIComponent(id) + "/undo" : "undo", {}).then(function (j) {
+      if (j._status >= 400) { showNotice(j.error || ("error " + j._status), true); return; }
+      showNotice("");
+      if (j.state) render(j.state);
+    }, failed(id ? "Cancel send" : "Undo"));
+  }
 
   /* --- the frame ------------------------------------------------------- */
   function frameUrl(cur) {
@@ -180,13 +266,17 @@
   function render(s) {
     if (s && s.state) s = s.state;
     if (!s || typeof s.version !== "number") return;
-    if (state && s.version < state.version) return;
+    // A restarted server counts its version from 0 again: after a lost
+    // connection the next state is taken whatever its version.
+    if (state && s.version < state.version && !resync) return;
+    resync = false;
+    if (s.reconnect_hint) { hint = s.reconnect_hint; drawConn(); }
     state = s;
     var cur = s.current;
     $("pos").textContent = (s.position || 0) + "/" + s.total;
     $("pending").textContent = s.pending + " pending";
     $("title").textContent = cur ? cur.title : "No questions";
-    $("notice").textContent = s.notice || "";
+    drawNotice();
     $("empty").style.display = cur ? "none" : "block";
     frame.style.display = cur ? "block" : "none";
     // Undo Send: a small chip beside the pending count while a send is held.
@@ -195,7 +285,7 @@
       var h = s.held[0];
       var secs = Math.ceil(h.remaining_ms / 1000);
       undoBtn.hidden = false;
-      undoBtn.textContent = "Undo (" + secs + "s)";
+      undoBtn.textContent = "Undo (" + secs + "s" + (s.held.length > 1 ? " · +" + (s.held.length - 1) : "") + ")";
       undoBtn.title = "Sending “" + h.title + "” in " + secs + " s" +
         (s.held.length > 1 ? " (+" + (s.held.length - 1) + " more)" : "") + " — click to cancel (Ctrl+Z)";
     } else {
@@ -249,13 +339,15 @@
 
   function send(response) {
     var cur = state && state.current;
-    if (!cur) return;
+    if (!cur) { showNotice("Send failed: there is no question on screen", true); return; }
+    showNotice("Sending…");
     api("questions/" + encodeURIComponent(cur.id) + "/answer",
         { response: response, comment: $("comment").value }).then(function (j) {
-      if (j._status >= 400) { $("notice").textContent = j.error || ("error " + j._status); return; }
+      if (j._status >= 400) { showNotice("Send failed: " + (j.error || ("error " + j._status)), true); return; }
+      showNotice("");
       delete appliedEpoch[cur.id];
       render(j.state);
-    });
+    }, failed("Send"));
   }
 
   /* --- messages to the asker (no answer) -------------------------------- */
@@ -267,10 +359,11 @@
     btn.disabled = true;
     api("comment", { id: cur.id, text: text }).then(function (j) {
       btn.disabled = false;
-      if (j._status >= 400) { $("notice").textContent = j.error || ("error " + j._status); return; }
+      if (j._status >= 400) { showNotice("Send message failed: " + (j.error || ("error " + j._status)), true); return; }
+      showNotice("");
       $("comment").value = "";
       render(j.state);
-    }, function () { btn.disabled = false; });
+    }, function (e) { btn.disabled = false; failed("Send message")(e); });
   }
   function fmtTime(ts) {
     var d = new Date(ts);
@@ -374,6 +467,9 @@
     var p = fileCache[ck] || (fileCache[ck] = fetch(f.url).then(function (resp) {
       if (!resp.ok) throw new Error("HTTP " + resp.status);
       return resp.text();
+    }, function (e) {
+      markDown("network error: " + (e && e.message || e));
+      throw new Error("could not reach the server");
     }));
     p.then(function (text) {
       if (!fileSel || fileSel.src !== src) return;
@@ -456,6 +552,9 @@
       sendDraft();
       if (carry) { toFrame("ah.fasthtml.restore", { values: carry }); carry = null; }
       hookFrameLinks();
+    } else if (m.type === "ah.fasthtml.invalid") {
+      var miss = ((m.payload || {}).missing || []).map(String);
+      showNotice("Required: " + miss.join(", "), true);
     } else if (m.type === "ah.fasthtml.values") {
       if (collectWaiter) collectWaiter(m.payload || {});
     } else if (m.type === "ah.fasthtml.openFile") {
@@ -504,8 +603,29 @@
 
   function connect() {
     var es = new EventSource("api/events");
-    es.addEventListener("state", function (ev) { render(JSON.parse(ev.data)); });
-    es.onerror = function () { es.close(); setTimeout(connect, 1500); };
+    es.onopen = function () {
+      // Back (or first): a fresh full state, whatever was missed meanwhile.
+      var wasDown = !conn.up;
+      api("state").then(function (s) {
+        markUp();
+        if (wasDown) resync = true;
+        render(s);
+      }, failed("Loading the questions"));
+    };
+    es.addEventListener("state", function (ev) {
+      markUp();
+      var s;
+      try { s = JSON.parse(ev.data); } catch (e) { showNotice("A server update could not be read", true); return; }
+      render(s);
+    });
+    es.onerror = function () {
+      es.close();
+      markDown("the live connection was lost");
+      // Tell a refused URL (a new token) from a server that is away.
+      api("state").then(function (s) { if (s && typeof s.version === "number") { /* up again: onopen resyncs */ } },
+                        function () {});
+      setTimeout(connect, 1500);
+    };
   }
   // The countdown text between server pushes.
   setInterval(function () {
@@ -513,7 +633,8 @@
     state.held.forEach(function (h) { h.remaining_ms = Math.max(0, h.remaining_ms - 250); });
     render(Object.assign({}, state));
   }, 250);
-  api("state").then(render);
+  drawConn();
+  api("state").then(render, failed("Loading the questions"));
   connect();
 })();
 </script>

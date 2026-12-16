@@ -2,7 +2,8 @@
 ## browser from one process.
 ##
 ##   fasthtml-ask [serve] [--dir DIR] [--host ADDR] [--port N]
-##                [--public-host NAME] [--no-token] [--undo-window-secs S]
+##                [--public-host NAME] [--no-token] [--ephemeral-token]
+##                [--reconnect-hint TEXT] [--undo-window-secs S]
 ##                [--on-answer-cmd CMD] [--on-answer-timeout-secs S]
 ##                [--on-comment-cmd CMD] [--no-tui]
 ##   fasthtml-ask validate [--json] FILE-OR-DIR
@@ -27,6 +28,12 @@ Options for serve:
   --port N                  port (default 0: any free port)
   --public-host NAME        host name printed in the URL
   --no-token                no URL token (loopback --host only)
+  --ephemeral-token         a fresh URL token for this launch only (by default
+                            the token is kept in DIR/.web-token, so the URL
+                            stays the same across restarts)
+  --reconnect-hint TEXT     what the browser's disconnect banner tells the
+                            operator to check (default: open the URL the app
+                            prints)
   --undo-window-secs S      how long a sent answer can be undone (default 15)
   --on-answer-cmd CMD       run `CMD <id>` after an answer is written
   --on-answer-timeout-secs S  kill the command after S seconds (default 60)
@@ -70,7 +77,7 @@ proc validateMain(args: seq[string]) =
 
 proc serveMain(args: seq[string]) =
   var opts = defaultOptions()
-  var p = initOptParser(args, longNoVal = @["no-token", "no-tui", "help"])
+  var p = initOptParser(args, longNoVal = @["no-token", "ephemeral-token", "no-tui", "help"])
   for kind, key, val in p.getopt():
     case kind
     of cmdLongOption, cmdShortOption:
@@ -83,6 +90,8 @@ proc serveMain(args: seq[string]) =
         if opts.port < 0 or opts.port > 65535: fail("--port must be 0..65535")
       of "public-host": opts.publicHost = val
       of "no-token": opts.noToken = true
+      of "ephemeral-token": opts.ephemeralToken = true
+      of "reconnect-hint": opts.reconnectHint = val
       of "undo-window-secs": opts.undoWindowSecs = parseFloatOpt(key, val)
       of "on-answer-cmd": opts.onAnswerCmd = val
       of "on-comment-cmd": opts.onCommentCmd = val

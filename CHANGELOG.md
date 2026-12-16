@@ -44,6 +44,16 @@ section expands the commit summary into 1–3 sentences of context.
   files viewer gains `◀` / `▶` / `[ Close Esc ]` buttons; `G` reaches the end
   again, and a click on the file text beside its list no longer switches
   files.
+- `fasthtml-ask` keeps its web URL across restarts: the token lives in
+  `<dir>/.web-token` (0600; `--ephemeral-token` opts out), the URL being
+  served is in `<dir>/url`, and with a fixed `--port` a new process retries
+  the bind for 3 s while the old one releases the port before committing its
+  held answers. The browser shell shows a connection pill and a disconnect
+  banner (`--reconnect-hint`), resynchronises when the server is back (also
+  after a restart that reset its state version), reports every failed request
+  instead of swallowing it, says "Sending…" at once, names the extra held
+  sends in the Undo chip (`Undo (12s · +1)`), and shows a blocked required
+  field in the top bar with the field scrolled into view.
 - `isonim_tui/fasthtml` adds a forgiving HTML parser (`dom`), the
   portable-subset validator (`portable`), the feedback kit's typed form
   values (`forms`) and a terminal layout of FastHTML pages (`layout`).

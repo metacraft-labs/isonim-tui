@@ -9,17 +9,20 @@
 ## own reader thread and hands events over a channel; nothing else crosses
 ## a thread, so the state needs no lock.
 ##
-## SIGINT, SIGTERM and SIGHUP end the loop instead of the process: held
-## answers are committed (as a mail client sends a held message when it
-## closes) and the running notify hooks are given their timeout, then the
-## terminal is restored.
+## SIGINT, SIGTERM and SIGHUP end the loop instead of the process. The
+## listening socket is closed first, so a successor started on the same
+## `--port` can take the port over (its bind is retried for 3 s, and the
+## URL token is kept in `<dir>/.web-token`: the URL stays the same); then
+## held answers are committed (as a mail client sends a held message when
+## it closes), the running notify hooks are given their timeout, the
+## terminal is restored and `<dir>/url` is removed.
 
 import std/[asyncdispatch, os, posix, strutils]
 import ../../drivers/posix_driver
 import ../../events
 import ../../testing/harness
 from nim_termctl/posix_backend import terminalSize
-import ./store, ./core, ./notify, ./server, ./tui
+import ./store, ./core, ./notify, ./server, ./tui, ./handoff
 
 type
   AppOptions* = object
@@ -28,6 +31,8 @@ type
     port*: int
     publicHost*: string
     noToken*: bool
+    ephemeralToken*: bool        ## a fresh token for this launch (not kept)
+    reconnectHint*: string       ## the shell's disconnect banner hint ("" = the default)
     undoWindowSecs*: float
     onAnswerCmd*: string
     onAnswerTimeoutSecs*: float
@@ -78,10 +83,13 @@ proc runApp*(opts: AppOptions) =
                       else: nil
   let core = newAskCore(store, opts.undoWindowSecs, runner, commentNotify = commentRunner)
   core.rescan()
-  let token = if opts.noToken: "" else: newToken()
-  let server = newAskServer(core, opts.host, opts.port, token, opts.publicHost)
+  let token = chooseToken(opts.dir, noToken = opts.noToken, ephemeral = opts.ephemeralToken)
+  let server = newAskServer(core, opts.host, opts.port, token, opts.publicHost,
+                            bindRetrySecs = (if opts.port != 0: 3.0 else: 0.0))
+  server.reconnectHint = opts.reconnectHint
   asyncCheck server.serve()
   let url = server.baseUrl
+  let urlFile = writeUrlFile(opts.dir, url)
   gQuitSignal = 0
 
   if opts.noTui:
@@ -93,8 +101,9 @@ proc runApp*(opts: AppOptions) =
       core.tick()
       core.rescanIfDue()
       server.pump()
+    server.close()                 # first: hand the port over
     core.flushAll()
-    server.close()
+    removeUrlFile(urlFile)
     return
 
   let size = try: terminalSize() except OSError: (cols: 100, rows: 30)
@@ -133,6 +142,7 @@ proc runApp*(opts: AppOptions) =
         lastPaint = now
         dirty = false
   finally:
+    server.close()                 # first: hand the port over
     drv.stop()
     core.flushAll()
-    server.close()
+    removeUrlFile(urlFile)

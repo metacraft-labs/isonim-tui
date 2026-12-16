@@ -44,6 +44,7 @@ type
     port*: Port
     bindHost*: string
     publicHost*: string
+    reconnectHint*: string       ## shown by the shell's disconnect banner (`--reconnect-hint`)
     clients: seq[SseClient]
     mimes: MimeDB
     running: bool
@@ -121,8 +122,16 @@ proc pushTo(s: AskServer; c: SseClient; data: string): bool =
     if f.failed and not c.done.finished: c.done.complete())
   true
 
+const DefaultReconnectHint* =
+  "If it was restarted on another port, open the URL it prints."
+
+proc shellState(s: AskServer): JsonNode =
+  ## The core's state plus what only the shell needs.
+  result = s.core.stateJson
+  result["reconnect_hint"] = %(if s.reconnectHint.len > 0: s.reconnectHint else: DefaultReconnectHint)
+
 proc stateEvent(s: AskServer): string =
-  "event: state\ndata: " & $s.core.stateJson & "\n\n"
+  "event: state\ndata: " & $s.shellState & "\n\n"
 
 proc pump*(s: AskServer; now = monoSeconds()) =
   ## Push the state to every SSE client whose view is stale, and a comment
@@ -357,7 +366,7 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
       if kit.isSome: await req.sendText(Http200, kit.get[0], kit.get[1])
       else: await req.sendText(Http404, "not found")
     elif path == "/api/state" and meth == HttpGet:
-      await req.sendJson(Http200, s.core.stateJson)
+      await req.sendJson(Http200, s.shellState)
     elif path == "/api/events" and meth == HttpGet:
       await s.serveEvents(req)
     elif path == "/api/select" and meth == HttpPost:
@@ -391,14 +400,27 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
       await req.sendText(Http404, "not found")
 
 proc newAskServer*(core: AskCore; host = "0.0.0.0"; port = 0; token = "";
-                   publicHost = ""): AskServer =
+                   publicHost = ""; bindRetrySecs = 0.0): AskServer =
   ## Bind the server (the port is known once this returns). Raises
-  ## `OSError` when the address cannot be bound.
+  ## `OSError` when the address cannot be bound. With a fixed `port`, a
+  ## bind refused with EADDRINUSE is retried every 100 ms for up to
+  ## `bindRetrySecs`: the process this one replaces releases the port as the
+  ## first step of its shutdown (the restart handoff, spec §9).
   result = AskServer(core: core, token: token, bindHost: host,
                      publicHost: publicHost, mimes: newMimetypes())
-  result.http = newAsyncHttpServer(reuseAddr = true, maxBody = MaxBodyBytes)
-  result.http.listen(Port(port), host,
-                     domain = if ':' in host: Domain.AF_INET6 else: Domain.AF_INET)
+  let deadline = monoSeconds() + bindRetrySecs
+  while true:
+    let http = newAsyncHttpServer(reuseAddr = true, maxBody = MaxBodyBytes)
+    try:
+      http.listen(Port(port), host,
+                  domain = if ':' in host: Domain.AF_INET6 else: Domain.AF_INET)
+      result.http = http
+      break
+    except OSError as e:
+      try: http.close()
+      except CatchableError: discard
+      if port == 0 or e.errorCode != EADDRINUSE or monoSeconds() >= deadline: raise
+      sleep(100)
   result.port = result.http.getPort
   result.running = true
 

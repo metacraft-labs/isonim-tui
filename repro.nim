@@ -573,6 +573,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # FHA-M7: every click lands on the control drawn under it, at any scroll
   # offset and banner state; a whole form answered from the keyboard.
   spec("test_fasthtml_ask_tui_input"),
+  # FHA-M8: the URL token kept across restarts, the url file, the port
+  # handoff (binds a second loopback listener and closes it from a thread).
+  spec("test_fasthtml_ask_handoff"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

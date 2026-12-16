@@ -9,7 +9,9 @@
  *     numbers for number/range, booleans for a lone checkbox, arrays for
  *     multi-selects and names used more than once; a named submit button
  *     contributes its value;
- *   - data-ah-required (and required) blocks submit until filled;
+ *   - data-ah-required (and required) blocks submit until filled: the
+ *     message is shown above the actions, the first missing field scrolled
+ *     into view and focused, and `ah.fasthtml.invalid {missing}` posted;
  *   - <figure data-ah-chart='{…}'> is drawn as inline SVG;
  *   - a click on <a class="ah-file-ref" href="files/…"> posts
  *     ah.fasthtml.openFile to the parent (its referenced-files sidebar)
@@ -174,8 +176,13 @@
     var values = collect(b);
     var missing = missingRequired(values);
     if (missing.length) {
-      showError("Required: " + missing.map(function (m) { return m.label; }).join(", "));
-      missing[0].el.focus();
+      var labels = missing.map(function (m) { return m.label; });
+      showError("Required: " + labels.join(", "));
+      // Show where: the first missing field, in view and focused (the
+      // message sits above the actions, which may be far below it).
+      if (missing[0].el.scrollIntoView) missing[0].el.scrollIntoView({ block: "center" });
+      missing[0].el.focus({ preventScroll: true });
+      post("ah.fasthtml.invalid", { missing: labels });
       return;
     }
     showError("");

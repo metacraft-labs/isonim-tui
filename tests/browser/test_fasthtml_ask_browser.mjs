@@ -37,11 +37,29 @@
 //   two paths on purpose (the fallback covers pages without the kit).
 // falsifying_mutation: in shell.html, ignore a changed `page_key` — the
 //   in-place reload check times out.
+//
+// FHA-M8 (a second app on a fixed port): the connection pill; two held
+// sends shown as `Undo (Ns · +1)`; a blocked required field reported in the
+// shell and scrolled into view; the server killed — the disconnect banner
+// (with the launcher's --reconnect-hint) and a VISIBLE error when Send is
+// pressed; the server restarted on the same directory and port — the same
+// URL (the token kept in .web-token), the banner gone and the state
+// resynchronised without reloading the tab.
+// falsifying_mutation: in shell.html drop the rejection handler of send()'s
+//   api() call (the 18:46 behaviour) — "Send while disconnected shows an
+//   error" times out.
+// falsifying_mutation: in shell.html keep ignoring states whose version is
+//   lower than the last one seen — "the restarted server's state is shown"
+//   times out (a restarted core counts its version from 0 again).
+// falsifying_mutation: make the app mint a fresh token per start — the
+//   restarted app's URL differs and the banner never clears.
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
+import { createServer } from "node:net";
+import { statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 
@@ -356,6 +374,110 @@ try {
     thread: document.querySelectorAll('#thread .msg').length })`);
   assert.deepEqual(after, { size: "99", policy: "lfu", ttl: "30", marker: 2, updated: "Updated (rev 2)", thread: 2 });
   ok("editing index.html + revision on disk reloads the question in place, keeping what was typed");
+
+  // --- FHA-M8: connection indicators, no silent Send, the URL handoff ---
+  const freePort = await new Promise((r) => { const srv = createServer(); srv.listen(0, "127.0.0.1",
+    () => { const p = srv.address().port; srv.close(() => r(p)); }); });
+  const state2 = join(root, "state2");
+  const q2 = (id, title, at, body) => {
+    const dir = join(state2, "queue", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "custom_form", created_at: at,
+      asker: "host-a:w1", html_entry: "index.html" }));
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>" + title + "</h1>" + body + "</body></html>");
+  };
+  // A tall page so the required field starts below the fold.
+  q2("q-101", "Deploy", "2026-12-16T12:00:00Z", "<form class=ah-stack>" +
+    "<p style='height:1600px'>Read this first.</p>" +
+    "<label for=region>Region</label><input id=region type=text name=region value='' data-ah-required>" +
+    "<div class=ah-actions><button data-ah-submit>Send</button></div></form>");
+  q2("q-102", "Second plan", "2026-12-16T12:01:00Z", "<button data-ah-submit>Send</button>");
+  q2("q-103", "Third plan", "2026-12-16T12:02:00Z", "<button data-ah-submit>Send</button>");
+  const HINT = "Check the questions window if it restarted on another port";
+  const startApp2 = async () => {
+    const p = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", String(freePort), "--dir", state2,
+      "--undo-window-secs", "30", "--reconnect-hint", HINT], { stdio: ["ignore", "pipe", "inherit"] });
+    children.push(p);
+    return { proc: p, url: await firstLine(p.stdout, /(http:\/\/\S+)/, 10000) };
+  };
+  const stopApp = (p) => new Promise((r) => { p.once("exit", r); p.kill("SIGTERM"); });
+  let a2 = await startApp2();
+  const url2 = a2.url;
+  assert.equal(statSync(join(state2, ".web-token")).mode & 0o777, 0o600);
+  assert.ok(url2.includes("/t/" + readFileSync(join(state2, ".web-token"), "utf8").trim() + "/"));
+  assert.equal(readFileSync(join(state2, "url"), "utf8"), url2 + "\n");
+  assert.equal(statSync(join(state2, "url")).mode & 0o777, 0o600);
+  await send("Page.navigate", { url: url2 }, sessionId);
+  await waitFor(`document.getElementById('title').textContent === 'Deploy' && ${FD} && ${FD}.querySelector('[name=region]') && ${F}.AhFeedback`,
+                "the second app's first question");
+  await waitFor(`document.getElementById('conn') && /Connected/.test(document.getElementById('conn').textContent)`, "the pill: connected");
+  assert.equal(await evaluate(`document.getElementById('offline').classList.contains('on')`), false);
+  ok("the connection pill shows Connected, no banner");
+
+  // A required field blocks Send: shown in the page and the shell, in view.
+  assert.equal(await evaluate(`${F}.scrollY`), 0);
+  await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`);
+  await waitFor(`/Required: Region/.test(document.getElementById('notice').textContent)`, "the shell says what is required");
+  const req = await evaluate(`({ err: (${FD}.getElementById('ah-client-error') || {}).textContent,
+    focused: ${FD}.activeElement && ${FD}.activeElement.name, scrolled: ${F}.scrollY > 0,
+    cls: document.getElementById('notice').className })`);
+  assert.equal(req.err, "Required: Region");
+  assert.equal(req.focused, "region");
+  assert.ok(req.scrolled, "the missing field was scrolled into view");
+  assert.match(req.cls, /error/);
+  ok("a blocked required field is reported in the shell and scrolled into view");
+
+  // Two held sends: the chip counts the second one.
+  await evaluate(`(() => { ${FD}.querySelector('[name=region]').value = 'eu-1';
+    ${FD}.querySelector('[data-ah-submit]').click(); return true; })()`);
+  await waitFor(`document.getElementById('title').textContent === 'Second plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`,
+                "on to the second plan");
+  await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`);
+  await waitFor(`/^Undo \\(\\d+s · \\+1\\)$/.test(document.getElementById('undo').textContent)`, "Undo (Ns · +1)");
+  await waitFor(`document.getElementById('title').textContent === 'Third plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`,
+                "on to the third plan");
+  ok("two held sends read Undo (Ns · +1)");
+
+  // Move about so the old server's state version is well above what a fresh
+  // one starts at; ends on the third plan.
+  for (const id of ["q-102", "q-103", "q-101", "q-103", "q-102", "q-103", "q-101", "q-103"]) assert.equal(await select(id), 200);
+  await waitFor(`document.getElementById('title').textContent === 'Third plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`,
+                "back on the third plan");
+  const oldVersion = await evaluate(`fetch('api/state').then(r => r.json()).then(j => j.version)`);
+  // The server goes away: banner, pill, and Send fails visibly.
+  await stopApp(a2.proc);
+  assert.equal(existsSync(join(state2, "url")), false);          // removed on a clean exit
+  assert.ok(existsSync(join(state2, "answers", "q-101.json")));  // held sends committed on quit
+  await waitFor(`document.getElementById('offline').classList.contains('on') &&
+                 /Disconnected/.test(document.getElementById('conn').textContent)`, "the disconnect banner");
+  const banner = await evaluate(`document.getElementById('offline').textContent`);
+  assert.match(banner, /Disconnected from Questions server — reconnecting…/);
+  assert.ok(banner.includes(HINT), banner);
+  await evaluate(`document.getElementById('notice').textContent = '', true`);
+  await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`);
+  await waitFor(`/Send failed/.test(document.getElementById('notice').textContent) &&
+                 /error/.test(document.getElementById('notice').className)`, "Send while disconnected shows an error");
+  ok("with the server gone: a disconnect banner, and Send shows an error instead of nothing");
+
+  // Vacuity for the resync below: the tab still shows the old server's view.
+  assert.equal(await evaluate(`document.getElementById('pos').textContent`), "3/3");
+  assert.equal(await evaluate(`document.getElementById('undo').hidden`), false);
+  // The same directory and port again: the same URL; the tab recovers.
+  a2 = await startApp2();
+  assert.equal(a2.url, url2);
+  const newVersion = JSON.parse(await (await fetch(url2 + "api/state")).text()).version;
+  assert.ok(newVersion < oldVersion, `the restarted core's version (${newVersion}) is below the old one (${oldVersion})`);
+  await waitFor(`!document.getElementById('offline').classList.contains('on') &&
+                 /Connected/.test(document.getElementById('conn').textContent)`, "the banner cleared", 10000);
+  // Only the restarted server's state has these: its two answers were
+  // committed at quit (1 question left, nothing held); the old one had 3 and 2.
+  await waitFor(`document.getElementById('pos').textContent === '1/1' && document.getElementById('undo').hidden &&
+                 document.getElementById('title').textContent === 'Third plan'`, "the restarted server's state is shown");
+  await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`);
+  await waitFor(`/^Undo \\(\\d+s\\)$/.test(document.getElementById('undo').textContent) && !document.getElementById('undo').hidden`,
+                "Send works again in the same tab (one held send)");
+  ok("restarted on the same directory and port: same URL, banner gone, state resynchronised, Send works");
+  await stopApp(a2.proc);
 
   console.log(`${passed} passed`);
 } catch (e) {

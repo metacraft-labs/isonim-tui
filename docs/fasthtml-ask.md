@@ -30,6 +30,12 @@ of pending questions. The question is rendered below it.
 - `--public-host NAME`: the host name printed in the URL.
 - `--no-token`: serve without the URL token; only with a loopback `--host`,
   and only to requests addressed to a loopback host name.
+- `--ephemeral-token`: a fresh URL token for this launch only. By default the
+  token is kept in `DIR/.web-token`, so the URL stays the same across
+  restarts (see [Restarting](#restarting)).
+- `--reconnect-hint TEXT`: what the browser's disconnect banner tells the
+  operator to check (default: "If it was restarted on another port, open the
+  URL it prints.").
 - `--undo-window-secs S`: how long a sent answer can be undone (default 15;
   0 sends at once).
 - `--on-answer-cmd CMD`: run `CMD <id>` after an answer is written (see
@@ -116,6 +122,8 @@ queue/<id>/comments.jsonl messages about it, from the operator and the asker
 withdrawn/<id>/           a question the asker withdrew
 answers/<id>.json         the answer, written by fasthtml-ask
 events.jsonl              one JSON object per line, append-only
+.web-token                the URL token (0600), kept across restarts
+url                       the URL being served (0600), while fasthtml-ask runs
 ```
 
 `request.json` holds `id` (the directory name, `[A-Za-z0-9._-]`), `title`,
@@ -331,7 +339,7 @@ form controls are isonim-tui widgets, stacked one under the other.
 
 ## The web surface
 
-Every URL except the static kit carries the per-launch token in its path
+Every URL except the static kit carries the token (kept across restarts) in its path
 (`/t/<token>/…`). A request without it gets 401 and one with a wrong token
 gets 403. The page shows Prev / Next and the question in an iframe. While an
 answer is held, a small **Undo (12s)** chip counts down beside the pending
@@ -365,6 +373,30 @@ the question is reloaded in place), `referenced_files` (each entry as in
 The kit is served without a token at `/api/v1/feedback-kit.css`,
 `/api/v1/feedback-client.js`, `/api/v1/feedback-kit.md` and
 `/api/v1/feedback-portable-subset.json`, and next to each question page.
+
+### Restarting
+
+The URL token is kept in `DIR/.web-token`, so a restart on the same
+directory, host and `--port` serves the same URL, and a browser tab left open
+on it carries on: the page reconnects by itself and shows the questions as
+they are now. With a fixed `--port` the new process waits up to 3 s for the
+port while the old one shuts down; the old one releases the port first, then
+sends the answers it still held. `DIR/url` holds the URL being served (for
+scripts) and is removed on a clean exit. With `--port 0` every start gets a
+new port, so the URL changes anyway.
+
+### Connection and errors in the browser
+
+The top bar shows **● Connected**, **● Connecting…** or **● Disconnected**.
+When the connection is lost, a red banner says "Disconnected from Questions
+server — reconnecting…" with the `--reconnect-hint` text and the last good
+contact; it goes away when the server is back. If the server restarted with a
+new token, the banner says the URL is no longer valid. Every action reports a
+failure in the top bar's notice in red ("Send failed: could not reach the
+server", …); nothing fails silently. **Send** shows "Sending…" at once. With
+several answers held, the chip reads **Undo (12s · +1)**. A required field
+left empty is named in the page and in the top bar, scrolled into view and
+focused.
 
 ## Tests
 
