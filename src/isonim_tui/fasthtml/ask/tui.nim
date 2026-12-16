@@ -23,6 +23,7 @@ import std/[strutils, tables, options, sets]
 from std/unicode import runes, `$`, runeLen, runeAt
 import ../../renderer, ../../events
 import ../../testing/harness
+from ../../compositor import nil
 import ../../widgets/[input, textarea, checkbox, radio_set, radio_button, select, button, borders]
 import ../../text/width
 import ../forms, ../layout, ../portable
@@ -94,6 +95,7 @@ type
     quitRequested*: bool
     paintedVersion: int
     message: string              ## a local, transient message (validation)
+    pendingOutput*: string       ## bytes to write before the next paint
 
 const
   HeaderBg = "#2e3440"
@@ -576,6 +578,21 @@ proc paint*(t: AskTui) =
       discard t.h.setFocus(node)
   t.paintedVersion = t.core.version
 
+proc resizeTo*(t: AskTui; cols, rows: int): string =
+  ## Adopt a new terminal size (a resize event, or tmux sending SIGWINCH
+  ## when it creates the window, often with the same size). Returns the
+  ## bytes to write before the next paint: a screen clear. The compositor
+  ## is reset after the harness's own resize paint, because that paint's
+  ## bytes are never written; without the reset the next `paint` would diff
+  ## against a frame that is not on the screen and skip its unchanged rows,
+  ## leaving them blank. Views rebuild at the new width from their widgets'
+  ## state.
+  t.h.resize(cols, rows)
+  t.h.clearBytesEmitted()
+  compositor.resize(t.h.compositor, cols, rows)
+  t.paintedVersion = -1
+  "\x1b[2J"
+
 proc needsPaint*(t: AskTui): bool =
   t.paintedVersion != t.core.version or t.core.held.len > 0
 
@@ -758,8 +775,7 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
   of ekScroll:
     t.scroll(if ev.mouse.button == mbWheelDown: 3 else: -3)
   of ekResize:
-    # Views rebuild at the new width from their widgets' state.
-    t.h.resize(ev.resize.cols, ev.resize.rows)
+    t.pendingOutput.add t.resizeTo(ev.resize.cols, ev.resize.rows)
   else: discard
 
 proc keyEvent*(name: string; mods: set[Modifier] = {}): TerminalEvent =

@@ -182,3 +182,25 @@ suite "FastHTML Ask: the terminal surface":
     t.paint()
     check t.anyRow("No pending questions")
     check "http://h:1/t/x/" in t.screenText[0]
+
+  test "after a resize the whole screen is painted again":
+    # tmux sends SIGWINCH when it creates the window, usually with the same
+    # size. The app clears the screen; the next paint must then draw every
+    # row, not only the rows that changed since the last frame.
+    let (_, _, t, _) = setupTui("resize")
+    t.h.clearBytesEmitted()
+    let clear = t.resizeTo(t.h.cols, t.h.rows)
+    check clear == "\x1b[2J"
+    t.paint()
+    let bytes = t.h.bytesEmitted
+    check "http://example.test:8080/t/abc/" in bytes
+    check "Retry budget" in bytes
+    check "retries failed uploads" in bytes
+    check "^P prev" in bytes
+    # The driver event takes the same path and leaves the clear to write.
+    t.h.clearBytesEmitted()
+    t.handleEvent(TerminalEvent(kind: ekResize, resize: ResizeEvent(cols: 90, rows: 30)))
+    check t.pendingOutput == "\x1b[2J"
+    t.paint()
+    check "Retry budget" in t.h.bytesEmitted
+    check t.screenText[0].len <= 90

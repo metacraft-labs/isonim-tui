@@ -110,8 +110,10 @@ proc runApp*(opts: AppOptions) =
         dirty = true
         if ev.kind == ekResize:
           drv.resize(ev.resize.cols, ev.resize.rows)
-          drv.writeRaw("\x1b[2J")
-          h.clearBytesEmitted()
+        if view.pendingOutput.len > 0:
+          # A resize: the screen is cleared and the next paint is whole.
+          drv.writeRaw(view.pendingOutput)
+          view.pendingOutput = ""
       core.tick()
       core.rescanIfDue()
       server.pump()
