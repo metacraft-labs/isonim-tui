@@ -175,6 +175,32 @@ proc serveQuestion(s: AskServer; req: Request; id, rest: string) {.async.} =
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy": csp}))
     return
+  # Referenced files (`referenced_files`): only the entries the request
+  # lists, re-resolved now (a symlink swapped in since the load is caught),
+  # always as plain text that no browser may sniff into HTML or script.
+  if rest.startsWith("files/"):
+    let idx = q.refFileIndex(rest["files/".len .. ^1])
+    if idx < 0:
+      await req.sendText(Http404, "not a referenced file of this question")
+      return
+    let v = resolveRefFile(q.qd.dir, q.files[idx].meta)
+    if v.path.len == 0:
+      await req.sendText(Http404, "referenced file unavailable: " & v.problem)
+      return
+    var body = ""
+    var readOk = true
+    try:
+      body = readFile(v.path)
+    except IOError, OSError:
+      readOk = false
+    if not readOk:
+      await req.sendText(Http404, "referenced file unreadable")
+      return
+    await req.respond(Http200, body, securityHeaders({
+      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "Content-Disposition": "inline"}))
+    return
   # The kit's own files always win over a file of the same name in the
   # question's directory: the validator accepts `feedback-client.js` as the
   # kit, so a question must not be able to substitute its own script.
@@ -238,6 +264,35 @@ proc undoRoute(s: AskServer; req: Request; id: string) {.async.} =
     await req.sendJson(Http200, %*{"id": h.get.id,
       "draft": {"values": h.get.values, "comment": h.get.comment},
       "state": s.core.stateJson})
+
+proc commentRoute(s: AskServer; req: Request) {.async.} =
+  let b = parseBody(req)
+  if b == nil or not b.hasKey("id") or b["id"].kind != JString or
+     not b.hasKey("text") or b["text"].kind != JString:
+    await req.sendJson(Http400, %*{"error": "body must be {\"id\": \"...\", \"text\": \"...\"}"})
+    return
+  let id = b["id"].str
+  if s.core.find(id) == nil:
+    await req.sendJson(Http404, %*{"error": "no such pending question"})
+    return
+  let r = s.core.comment(id, b["text"].str, sfWeb)
+  if not r.ok:
+    let code = if r.message.startsWith("could not write"): Http500
+               elif "larger" in r.message: Http413
+               else: Http400
+    await req.sendJson(code, %*{"error": r.message})
+    return
+  await req.sendJson(Http200, %*{"comment_id": r.commentId, "state": s.core.stateJson})
+
+proc questionJson(s: AskServer; id: string): JsonNode =
+  let q = s.core.find(id)
+  if q == nil: return nil
+  %*{"id": q.id, "title": q.title, "type": q.qtype, "portable": q.portable,
+     "revision": q.request.revision, "updated_at": q.request.updatedAt,
+     "held": s.core.isHeld(q.id), "page_key": q.id & ":" & $q.reloads,
+     "referenced_files": q.referencedFilesJson,
+     "referenced_files_rejected": q.rejectedFilesJson,
+     "comments": q.commentsJson}
 
 proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
   {.cast(gcsafe).}:
@@ -311,6 +366,13 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
         await req.sendJson(Http404, %*{"error": "no such pending question"})
       else:
         await req.sendJson(Http200, s.core.stateJson)
+    elif path == "/api/comment" and meth == HttpPost:
+      await s.commentRoute(req)
+    elif path.startsWith("/api/questions/") and meth == HttpGet and
+         '/' notin path["/api/questions/".len .. ^1]:
+      let j = s.questionJson(path["/api/questions/".len .. ^1])
+      if j == nil: await req.sendJson(Http404, %*{"error": "no such pending question"})
+      else: await req.sendJson(Http200, j)
     elif path == "/api/undo" and meth == HttpPost:
       await s.undoRoute(req, "")
     elif path.startsWith("/api/questions/") and meth == HttpPost:

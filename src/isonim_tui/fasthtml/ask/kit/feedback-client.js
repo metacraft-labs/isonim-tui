@@ -10,7 +10,12 @@
  *     multi-selects and names used more than once; a named submit button
  *     contributes its value;
  *   - data-ah-required (and required) blocks submit until filled;
- *   - <figure data-ah-chart='{…}'> is drawn as inline SVG.
+ *   - <figure data-ah-chart='{…}'> is drawn as inline SVG;
+ *   - a click on <a class="ah-file-ref" href="files/…"> posts
+ *     ah.fasthtml.openFile to the parent (its referenced-files sidebar)
+ *     instead of navigating; ah.fasthtml.collect is answered with
+ *     ah.fasthtml.values {values, changed} (changed: what differs from the
+ *     page's initial values), so a reloaded page can keep the edits.
  * The same typing rules are implemented in Nim (isonim_tui/fasthtml/forms),
  * which the server uses to re-check every submission.
  */
@@ -178,6 +183,28 @@
   });
   document.addEventListener("submit", function (ev) { ev.preventDefault(); });
 
+  /* --- referenced files ------------------------------------------------- */
+  // `<a class="ah-file-ref" href="files/<name>#L<a>-L<b>">` opens the file in
+  // the parent's sidebar instead of navigating this page away (which would
+  // lose what was typed into the form).
+  document.addEventListener("click", function (ev) {
+    var a = ev.target && ev.target.closest ? ev.target.closest("a.ah-file-ref") : null;
+    if (!a || window.parent === window) return;
+    ev.preventDefault();
+    post("ah.fasthtml.openFile", { href: a.getAttribute("href") || "" });
+  });
+
+  /* --- what the operator changed (kept across an in-place reload) ------- */
+  var initialValues = null;
+  function changed() {
+    var now = collect(null), out = {};
+    for (var k in now) {
+      if (!initialValues || !(k in initialValues) ||
+          JSON.stringify(initialValues[k]) !== JSON.stringify(now[k])) out[k] = now[k];
+    }
+    return out;
+  }
+
   /* --- charts ----------------------------------------------------------- */
   var PALETTE = ["#88c0d0", "#ebcb8b", "#a3be8c", "#b48ead", "#d08770", "#5e81ac"];
   function svgEl(tag, attrs, text) {
@@ -251,6 +278,8 @@
       var tokens = context.tokens || {};
       for (var k in tokens) document.documentElement.style.setProperty(k, tokens[k]);
       initHandlers.forEach(function (h) { h(context); });
+    } else if (m.type === "ah.fasthtml.collect") {
+      post("ah.fasthtml.values", { values: collect(null), changed: changed() });
     } else if (m.type === "ah.fasthtml.restore") {
       restore((m.payload || {}).values);
     } else if (m.type === "ah.fasthtml.readonly") {
@@ -270,10 +299,12 @@
     log: function (level, message) { post("ah.feedback.log", { level: level, message: message }); },
     chart: chart,
     collect: collect,
+    changed: changed,
     restore: restore
   };
 
   function ready() {
+    initialValues = collect(null);
     drawCharts();
     post("ah.feedback.ready", {});
     if (window.ResizeObserver) new ResizeObserver(resize).observe(document.body);

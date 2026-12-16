@@ -294,3 +294,20 @@ proc stateFromValues*(f: FhForm; values: JsonNode): FormState =
 proc submitButtons*(f: FhForm): seq[FhControl] =
   for c in f.controls:
     if c.kind == fcSubmit: result.add c
+
+proc changedValues*(f: FhForm; values: JsonNode): JsonNode =
+  ## The entries of `values` (typed form values of `f`) that differ from
+  ## the form's initial values: what the operator changed. Carried over
+  ## when a question is edited in place, so a field the operator never
+  ## touched takes the edited page's new default instead of the old one.
+  result = newJObject()
+  if values == nil or values.kind != JObject: return
+  let initial = f.collectValues(f.initialState)
+  for k, v in values:
+    if not initial.hasKey(k) or initial[k] != v: result[k] = v
+
+proc carryDraft*(oldForm: FhForm; oldState: FormState; newForm: FhForm): FormState =
+  ## The state of `newForm` that keeps what the operator changed in
+  ## `oldForm` (by control name; names the new page no longer has are
+  ## dropped) and the new page's initial state everywhere else.
+  newForm.stateFromValues(oldForm.changedValues(oldForm.collectValues(oldState)))

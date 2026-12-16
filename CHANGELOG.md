@@ -15,6 +15,19 @@ section expands the commit summary into 1–3 sentences of context.
   directory, logs it to `events.jsonl` and runs an `--on-answer-cmd` hook.
   `fasthtml-ask validate` checks a page against the portable FastHTML
   subset. See `docs/fasthtml-ask.md`.
+- `fasthtml-ask` shows the files a question mentions: `request.json`'s
+  `referenced_files` lists files packaged under `queue/<id>/files/`, served as
+  nosniff plain text and opened in a **Files (N)** drawer beside the question
+  (from the drawer or from the page's `a.ah-file-ref` links, scrolled to and
+  highlighting `#L<a>-L<b>`, diffs coloured) and in a `Ctrl+F` viewer in the
+  terminal, without touching the form's draft. Symlinks out of `files/` are
+  refused.
+- `fasthtml-ask` sends messages to the asker without answering
+  (`queue/<id>/comments.jsonl`, `POST /api/comment`, `--on-comment-cmd`,
+  `question.commented`), shows the thread on both surfaces, and reloads a
+  question its asker edits in place (`revision`), keeping what was typed. The
+  web Undo Send control is now a compact `Undo (Ns)` chip beside the pending
+  count.
 - `isonim_tui/fasthtml` adds a forgiving HTML parser (`dom`), the
   portable-subset validator (`portable`), the feedback kit's typed form
   values (`forms`) and a terminal layout of FastHTML pages (`layout`).

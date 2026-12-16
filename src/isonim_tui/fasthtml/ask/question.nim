@@ -13,9 +13,17 @@ import std/[json, os, strutils, xmltree, options]
 import ../dom, ../forms, ../portable
 import ./store
 
-const MaxPageBytes = 4 * 1024 * 1024
+const
+  MaxPageBytes = 4 * 1024 * 1024
+  MaxRefFileBytes* = 32 * 1024 * 1024   ## a referenced file larger is not served
 
 type
+  RefFileView* = object
+    ## A `referenced_files` entry and where it resolved.
+    meta*: ReferencedFile
+    path*: string            ## absolute path inside `files/`; "" when unavailable
+    problem*: string         ## why it is unavailable
+
   Question* = ref object
     qd*: QuestionDir
     html*: string            ## the composed page
@@ -24,6 +32,11 @@ type
     portable*: bool
     violations*: seq[Violation]
     loadError*: string       ## non-empty when the page could not be read
+    files*: seq[RefFileView] ## the referenced files, in request order
+    comments*: seq[JsonNode] ## the message thread (`comments.jsonl`)
+    pageStamp*: string       ## what the page was loaded from (`pageStampOf`)
+    commentsStamp*: string   ## what `comments` was read from
+    reloads*: int            ## times the page was reloaded in place (set by the core)
 
 proc id*(q: Question): string {.inline.} = q.qd.id
 proc request*(q: Question): Request {.inline.} = q.qd.request
@@ -158,11 +171,68 @@ proc composePage(authorHtml, form, title: string): string =
   if at >= 0: authorHtml[0 ..< at] & form & authorHtml[at .. ^1]
   else: authorHtml & "\n" & form
 
+proc pageStampOf*(dir: string; req: Request; requestStamp = ""): string =
+  ## A fingerprint of what a question's page is built from: `request.json`,
+  ## the `html_entry` and each referenced file. A change to any of them
+  ## (an edit in place by the asker) changes it. Only `stat`s, no reads.
+  ## `requestStamp` is request.json's stamp from before it was read.
+  result = "r:" & (if requestStamp.len > 0: requestStamp else: statStamp(dir / "request.json")) &
+           " e:" & statStamp(dir / req.htmlEntry)
+  for f in req.referencedFiles:
+    result.add " f:" & statStamp(dir / f.src)
+
+proc commentsStampOf*(dir: string): string = statStamp(dir / "comments.jsonl")
+
+proc resolveRefFile*(dir: string; f: ReferencedFile): RefFileView =
+  ## Where `f` is on disk: a regular file directly in `<dir>/files/`, with
+  ## `files/` itself and the file resolving inside `dir` after every
+  ## symlink (a link that leads out of the question's directory is
+  ## refused), and not larger than `MaxRefFileBytes`.
+  result = RefFileView(meta: f)
+  let filesDir = dir / "files"
+  let realDir = realPath(dir)
+  let realFiles = realPath(filesDir)
+  if realDir.len == 0 or realFiles.len == 0 or not realFiles.startsWith(realDir & "/"):
+    result.problem = "files/ is missing or leads outside the question's directory"
+    return
+  let name = f.src["files/".len .. ^1]
+  let p = containedFile(filesDir, name)
+  if p.isNone:
+    result.problem = (if fileExists(filesDir / name): "leads outside files/" else: "missing")
+    return
+  let realFile = realPath(p.get)
+  if not realFile.startsWith(realDir & "/"):
+    result.problem = "leads outside the question's directory"
+    return
+  try:
+    if getFileSize(p.get) > MaxRefFileBytes:
+      result.problem = "larger than 32 MiB"
+      return
+  except OSError:
+    result.problem = "cannot be read"
+    return
+  result.path = p.get
+
+proc refFileIndex*(q: Question; name: string): int =
+  ## The index of the referenced file served as `files/<name>`, else -1.
+  for i, f in q.files:
+    if f.meta.src == "files/" & name: return i
+  -1
+
+proc loadComments*(q: Question) =
+  q.commentsStamp = commentsStampOf(q.qd.dir)   # before the read, as above
+  q.comments = readComments(q.qd.dir)
+
 proc loadPage*(qd: QuestionDir): Question =
   ## Read, compose, parse and validate a question's page. Never raises: a
   ## page that cannot be read is recorded in `loadError` and the question
   ## is shown as non-portable.
   result = Question(qd: qd)
+  # Stamped before anything is read (see `QuestionDir.requestStamp`).
+  result.pageStamp = pageStampOf(qd.dir, qd.request, qd.requestStamp)
+  for f in qd.request.referencedFiles:
+    result.files.add resolveRefFile(qd.dir, f)
+  result.loadComments()
   let entry = qd.request.htmlEntry
   var authorHtml = ""
   # The entry is read only when it resolves inside the question's
@@ -190,7 +260,7 @@ proc loadPage*(qd: QuestionDir): Question =
     result.violations = @[Violation(file: entry, line: 0, kind: "parse", name: result.loadError)]
   else:
     try:
-      let report = validatePath(qd.dir)
+      let report = validatePath(qd.dir, skipDirs = ["files"])
       result.violations = report.violations
     except CatchableError as e:
       result.violations = @[Violation(file: ".", line: 0, kind: "parse", name: e.msg)]
@@ -200,3 +270,40 @@ proc loadPage*(qd: QuestionDir): Question =
       for v in validateDocument(result.doc, "(synthesized)"):
         result.violations.add v
     result.portable = result.violations.len == 0
+
+# ----------------------------------------------------------------------------
+# For the surfaces' state
+# ----------------------------------------------------------------------------
+
+proc referencedFilesJson*(q: Question): JsonNode =
+  ## `referenced_files` as the web shell receives it: each entry as in
+  ## `request.json`, plus `available` (and `problem` when it is not) and
+  ## `url`, the file's path relative to the shell (`q/<id>/files/<name>`).
+  result = newJArray()
+  for f in q.files:
+    var j = refFileJson(f.meta)
+    j["available"] = %(f.path.len > 0)
+    if f.problem.len > 0: j["problem"] = %f.problem
+    j["url"] = %("q/" & q.id & "/" & f.meta.src)
+    result.add j
+
+proc rejectedFilesJson*(q: Question): JsonNode =
+  result = newJArray()
+  for (name, why) in q.request.refRejected:
+    result.add %*{"entry": name, "reason": why}
+
+proc strField(j: JsonNode; k: string): string =
+  if j.kind == JObject and j.hasKey(k) and j[k].kind == JString: j[k].str else: ""
+
+proc commentsJson*(q: Question): JsonNode =
+  ## The thread, each message reduced to `id ts author surface revision
+  ## text` (`author` defaults to `agent`: the operator's own lines always
+  ## carry it; `revision` is present when the line has an integer one).
+  result = newJArray()
+  for c in q.comments:
+    let author = c.strField("author")
+    var m = %*{"id": c.strField("id"), "ts": c.strField("ts"),
+               "author": (if author.len > 0: author else: "agent"),
+               "surface": c.strField("surface"), "text": c.strField("text")}
+    if c.hasKey("revision") and c["revision"].kind == JInt: m["revision"] = c["revision"]
+    result.add m

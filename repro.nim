@@ -566,6 +566,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_fasthtml_ask_send_queue"),
   spec("test_fasthtml_ask_tui"),
   spec("test_fasthtml_ask_http"),
+  # FHA-M4 / FHA-M5: referenced files (symlinks, HTTP, the terminal viewer),
+  # messages with their hook, and questions edited in place.
+  spec("test_fasthtml_ask_referenced_files"),
+  spec("test_fasthtml_ask_comments_reload"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

@@ -3,7 +3,8 @@
 ##
 ##   fasthtml-ask [serve] [--dir DIR] [--host ADDR] [--port N]
 ##                [--public-host NAME] [--no-token] [--undo-window-secs S]
-##                [--on-answer-cmd CMD] [--on-answer-timeout-secs S] [--no-tui]
+##                [--on-answer-cmd CMD] [--on-answer-timeout-secs S]
+##                [--on-comment-cmd CMD] [--no-tui]
 ##   fasthtml-ask validate [--json] FILE-OR-DIR
 ##
 ## See the module documentation of `isonim_tui/fasthtml/ask/app` and
@@ -29,6 +30,8 @@ Options for serve:
   --undo-window-secs S      how long a sent answer can be undone (default 15)
   --on-answer-cmd CMD       run `CMD <id>` after an answer is written
   --on-answer-timeout-secs S  kill the command after S seconds (default 60)
+  --on-comment-cmd CMD      run `CMD <id> <comment-id>` after a message is sent
+                            without answering (same timeout)
   --no-tui                  run without a terminal surface (prints the URL)
 """
 
@@ -82,6 +85,7 @@ proc serveMain(args: seq[string]) =
       of "no-token": opts.noToken = true
       of "undo-window-secs": opts.undoWindowSecs = parseFloatOpt(key, val)
       of "on-answer-cmd": opts.onAnswerCmd = val
+      of "on-comment-cmd": opts.onCommentCmd = val
       of "on-answer-timeout-secs": opts.onAnswerTimeoutSecs = parseFloatOpt(key, val)
       of "no-tui": opts.noTui = true
       of "help", "h":

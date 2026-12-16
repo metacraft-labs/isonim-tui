@@ -60,7 +60,8 @@ suite "FastHTML Ask: the terminal surface":
     check t.rowOf("Retries") > t.rowOf("The importer")
     check t.anyRow("[x] Alert after the last retry")
     check t.anyRow("Send")
-    check t.anyRow("Comment (optional")
+    check t.anyRow("Comment (sent with the answer")
+    check t.anyRow("Send message")
 
   test "keyboard: submit holds the answer, nothing is written":
     let (dir, core, t, clock) = setupTui("hold")

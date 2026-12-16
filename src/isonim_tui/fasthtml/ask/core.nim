@@ -61,6 +61,7 @@ type
     notice*: string                    ## the latest status-line message
     version*: int                      ## bumped on every visible change
     notify*: NotifyRunner
+    commentNotify*: NotifyRunner       ## `--on-comment-cmd`
     clock*: proc(): float {.closure.}
     wallClock*: proc(): Time {.closure.}
     nextOrder: int
@@ -71,9 +72,10 @@ proc monoSeconds*(): float =
 
 proc newAskCore*(store: Store; undoWindow = 15.0; notify: NotifyRunner = nil;
                  clock: proc(): float {.closure.} = nil;
-                 wallClock: proc(): Time {.closure.} = nil): AskCore =
+                 wallClock: proc(): Time {.closure.} = nil;
+                 commentNotify: NotifyRunner = nil): AskCore =
   result = AskCore(store: store, undoWindow: max(0.0, undoWindow),
-                   notify: notify,
+                   notify: notify, commentNotify: commentNotify,
                    clock: (if clock != nil: clock else: monoSeconds),
                    wallClock: (if wallClock != nil: wallClock else: getTime),
                    lastScan: -1e18)
@@ -151,9 +153,32 @@ proc rescan*(c: AskCore) =
   for qd in scan.pending: seen[qd.id] = qd
   var removedAt = -1
   var kept: seq[Question] = @[]
+  var resort = false
   for i, q in c.questions:
     if seen.hasKey(q.id):
-      kept.add q
+      # Edited in place? Only `stat`s here; the page is read again only
+      # when one of its files changed.
+      if pageStampOf(q.qd.dir, q.request) != q.pageStamp:
+        let fresh = try: some(c.store.loadQuestion(q.id)) except StoreError, OSError: none(QuestionDir)
+        if fresh.isSome:
+          let nq = loadPage(fresh.get)
+          nq.reloads = q.reloads + 1
+          if nq.request.createdAt != q.request.createdAt: resort = true
+          kept.add nq
+          c.say("Updated \"" & nq.title & "\" (rev " & $nq.request.revision & ")")
+        else:
+          # A half-written or broken edit: keep showing the last good
+          # version, and try again on the next scan.
+          kept.add q
+          c.say("queue/" & q.id & " was edited but cannot be loaded; showing the previous version")
+          # Retried when the files change again, not on every scan.
+          q.pageStamp = pageStampOf(q.qd.dir, q.request)
+      elif commentsStampOf(q.qd.dir) != q.commentsStamp:
+        q.loadComments()
+        kept.add q
+        c.changed()
+      else:
+        kept.add q
     else:
       if q.id == c.current: removedAt = i
       if c.held.hasKey(q.id):
@@ -168,7 +193,7 @@ proc rescan*(c: AskCore) =
     if c.find(id) == nil:
       c.questions.add loadPage(qd)
       inc added
-  if added > 0:
+  if added > 0 or resort:
     c.sortQuestions()
     c.changed()
   if scan.invalid != c.invalid:
@@ -219,7 +244,7 @@ proc commit(c: AskCore; h: HeldSend) =
   let req = q.request
   let answer = %*{"id": h.id, "answered_at": rfc3339Utc(c.wallClock()),
                   "surface": $h.surface, "response": h.response,
-                  "comment": h.comment}
+                  "comment": h.comment, "revision": req.revision}
   var written = false
   try:
     written = c.store.writeAnswerAtomically(h.id, answer)
@@ -258,21 +283,27 @@ proc commit(c: AskCore; h: HeldSend) =
   c.changed()
   c.ensureCurrent(max(0, i))
 
-proc recordNotify(c: AskCore; outcomes: seq[NotifyOutcome]) =
+proc recordNotify(c: AskCore; outcomes: seq[NotifyOutcome]; comments = false) =
+  ## `notify.*` events for answer hooks; `comment.notify.*` for comment
+  ## hooks (their detail starts with the comment id).
   for o in outcomes:
-    let qd = try: some(c.store.loadQuestion(o.id)) except StoreError: none(QuestionDir)
+    let qd = try: some(c.store.loadQuestion(o.id)) except StoreError, OSError: none(QuestionDir)
     var req = if qd.isSome: qd.get.request else: Request(id: o.id)
+    let prefix = if comments: "comment.notify." else: "notify."
+    let path = if comments: c.store.commentsPath(o.id) else: c.store.answerPath(o.id)
+    let detail = if comments and o.args.len > 0: o.args[0] & ": " & o.detail else: o.detail
     try:
-      c.store.appendEvent(makeEvent(if o.delivered: "notify.delivered" else: "notify.failed",
-                                    req, c.store.answerPath(o.id), o.detail, c.wallClock()))
+      c.store.appendEvent(makeEvent(prefix & (if o.delivered: "delivered" else: "failed"),
+                                    req, path, detail, c.wallClock()))
     except StoreError, OSError, IOError:
       discard
     if not o.delivered:
-      c.say("Notification for " & o.id & " failed: " & o.detail)
+      c.say((if comments: "Message notification for " else: "Notification for ") & o.id &
+            " failed: " & o.detail)
 
 proc pollNotify*(c: AskCore) =
-  if c.notify == nil: return
-  c.recordNotify(c.notify.poll())
+  if c.notify != nil: c.recordNotify(c.notify.poll())
+  if c.commentNotify != nil: c.recordNotify(c.commentNotify.poll(), comments = true)
 
 proc tick*(c: AskCore) =
   ## Commit every held send whose window has expired (in deadline order)
@@ -353,6 +384,47 @@ proc draftFor*(c: AskCore; id: string): Option[Draft] =
   if c.drafts.hasKey(id):
     result = some(c.drafts[id])
 
+type
+  CommentResult* = object
+    ok*: bool
+    commentId*: string
+    message*: string
+
+proc comment*(c: AskCore; id, text: string; surface = sfTui): CommentResult =
+  ## Message the asker about `id` without answering it: append to
+  ## `queue/<id>/comments.jsonl`, log `question.commented` and start the
+  ## `--on-comment-cmd` hook. The question stays pending, no undo window
+  ## starts and any draft or held send is untouched.
+  let q = c.find(id)
+  if q == nil: return CommentResult(message: "no pending question " & id)
+  let body = text.strip
+  if body.len == 0: return CommentResult(message: "the message is empty")
+  if text.len > MaxCommentBytes: return CommentResult(message: "the message is larger than 64 KiB")
+  let now = c.wallClock()
+  let cid = newCommentId(now)
+  # The asking side's line schema: id ts author surface revision text
+  # (`revision`: the question's revision the message was written against).
+  let entry = %*{"id": cid, "ts": rfc3339Utc(now), "author": "operator",
+                 "surface": $surface, "revision": q.request.revision, "text": body}
+  try:
+    c.store.appendComment(id, entry)
+  except StoreError, OSError, IOError:
+    return CommentResult(message: "could not write the message: " & getCurrentExceptionMsg())
+  let path = c.store.commentsPath(id)
+  try:
+    c.store.appendEvent(makeEvent("question.commented", q.request, path, cid, now))
+  except StoreError, OSError, IOError:
+    c.say("The message is written, but events.jsonl could not be appended: " & getCurrentExceptionMsg())
+  if c.commentNotify.enabled:
+    c.commentNotify.enqueue NotifyJob(id: id, args: @[cid], env: @[
+      ("FASTHTML_ASK_ID", id), ("FASTHTML_ASK_COMMENT_ID", cid),
+      ("FASTHTML_ASK_DIR", c.store.root), ("FASTHTML_ASK_COMMENTS_PATH", path),
+      ("FASTHTML_ASK_REQUEST_PATH", q.qd.dir / "request.json"),
+      ("FASTHTML_ASK_SURFACE", $surface)])
+  q.loadComments()
+  c.say("Sent a message about \"" & q.title & "\"")
+  CommentResult(ok: true, commentId: cid)
+
 proc flushAll*(c: AskCore) =
   ## Commit every held send now (used on quit), then let the notify hooks
   ## finish (bounded by their timeout).
@@ -365,6 +437,8 @@ proc flushAll*(c: AskCore) =
     c.commit(now)
   if c.notify != nil:
     c.recordNotify(c.notify.drain(c.notify.timeoutSecs))
+  if c.commentNotify != nil:
+    c.recordNotify(c.commentNotify.drain(c.commentNotify.timeoutSecs), comments = true)
 
 # ----------------------------------------------------------------------------
 # State for the surfaces
@@ -377,7 +451,8 @@ proc stateJson*(c: AskCore): JsonNode =
     qs.add %*{"id": q.id, "title": q.title, "type": q.qtype,
               "created_at": q.request.createdAt, "asker": q.request.asker,
               "manager": q.request.manager, "portable": q.portable,
-              "held": c.held.hasKey(q.id)}
+              "held": c.held.hasKey(q.id), "revision": q.request.revision,
+              "files": q.files.len, "comments": q.comments.len}
   var held = newJArray()
   var hs: seq[HeldSend] = @[]
   for _, h in c.held: hs.add h
@@ -390,7 +465,12 @@ proc stateJson*(c: AskCore): JsonNode =
   let q = c.currentQuestion
   if q != nil:
     cur = %*{"id": q.id, "title": q.title, "type": q.qtype, "portable": q.portable,
-             "held": c.held.hasKey(q.id)}
+             "held": c.held.hasKey(q.id), "revision": q.request.revision,
+             "updated_at": q.request.updatedAt,
+             "page_key": q.id & ":" & $q.reloads, "reloads": q.reloads,
+             "referenced_files": q.referencedFilesJson,
+             "referenced_files_rejected": q.rejectedFilesJson,
+             "comments": q.commentsJson}
     if c.held.hasKey(q.id):
       cur["draft"] = %*{"values": c.held[q.id].values, "comment": c.held[q.id].comment}
     elif c.drafts.hasKey(q.id):

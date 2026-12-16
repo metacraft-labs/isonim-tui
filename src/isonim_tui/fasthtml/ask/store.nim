@@ -34,6 +34,23 @@ const
 type
   StoreError* = object of CatchableError
 
+  RefKind* = enum rkFile = "file", rkDiff = "diff"
+
+  ReferencedFile* = object
+    ## One entry of `referenced_files`: a file the question mentions,
+    ## packaged by the asker under `queue/<id>/files/`. The file holds the
+    ## content from its first line; `lines` (and a link's `#L<a>-L<b>`) is
+    ## the range to show highlighted, in that file's own numbering.
+    id*: string           ## unique within the question
+    label*: string        ## what the drawer lists, e.g. a repository path
+    origin*: string       ## where the asker took it from (free text)
+    rev*: string          ## optional revision
+    lineStart*, lineEnd*: int  ## 0 when absent
+    kind*: RefKind
+    src*: string          ## `files/<name>`, relative to the question's directory
+    size*: int            ## as declared; -1 when absent
+    truncated*: bool
+
   Request* = object
     ## A question's `request.json`. `raw` keeps every field, known or not.
     id*: string
@@ -45,12 +62,17 @@ type
     asker*: string
     manager*: string
     ahSessionId*: string
+    revision*: int        ## `revision`, default 1; the asker bumps it on an edit
+    updatedAt*: string
+    referencedFiles*: seq[ReferencedFile]
+    refRejected*: seq[(string, string)]  ## (entry id or index, reason)
     raw*: JsonNode
 
   QuestionDir* = object
     id*: string
     dir*: string          ## absolute path of queue/<id>
     request*: Request
+    requestStamp*: string ## `statStamp` of request.json taken before it was read
 
   ScanResult* = object
     pending*: seq[QuestionDir]  ## sorted by createdAt, then id
@@ -60,6 +82,8 @@ type
     root*: string
 
 proc c_free(p: pointer) {.importc: "free", header: "<stdlib.h>".}
+var oNoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  ## POSIX 2008; Linux and macOS both define it.
 
 proc realPath*(p: string): string =
   ## `realpath(3)`: the canonical path with every symlink resolved; "" when
@@ -88,9 +112,11 @@ proc isValidEntry*(entry: string): bool =
   ## `html_entry`: a relative `.html`/`.htm` path inside the question's
   ## directory. Other extensions are refused because the portable-subset
   ## validator reads only HTML files: a page it never read must not be
-  ## served as portable.
+  ## served as portable. `files/` is refused too: it holds referenced
+  ## files, which are served as plain text and skipped by the validator.
   let lower = entry.toLowerAscii
   entry.len > 0 and not entry.startsWith("/") and '\\' notin entry and
+    entry.split('/')[0] != "files" and
     ".." notin entry.split('/') and (lower.endsWith(".html") or lower.endsWith(".htm"))
 
 proc isValidId*(id: string): bool =
@@ -113,12 +139,97 @@ proc eventsPath*(s: Store): string = s.root / "events.jsonl"
 proc answerPath*(s: Store; id: string): string = s.answersDir / (id & ".json")
 proc questionDir*(s: Store; id: string): string = s.queueDir / id
 
+proc statStamp*(path: string): string =
+  ## Size and modification time (ns) of `path`; "-" when it does not exist.
+  ## Two stamps differ when the file was rewritten in between.
+  try:
+    let info = getFileInfo(path, followSymlink = true)
+    $info.size & "@" & $info.lastWriteTime.toUnix & "." & $info.lastWriteTime.nanosecond
+  except OSError:
+    "-"
+
 proc isAnswered*(s: Store; id: string): bool = fileExists(s.answerPath(id))
 proc isWithdrawn*(s: Store; id: string): bool = dirExists(s.withdrawnDir / id)
 
 proc str(j: JsonNode; key: string): string =
   if j.kind == JObject and j.hasKey(key) and j[key].kind == JString: j[key].str
   else: ""
+
+const MaxReferencedFiles* = 200
+
+proc isSafeFileName(name: string): bool =
+  ## One path segment of `files/`: no separators, no `.`/`..`, no NUL or
+  ## control characters, no leading dot (hidden and temporary files).
+  if name.len == 0 or name.len > 255 or name[0] == '.': return false
+  for c in name:
+    if c in {'/', '\\', '\0'} or ord(c) < 0x20 or ord(c) == 0x7f: return false
+  true
+
+proc isValidRefSrc*(src: string): bool =
+  ## `src` of a referenced file: `files/<name>` with `<name>` one safe path
+  ## segment (`isSafeFileName`), so it can only name a direct child of the
+  ## question's `files/` directory.
+  src.startsWith("files/") and isSafeFileName(src["files/".len .. ^1])
+
+proc parseReferencedFiles*(j: JsonNode; rejected: var seq[(string, string)]): seq[ReferencedFile] =
+  ## The valid entries of a `referenced_files` array. An entry that is not
+  ## an object, lacks `id`/`src`, has a `src` outside `files/`, an unknown
+  ## `kind`, a malformed `lines` or a duplicate `id` is left out and named
+  ## in `rejected`; the question itself stays answerable.
+  if j == nil or j.kind == JNull: return
+  if j.kind != JArray:
+    rejected.add ("referenced_files", "is not an array")
+    return
+  var seen: seq[string] = @[]
+  for i, e in j.elems:
+    let where = "#" & $i
+    if result.len >= MaxReferencedFiles:
+      rejected.add (where, "more than " & $MaxReferencedFiles & " referenced files")
+      continue
+    if e.kind != JObject:
+      rejected.add (where, "is not an object")
+      continue
+    var f = ReferencedFile(id: e.str("id"), label: e.str("label"), origin: e.str("origin"),
+                           rev: e.str("rev"), src: e.str("src"), size: -1)
+    let name = if f.id.len > 0: f.id else: where
+    if f.id.len == 0 or not isValidId(f.id):
+      rejected.add (name, "id must match [A-Za-z0-9._-]{1,128}")
+      continue
+    if f.id in seen:
+      rejected.add (name, "duplicate id")
+      continue
+    if not isValidRefSrc(f.src):
+      rejected.add (name, "src must be files/<name> inside the question's files/ directory")
+      continue
+    case e.str("kind")
+    of "", "file": f.kind = rkFile
+    of "diff": f.kind = rkDiff
+    else:
+      rejected.add (name, "kind must be file or diff")
+      continue
+    if e.hasKey("lines") and e["lines"].kind != JNull:
+      let l = e["lines"]
+      if l.kind != JArray or l.len != 2 or l[0].kind != JInt or l[1].kind != JInt or
+         l[0].num < 1 or l[1].num < l[0].num:
+        rejected.add (name, "lines must be [start, end] with 1 <= start <= end")
+        continue
+      f.lineStart = int(l[0].num)
+      f.lineEnd = int(l[1].num)
+    if e.hasKey("size") and e["size"].kind == JInt and e["size"].num >= 0:
+      f.size = int(e["size"].num)
+    if e.hasKey("truncated") and e["truncated"].kind == JBool:
+      f.truncated = e["truncated"].bval
+    if f.label.len == 0: f.label = f.src["files/".len .. ^1]
+    seen.add f.id
+    result.add f
+
+proc refFileJson*(f: ReferencedFile): JsonNode =
+  ## The entry as `request.json` spells it (absent optional fields left out).
+  result = %*{"id": f.id, "label": f.label, "origin": f.origin, "kind": $f.kind,
+              "src": f.src, "truncated": f.truncated}
+  if f.rev.len > 0: result["rev"] = %f.rev
+  if f.lineStart > 0: result["lines"] = %*[f.lineStart, f.lineEnd]
+  if f.size >= 0: result["size"] = %f.size
 
 proc parseRequest*(text, dirName: string): Request =
   ## Parse and check a `request.json`. Raises `StoreError` naming the
@@ -151,6 +262,10 @@ proc parseRequest*(text, dirName: string): Request =
   result.asker = j.str("asker")
   result.manager = j.str("manager")
   result.ahSessionId = j.str("ah_session_id")
+  result.revision = 1
+  if j.hasKey("revision") and j["revision"].kind == JInt: result.revision = int(j["revision"].num)
+  result.updatedAt = j.str("updated_at")
+  result.referencedFiles = parseReferencedFiles(j.getOrDefault("referenced_files"), result.refRejected)
   if result.title.len == 0: result.title = result.id
 
 proc loadQuestion*(s: Store; id: string): QuestionDir =
@@ -163,10 +278,13 @@ proc loadQuestion*(s: Store; id: string): QuestionDir =
     raise newException(StoreError, "no request.json")
   if getFileSize(reqPath) > MaxRequestBytes:
     raise newException(StoreError, "request.json larger than 1 MiB")
+  # Stamped before the read: an edit racing the read changes the file after
+  # the stamp, so the next scan sees a different stamp and reloads.
+  let stamp = statStamp(reqPath)
   let text =
     try: readFile(reqPath)
     except IOError as e: raise newException(StoreError, "unreadable request.json: " & e.msg)
-  QuestionDir(id: id, dir: dir, request: parseRequest(text, id))
+  QuestionDir(id: id, dir: dir, request: parseRequest(text, id), requestStamp: stamp)
 
 proc scan*(s: Store; known: proc(id: string): bool = nil): ScanResult =
   ## The pending questions, ordered by `created_at` then id, and the queue
@@ -266,3 +384,64 @@ proc readAnswer*(s: Store; id: string): Option[JsonNode] =
   if not s.isAnswered(id): return none(JsonNode)
   try: some(parseFile(s.answerPath(id)))
   except CatchableError: none(JsonNode)
+
+# ----------------------------------------------------------------------------
+# Messages about a question (`queue/<id>/comments.jsonl`)
+# ----------------------------------------------------------------------------
+#
+# The operator can message the asker without answering: the line goes to
+# the question's own `comments.jsonl` (the asker appends its replies there
+# too, with `"author": "agent"`), and the question stays pending. Lines are
+# appended like events: `O_APPEND`, one `write(2)` each.
+
+const
+  MaxCommentBytes* = 64 * 1024
+  MaxCommentsFileBytes = 4 * 1024 * 1024
+  MaxCommentsShown* = 500
+
+proc commentsPath*(s: Store; id: string): string = s.questionDir(id) / "comments.jsonl"
+
+proc newCommentId*(t: times.Time): string =
+  ## `c-<UTC yyyymmddTHHMMSSfffZ>-<8 hex>`: sortable, unique in practice.
+  var bytes: array[4, byte]
+  let fd = posix.open("/dev/urandom", O_RDONLY or O_CLOEXEC)
+  if fd >= 0:
+    discard posix.read(fd, addr bytes[0], bytes.len)
+    discard posix.close(fd)
+  var hex = ""
+  for b in bytes: hex.add toHex(int(b), 2).toLowerAscii
+  if hex == "00000000": hex = toHex(int(t.toUnix and 0xffffffff), 8).toLowerAscii
+  "c-" & t.utc.format("yyyyMMdd'T'HHmmssfff'Z'") & "-" & hex
+
+proc appendComment*(s: Store; id: string; comment: JsonNode) =
+  ## Append one line to `queue/<id>/comments.jsonl`. Raises `StoreError`.
+  if not isValidId(id): raise newException(StoreError, "invalid id")
+  if not dirExists(s.questionDir(id)): raise newException(StoreError, "no such question")
+  let line = $comment & "\n"
+  let path = s.commentsPath(id)
+  let fd = posix.open(path.cstring, O_WRONLY or O_CREAT or O_APPEND or O_CLOEXEC or oNoFollow, 0o644)
+  if fd < 0:
+    raise newException(StoreError, "cannot open " & path & ": " & $strerror(errno))
+  try:
+    writeAll(fd, line)
+  finally:
+    discard posix.close(fd)
+
+proc readComments*(dir: string): seq[JsonNode] =
+  ## The thread in `<dir>/comments.jsonl`: each line that is a JSON object
+  ## with a string `text`, in file order (the last `MaxCommentsShown`).
+  ## Missing file → empty; unreadable lines are skipped. A symlink is not
+  ## followed.
+  let path = dir / "comments.jsonl"
+  try:
+    if symlinkExists(path) or not fileExists(path): return
+    if getFileSize(path) > MaxCommentsFileBytes: return
+    for line in readFile(path).splitLines():
+      if line.strip.len == 0: continue
+      try:
+        let j = parseJson(line)
+        if j.kind == JObject and j.hasKey("text") and j["text"].kind == JString:
+          result.add j
+      except CatchableError: discard
+  except IOError, OSError: return
+  if result.len > MaxCommentsShown: result = result[result.len - MaxCommentsShown .. ^1]

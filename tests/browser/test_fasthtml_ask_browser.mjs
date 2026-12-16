@@ -15,14 +15,28 @@
 // Proves: the shell loads the question in its iframe with the kit; the
 // kit's client types every control exactly as the Nim model does (the
 // shared fixture tests/fasthtml_fixtures/parity.html); Send holds the
-// answer (banner, no file); Undo restores the draft into the page and
-// writes nothing; Prev / Next move the shared current question; a second
-// Send commits after the window, with question.answered and the hook.
+// answer (a compact `Undo (Ns)` chip beside the pending count, no file);
+// Undo restores the draft into the page and writes nothing; Prev / Next
+// move the shared current question; a second Send commits after the
+// window, with question.answered and the hook. FHA-M4: the Referenced
+// Files drawer opens from its toggle and from an inline `a.ah-file-ref`
+// link, scrolls to and highlights `#L12-L15`, colours a diff, and the
+// form's draft and the frame's page survive all of it. FHA-M5: Send
+// message appends to the thread without answering, an agent's reply shows
+// live, and editing index.html + bumping `revision` on disk reloads the
+// question in place keeping what was typed and taking the new defaults.
 //
 // falsifying_mutation: in kit/feedback-client.js make number inputs
 //   collect strings — the parity check fails.
 // falsifying_mutation: drop the `ah.fasthtml.restore` handler — the draft
 //   check after Undo fails.
+// falsifying_mutation: drop the `a.ah-file-ref` click handler from
+//   feedback-client.js and the shell's same-origin fallback
+//   (`hookFrameLinks`) — the inline-link check fails (the frame navigates
+//   to the text file). Either one alone still opens the drawer: they are
+//   two paths on purpose (the fallback covers pages without the kit).
+// falsifying_mutation: in shell.html, ignore a changed `page_key` — the
+//   in-place reload check times out.
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, cpSync } from "node:fs";
@@ -41,12 +55,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const root = mkdtempSync(join(tmpdir(), "fasthtml-ask-browser-"));
 const state = join(root, "state");
 const marker = join(root, "hook-ran");
-function question(id, title, createdAt, html) {
+function question(id, title, createdAt, html, extra = {}) {
   const dir = join(state, "queue", id);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "request.json"), JSON.stringify({
     id, title, type: "custom_form", created_at: createdAt, asker: "host-a:w1",
-    manager: "m", ah_session_id: "s-1", html_entry: "index.html" }));
+    manager: "m", ah_session_id: "s-1", html_entry: "index.html", ...extra }));
   writeFileSync(join(dir, "index.html"), html);
 }
 const parityHtml = readFileSync(join(repo, "tests/fasthtml_fixtures/parity.html"), "utf8");
@@ -56,6 +70,36 @@ question("q-002", "Second", "2026-12-16T10:01:00Z",
   "<!doctype html><html><head><link rel=stylesheet href=feedback-kit.css>" +
   "<script src=feedback-client.js></script></head><body><h1>Second</h1>" +
   "<button data-ah-submit>Send</button></body></html>");
+
+// FHA-M4: a question with referenced files (synthetic).
+const kitHead = "<!doctype html><html><head><meta charset=utf-8><link rel=stylesheet href=feedback-kit.css>" +
+  "<script src=feedback-client.js></script></head><body>";
+question("q-003", "With files", "2026-12-16T10:02:00Z", kitHead +
+  "<h1>With files</h1><p>See <a class=\"ah-file-ref\" href=\"files/f-01-retry-md#L12-L15\">retry.md</a> " +
+  "and <a class=\"ah-file-ref\" href=\"files/f-02-patch\">the patch</a>.</p>" +
+  "<form class=ah-stack><label for=note>Note</label><input id=note type=text name=note value=''>" +
+  "<label><input type=checkbox name=ok> OK</label>" +
+  "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>",
+  { referenced_files: [
+    { id: "f-01-retry-md", label: "docs/retry.md", origin: "host-x:~/repo/docs/retry.md", rev: "abc1234",
+      lines: [12, 15], kind: "file", src: "files/f-01-retry-md", size: 1000, truncated: false },
+    { id: "f-02-patch", label: "retry.patch", origin: "host-x:~/repo", kind: "diff",
+      src: "files/f-02-patch", size: 120, truncated: false }] });
+mkdirSync(join(state, "queue", "q-003", "files"));
+writeFileSync(join(state, "queue", "q-003", "files", "f-01-retry-md"),
+  Array.from({ length: 200 }, (_, i) => "retry line " + (i + 1)).join("\n") + "\n");
+writeFileSync(join(state, "queue", "q-003", "files", "f-02-patch"),
+  "--- a/retry.md\n+++ b/retry.md\n@@ -10,2 +10,2 @@\n context\n-old budget 3\n+new budget 5\n");
+
+// FHA-M5: a question to message about and to edit in place.
+const cachePage = (version, policyDefault, extra) => kitHead +
+  "<h1>Cache</h1><p id=version>Version " + version + "</p><form class=ah-stack>" +
+  "<label for=size>Size</label><input id=size type=number name=size value=64>" +
+  "<label for=policy>Policy</label><select id=policy name=policy>" +
+  "<option value=lru" + (policyDefault === "lru" ? " selected" : "") + ">LRU</option>" +
+  "<option value=lfu" + (policyDefault === "lfu" ? " selected" : "") + ">LFU</option></select>" +
+  extra + "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>";
+question("q-004", "Cache", "2026-12-16T10:03:00Z", cachePage("one", "lru", ""));
 
 // --- processes --------------------------------------------------------------
 const children = [];
@@ -153,16 +197,30 @@ try {
   // Edit and Send.
   await evaluate(`(() => { const d = ${FD}; d.querySelector('[name=budget]').value = '11';
     d.querySelector('[name=alert]').checked = false; d.querySelector('[data-ah-submit]').click(); return true; })()`);
-  await waitFor(`document.getElementById('banner').classList.contains('on')`, "undo banner");
-  const bannerText = await evaluate(`document.getElementById('banner-text').textContent`);
-  assert.match(bannerText, /Sending “Every control” in [12] s/);
+  await waitFor(`!document.getElementById('undo').hidden`, "the Undo chip");
+  const chip = await evaluate(`(() => { const u = document.getElementById('undo'), p = document.getElementById('pending'),
+      bar = document.getElementById('bar').getBoundingClientRect(), ur = u.getBoundingClientRect(),
+      pr = p.getBoundingClientRect();
+    return { text: u.textContent, title: u.title, parent: u.parentElement.id,
+             prev: u.previousElementSibling && u.previousElementSibling.id,
+             rightOfPending: ur.left >= pr.right, inRightHalf: ur.left > bar.left + bar.width / 2,
+             sameRow: Math.abs((ur.top + ur.bottom) / 2 - (pr.top + pr.bottom) / 2) < 8,
+             chipHeight: ur.height, prevHeight: document.getElementById('prev').getBoundingClientRect().height,
+             banner: !!document.getElementById('banner') }; })()`);
+  assert.match(chip.text, /^Undo \([12]s\)$/);
+  assert.match(chip.title, /Sending “Every control” in [12] s/);
+  assert.equal(chip.parent, "right");                    // the top bar's right cluster
+  assert.equal(chip.prev, "pending");                    // right beside "N pending"
+  assert.ok(chip.rightOfPending && chip.inRightHalf && chip.sameRow, JSON.stringify(chip));
+  assert.ok(chip.chipHeight < chip.prevHeight, "the chip is smaller than a regular button");
+  assert.equal(chip.banner, false);                      // no heavy banner any more
   assert.equal(existsSync(join(state, "answers", "q-001.json")), false);
   await waitFor(`document.getElementById('title').textContent === 'Second'`, "moved on to the next question");
-  ok("Send holds the answer and moves on; nothing is written");
+  ok("Send holds the answer behind a compact Undo chip beside the pending count; nothing is written");
 
   // Undo: back on q-001 with the draft restored in the page.
   await evaluate(`document.getElementById('undo').click(), true`);
-  await waitFor(`document.getElementById('title').textContent === 'Every control' && !document.getElementById('banner').classList.contains('on')`, "undo");
+  await waitFor(`document.getElementById('title').textContent === 'Every control' && document.getElementById('undo').hidden`, "undo");
   await waitFor(`${FD}.querySelector('[name=budget]') && ${FD}.querySelector('[name=budget]').value === '11' && ${FD}.querySelector('[name=alert]').checked === false`,
                 "draft restored into the page");
   await sleep(2600);
@@ -181,7 +239,7 @@ try {
   await waitFor(`${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`, "page reloaded");
   await evaluate(`(() => { const d = ${FD}; d.querySelector('[name=budget]').value = '12';
     d.querySelector('[data-ah-submit]').click(); return true; })()`);
-  await waitFor(`document.getElementById('banner').classList.contains('on')`, "banner again");
+  await waitFor(`!document.getElementById('undo').hidden`, "Undo chip again");
   const stop = Date.now() + 8000;
   while (!existsSync(marker) && Date.now() < stop) await sleep(100);
   const answer = JSON.parse(readFileSync(join(state, "answers", "q-001.json"), "utf8"));
@@ -191,9 +249,113 @@ try {
   const events = readFileSync(join(state, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.ok(events.some((e) => e.event === "question.answered" && e.id === "q-001"));
   assert.equal(readFileSync(marker, "utf8"), "q-001");
-  await waitFor(`!document.getElementById('banner').classList.contains('on') && document.getElementById('pos').textContent.endsWith('/1')`,
+  await waitFor(`document.getElementById('undo').hidden && document.getElementById('pos').textContent.endsWith('/3')`,
                 "the shell drops the answered question");
   ok("after the window the answer is written, logged and the hook runs");
+
+  // --- FHA-M4: the Referenced Files drawer -------------------------------
+  const select = (id) => evaluate(`fetch('api/select', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: ${JSON.stringify(id)} }) }).then(r => r.status)`);
+  assert.equal(await select("q-003"), 200);
+  await waitFor(`document.getElementById('title').textContent === 'With files' && ${FD} && ${FD}.querySelector('[name=note]') && ${F}.AhFeedback`,
+                "the question with files");
+  assert.equal(await evaluate(`document.getElementById('files-toggle').hidden`), false);
+  assert.equal(await evaluate(`document.getElementById('files-toggle').textContent`), "Files (2)");
+  assert.equal(await evaluate(`document.getElementById('files').classList.contains('on')`), false);
+  // A draft in the form, then the inline link.
+  await evaluate(`(() => { const d = ${FD}; d.querySelector('[name=note]').value = 'draft-typed';
+    d.querySelector('[name=ok]').checked = true; window.__shellMarker = 1; return true; })()`);
+  await evaluate(`${FD}.querySelector('a.ah-file-ref[href*="#L"]').click(), true`);
+  await waitFor(`document.getElementById('files').classList.contains('on') && document.querySelector('#file-view #L15')`,
+                "the drawer opened at the linked file");
+  const hl = await evaluate(`(() => {
+    const rows = Array.from(document.querySelectorAll('#file-view .ln.hl')).map(r => r.id);
+    const view = document.getElementById('file-view').getBoundingClientRect();
+    const r12 = document.getElementById('L12').getBoundingClientRect();
+    return { rows, visible: r12.top >= view.top && r12.bottom <= view.bottom,
+             scrolled: document.getElementById('file-view').scrollTop > 0,
+             no: document.querySelector('#L12 .no').textContent, tx: document.querySelector('#L12 .tx').textContent,
+             meta: document.getElementById('file-meta').textContent,
+             sel: document.querySelector('#file-list button.sel').getAttribute('data-src') }; })()`);
+  assert.deepEqual(hl.rows, ["L12", "L13", "L14", "L15"]);
+  assert.ok(hl.visible, "line 12 is scrolled into view");
+  assert.equal(hl.no, "12");
+  assert.equal(hl.tx, "retry line 12");
+  assert.match(hl.meta, /docs\/retry\.md.*host-x:~\/repo\/docs\/retry\.md · @ abc1234 · lines 12–15/);
+  assert.equal(hl.sel, "files/f-01-retry-md");
+  const kept = await evaluate(`({ note: ${FD}.querySelector('[name=note]').value, ok: ${FD}.querySelector('[name=ok]').checked,
+    path: ${F}.location.pathname, marker: window.__shellMarker })`);
+  assert.deepEqual(kept, { note: "draft-typed", ok: true, path: kept.path, marker: 1 });
+  assert.match(kept.path, /\/q\/q-003\/$/);            // the frame never navigated away
+  ok("an inline a.ah-file-ref opens the drawer at #L12-L15, highlighted and in view; the draft is kept");
+
+  await evaluate(`document.querySelector('#file-list button[data-src="files/f-02-patch"]').click(), true`);
+  await waitFor(`document.querySelector('#file-view .ln.add')`, "the diff");
+  const diff = await evaluate(`(() => { const t = (sel) => Array.from(document.querySelectorAll('#file-view ' + sel)).map(r => r.querySelector('.tx').textContent);
+    const plain = getComputedStyle(document.querySelector('#file-view .ln:not(.add):not(.del):not(.hunk):not(.meta) .tx')).color;
+    return { add: t('.ln.add'), del: t('.ln.del'), hunk: t('.ln.hunk'), meta: t('.ln.meta'),
+             addColor: getComputedStyle(document.querySelector('#file-view .ln.add .tx')).color,
+             delColor: getComputedStyle(document.querySelector('#file-view .ln.del .tx')).color, plain }; })()`);
+  assert.deepEqual(diff.add, ["+new budget 5"]);
+  assert.deepEqual(diff.del, ["-old budget 3"]);
+  assert.deepEqual(diff.hunk, ["@@ -10,2 +10,2 @@"]);
+  assert.deepEqual(diff.meta, ["--- a/retry.md", "+++ b/retry.md"]);
+  assert.notEqual(diff.addColor, diff.plain);
+  assert.notEqual(diff.delColor, diff.plain);
+  assert.notEqual(diff.addColor, diff.delColor);
+  // The drawer collapses and opens again from its toggle.
+  await evaluate(`document.getElementById('files-toggle').click(), true`);
+  assert.equal(await evaluate(`document.getElementById('files').classList.contains('on')`), false);
+  await evaluate(`document.getElementById('files-toggle').click(), true`);
+  assert.equal(await evaluate(`document.getElementById('files').classList.contains('on')`), true);
+  assert.equal(await evaluate(`${FD}.querySelector('[name=note]').value`), "draft-typed");
+  ok("the drawer lists the files, colours a diff and collapses, the draft untouched");
+
+  // --- FHA-M5: messages and in-place edits --------------------------------
+  assert.equal(await select("q-004"), 200);
+  await waitFor(`document.getElementById('title').textContent === 'Cache' && ${FD} && ${FD}.querySelector('[name=size]') && ${F}.AhFeedback`,
+                "the cache question");
+  assert.equal(await evaluate(`document.getElementById('files-toggle').hidden`), true);   // no files: no toggle
+  await evaluate(`(() => { ${FD}.querySelector('[name=size]').value = '99';
+    document.getElementById('comment').value = 'Is 99 MiB too much?';
+    document.getElementById('send-message').click(); return true; })()`);
+  await waitFor(`document.querySelector('#thread.on .msg.operator .text') &&
+                 document.querySelector('#thread .msg.operator .text').textContent === 'Is 99 MiB too much?'`, "the message in the thread");
+  const c4 = readFileSync(join(state, "queue", "q-004", "comments.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(c4.length, 1);
+  assert.equal(c4[0].text, "Is 99 MiB too much?");
+  assert.equal(c4[0].surface, "web");
+  assert.equal(existsSync(join(state, "answers", "q-004.json")), false);
+  assert.equal(await evaluate(`document.getElementById('comment').value`), "");
+  assert.equal(await evaluate(`document.getElementById('undo').hidden`), true);          // no undo window
+  assert.equal(await evaluate(`${FD}.querySelector('[name=size]').value`), "99");
+  const evs = readFileSync(join(state, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(evs.some((e) => e.event === "question.commented" && e.id === "q-004"));
+  assert.ok(!evs.some((e) => e.event === "question.answered" && e.id === "q-004"));
+  // The asker replies on disk; the thread shows it live.
+  writeFileSync(join(state, "queue", "q-004", "comments.jsonl"),
+    readFileSync(join(state, "queue", "q-004", "comments.jsonl"), "utf8") +
+    JSON.stringify({ id: "c-agent-1", ts: "2026-12-16T11:00:00.000Z", author: "agent", text: "No, it fits." }) + "\n");
+  await waitFor(`document.querySelector('#thread .msg.agent .text') && document.querySelector('#thread .msg.agent .text').textContent === 'No, it fits.'`,
+                "the agent's reply, live");
+  ok("Send message appends to the thread without answering; the asker's reply shows live");
+
+  // The asker edits the question in place: a new page and revision 2.
+  await evaluate(`window.__shellMarker = 2, true`);
+  writeFileSync(join(state, "queue", "q-004", "index.html"),
+    cachePage("two", "lfu", "<label for=ttl>TTL</label><input id=ttl type=number name=ttl value=30>"));
+  const reqPath = join(state, "queue", "q-004", "request.json");
+  writeFileSync(reqPath, JSON.stringify({ ...JSON.parse(readFileSync(reqPath, "utf8")), revision: 2,
+                                          updated_at: "2026-12-16T11:05:00Z" }));
+  await waitFor(`${FD} && ${FD}.getElementById('version') && ${FD}.getElementById('version').textContent === 'Version two' &&
+                 ${FD}.querySelector('[name=ttl]') && ${FD}.querySelector('[name=size]').value === '99'`,
+                "the question reloaded in place with the draft", 10000);
+  const after = await evaluate(`({ size: ${FD}.querySelector('[name=size]').value, policy: ${FD}.querySelector('[name=policy]').value,
+    ttl: ${FD}.querySelector('[name=ttl]').value, marker: window.__shellMarker,
+    updated: document.getElementById('updated').hidden ? '' : document.getElementById('updated').textContent,
+    thread: document.querySelectorAll('#thread .msg').length })`);
+  assert.deepEqual(after, { size: "99", policy: "lfu", ttl: "30", marker: 2, updated: "Updated (rev 2)", thread: 2 });
+  ok("editing index.html + revision on disk reloads the question in place, keeping what was typed");
 
   console.log(`${passed} passed`);
 } catch (e) {

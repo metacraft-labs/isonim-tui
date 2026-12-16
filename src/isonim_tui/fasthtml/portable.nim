@@ -167,14 +167,18 @@ proc validateDocument*(doc: FhDocument; file: string): seq[Violation] =
 proc validateHtml*(source, file: string): seq[Violation] =
   validateDocument(parseHtml(source), file)
 
-proc validatePath*(path: string): PortableReport =
+proc validatePath*(path: string; skipDirs: openArray[string] = []): PortableReport =
   ## Validate a file, or every `.html`/`.htm` file under a directory (in
-  ## sorted order, names relative to it). Raises `IOError`/`OSError` when
-  ## `path` cannot be read.
+  ## sorted order, names relative to it), except under the top-level
+  ## subdirectories named in `skipDirs` (a question's `files/` holds
+  ## referenced source files, shown as text, never rendered). Raises
+  ## `IOError`/`OSError` when `path` cannot be read.
   var vs: seq[Violation] = @[]
   if dirExists(path):
     var files: seq[string] = @[]
     for f in walkDirRec(path, relative = true):
+      let top = f.replace('\\', '/').split('/')[0]
+      if f.replace('\\', '/').contains('/') and top in skipDirs: continue
       let lower = f.toLowerAscii
       if lower.endsWith(".html") or lower.endsWith(".htm"):
         files.add f

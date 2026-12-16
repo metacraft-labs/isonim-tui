@@ -12,19 +12,32 @@
   #bar .title { font-weight: 600; flex: 1; min-width: 12em; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; }
   #bar .muted, .muted { color: var(--ah-fg-muted); font-size: .9em; }
-  #banner { display: none; align-items: center; gap: 12px; padding: 8px 16px;
-    background: #3b3424; color: var(--ah-fg); border-bottom: 1px solid var(--ah-accent); }
-  :root[data-theme="light"] #banner { background: #fff4d6; }
-  #banner.on { display: flex; }
-  #banner button { padding: 4px 14px; }
-  #main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  #right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  .chip { font-size: .85em; padding: 2px 10px; border-radius: 999px; background: transparent;
+    border: 1px solid var(--ah-border); color: var(--ah-fg-muted); font-weight: 400; }
+  .chip:hover { color: var(--ah-fg); border-color: var(--ah-fg-muted); }
+  .chip[hidden] { display: none; }
+  #undo { color: var(--ah-accent); border-color: var(--ah-accent); }
+  #files-toggle[aria-pressed="true"] { color: var(--ah-fg); background: var(--ah-surface-2); }
+  #updated { color: var(--ah-ok); font-size: .85em; }
+  #main { flex: 1; display: flex; min-height: 0; }
+  #content { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   #held { display: none; padding: 10px 16px; background: var(--ah-surface-2);
     border-bottom: 1px solid var(--ah-border); }
   #held.on { display: flex; gap: 12px; align-items: center; }
   iframe { flex: 1; width: 100%; border: 0; background: var(--ah-page); min-height: 200px; }
+  #thread { display: none; max-height: 10em; overflow: auto; padding: 6px 16px;
+    border-top: 1px solid var(--ah-border); background: var(--ah-page); font-size: .9em; }
+  #thread.on { display: block; }
+  .msg { margin: 3px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg .who { font-weight: 600; margin-right: 6px; }
+  .msg.operator .who { color: var(--ah-brand); }
+  .msg.agent .who { color: var(--ah-accent); }
+  .msg .when { color: var(--ah-fg-muted); font-size: .85em; margin-right: 6px; }
   #foot { display: flex; gap: 10px; align-items: flex-start; padding: 8px 16px;
     border-top: 1px solid var(--ah-border); background: var(--ah-surface); }
   #foot textarea { min-height: 2.4em; height: 2.4em; flex: 1; }
+  #foot .hint { align-self: center; }
   #commit { display: none; padding: 10px 16px; gap: 12px; align-items: center;
     border-top: 2px solid var(--ah-accent); background: var(--ah-surface); }
   #commit.on { display: flex; }
@@ -33,6 +46,36 @@
   #notice { flex-basis: 100%; }
   kbd { font-family: var(--ah-mono); font-size: .85em; border: 1px solid var(--ah-border);
     border-radius: 4px; padding: 0 4px; }
+  /* Referenced files: a drawer to the right of the question. */
+  #files { display: none; width: min(46%, 760px); min-width: 280px; flex-direction: column;
+    border-left: 1px solid var(--ah-border); background: var(--ah-surface); min-height: 0; }
+  #files.on { display: flex; }
+  #files header { display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+    border-bottom: 1px solid var(--ah-border); }
+  #files header h2 { font-size: 1em; margin: 0; flex: 1; }
+  #file-list { list-style: none; margin: 0; padding: 4px; max-height: 30%; overflow: auto;
+    border-bottom: 1px solid var(--ah-border); }
+  #file-list li { margin: 0; }
+  #file-list button { width: 100%; text-align: left; border: 0; background: transparent;
+    padding: 3px 8px; font-size: .88em; font-family: var(--ah-mono); border-radius: 4px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #file-list button.sel { background: var(--ah-surface-2); color: var(--ah-brand); }
+  #file-list button[disabled] { opacity: .5; cursor: not-allowed; }
+  #file-list .kind { font-size: .8em; color: var(--ah-fg-muted); margin-left: 6px; }
+  #file-meta { padding: 6px 10px; font-size: .85em; color: var(--ah-fg-muted);
+    border-bottom: 1px solid var(--ah-border); overflow-wrap: anywhere; }
+  #file-meta b { color: var(--ah-fg); font-family: var(--ah-mono); font-weight: 600; }
+  #file-view { flex: 1; overflow: auto; font-family: var(--ah-mono); font-size: 12.5px;
+    line-height: 1.45; background: var(--ah-page); }
+  .ln { display: flex; white-space: pre; tab-size: 4; }
+  .ln .no { flex: none; width: 4.5em; padding-right: 10px; text-align: right;
+    color: var(--ah-fg-muted); user-select: none; border-right: 1px solid var(--ah-border); }
+  .ln .tx { padding-left: 10px; }
+  .ln.add { background: rgba(163, 190, 140, .16); } .ln.add .tx { color: var(--ah-ok); }
+  .ln.del { background: rgba(191, 97, 106, .16); } .ln.del .tx { color: var(--ah-danger); }
+  .ln.hunk .tx { color: var(--ah-brand); } .ln.meta .tx { color: var(--ah-fg-muted); font-weight: 600; }
+  .ln.hl { background: rgba(235, 203, 139, .22); box-shadow: inset 3px 0 0 var(--ah-accent); }
+  #file-status { padding: 8px 10px; color: var(--ah-fg-muted); font-size: .9em; }
 </style>
 </head>
 <body>
@@ -41,25 +84,42 @@
   <span id="pos" class="muted">0/0</span>
   <button id="next" title="Next question (Alt+→)">Next ▶</button>
   <span class="title" id="title">No questions</span>
-  <span id="pending" class="muted"></span>
+  <span id="right">
+    <span id="updated" hidden></span>
+    <button id="files-toggle" class="chip" hidden aria-pressed="false" title="Referenced files">Files (0)</button>
+    <span id="pending" class="muted"></span>
+    <button id="undo" class="chip" hidden title="Undo the most recent send (Ctrl+Z)">Undo</button>
+  </span>
   <span id="notice" class="muted"></span>
 </div>
-<div id="banner"><span id="banner-text"></span><button id="undo">Undo</button>
-  <span class="muted"><kbd>Ctrl</kbd>+<kbd>Z</kbd></span></div>
 <div id="main">
-  <div id="held"><span id="held-text"></span><button id="cancel-send">Cancel send</button></div>
-  <div id="empty">No pending questions. New ones appear here as they arrive.</div>
-  <iframe id="frame" title="Question"></iframe>
-  <div id="commit"><span>The page proposes this answer:</span><pre id="proposal"></pre>
-    <button id="commit-send" data-ah-submit>Send</button><button id="commit-discard">Discard</button></div>
-  <div id="foot"><label for="comment" class="muted">Comment</label>
-    <textarea id="comment" placeholder="Optional note sent with the answer"></textarea></div>
+  <div id="content">
+    <div id="held"><span id="held-text"></span><button id="cancel-send">Cancel send</button></div>
+    <div id="empty">No pending questions. New ones appear here as they arrive.</div>
+    <iframe id="frame" title="Question"></iframe>
+    <div id="commit"><span>The page proposes this answer:</span><pre id="proposal"></pre>
+      <button id="commit-send" data-ah-submit>Send</button><button id="commit-discard">Discard</button></div>
+    <div id="thread" aria-label="Messages about this question"></div>
+    <div id="foot"><label for="comment" class="muted">Comment</label>
+      <textarea id="comment" placeholder="A note sent with the answer, or a message on its own"></textarea>
+      <button id="send-message" title="Message the asker without answering (Ctrl+Enter)">Send message</button></div>
+  </div>
+  <aside id="files" aria-label="Referenced files">
+    <header><h2 id="files-title">Referenced files</h2><button id="files-close" class="chip" title="Close">×</button></header>
+    <ul id="file-list"></ul>
+    <div id="file-meta"></div>
+    <div id="file-view"></div>
+    <div id="file-status"></div>
+  </aside>
 </div>
 <script>
 (function () {
   "use strict";
   var PROTOCOL = "ah.feedback.v1";
-  var state = null, shownId = null, appliedEpoch = {}, pendingProposal = null;
+  var state = null, shownId = null, shownKey = null, appliedEpoch = {}, pendingProposal = null;
+  var carry = null;              // edits kept across an in-place reload of the page
+  var frameLoading = false;      // the frame's page has not said ready yet
+  var filesOpen = false, fileSel = null, fileCache = {}, threadKey = "";
   var $ = function (id) { return document.getElementById(id); };
   var frame = $("frame");
 
@@ -80,6 +140,43 @@
   function go(delta) { var id = neighbour(delta); if (id) api("select", { id: id }).then(render); }
   function undo(id) { api(id ? "questions/" + encodeURIComponent(id) + "/undo" : "undo", {}).then(function (j) { if (j.state) render(j.state); }); }
 
+  /* --- the frame ------------------------------------------------------- */
+  function frameUrl(cur) {
+    return "q/" + encodeURIComponent(cur.id) + "/" + (cur.reloads ? "?rev=" + cur.reloads : "");
+  }
+  function loadFrame(cur) {
+    frame.setAttribute("sandbox", cur.portable ? "allow-scripts allow-same-origin" : "allow-scripts");
+    frameLoading = true;
+    frame.src = frameUrl(cur);
+  }
+  var collectWaiter = null;
+  function collectFromFrame(timeoutMs) {
+    // The page's edits ({values, changed}); null when it has no kit client.
+    return new Promise(function (resolve) {
+      var done = false;
+      collectWaiter = function (p) { if (!done) { done = true; collectWaiter = null; resolve(p); } };
+      toFrame("ah.fasthtml.collect", {});
+      setTimeout(function () { if (!done) { done = true; collectWaiter = null; resolve(null); } }, timeoutMs);
+    });
+  }
+  function reloadInPlace(cur) {
+    // The asker edited the question: load the new page and put back what
+    // the operator had changed (by field name; fields left untouched take
+    // the new page's defaults). A second edit while the page is still
+    // loading keeps the edits collected for the first.
+    if (frameLoading) { loadFrame(cur); }
+    else collectFromFrame(500).then(function (p) {
+      if (!state || !state.current || state.current.id !== cur.id) return;
+      carry = p && p.changed ? p.changed : null;
+      loadFrame(state.current);
+    });
+    var u = $("updated");
+    u.textContent = "Updated (rev " + cur.revision + ")";
+    u.hidden = false;
+    clearTimeout(reloadInPlace.timer);
+    reloadInPlace.timer = setTimeout(function () { u.hidden = true; }, 8000);
+  }
+
   function render(s) {
     if (s && s.state) s = s.state;
     if (!s || typeof s.version !== "number") return;
@@ -92,13 +189,17 @@
     $("notice").textContent = s.notice || "";
     $("empty").style.display = cur ? "none" : "block";
     frame.style.display = cur ? "block" : "none";
+    // Undo Send: a small chip beside the pending count while a send is held.
+    var undoBtn = $("undo");
     if (s.held.length) {
       var h = s.held[0];
-      $("banner").classList.add("on");
-      $("banner-text").textContent = "Sending “" + h.title + "” in " +
-        Math.ceil(h.remaining_ms / 1000) + " s" + (s.held.length > 1 ? " (+" + (s.held.length - 1) + " more)" : "");
+      var secs = Math.ceil(h.remaining_ms / 1000);
+      undoBtn.hidden = false;
+      undoBtn.textContent = "Undo (" + secs + "s)";
+      undoBtn.title = "Sending “" + h.title + "” in " + secs + " s" +
+        (s.held.length > 1 ? " (+" + (s.held.length - 1) + " more)" : "") + " — click to cancel (Ctrl+Z)";
     } else {
-      $("banner").classList.remove("on");
+      undoBtn.hidden = true;
     }
     var held = cur && cur.held;
     $("held").classList.toggle("on", !!held);
@@ -106,14 +207,21 @@
       var hh = s.held.filter(function (x) { return x.id === cur.id; })[0];
       $("held-text").textContent = "Your answer is being sent" + (hh ? " in " + Math.ceil(hh.remaining_ms / 1000) + " s" : "") + ".";
     }
-    if (!cur) { shownId = null; frame.removeAttribute("src"); return; }
+    renderFiles(cur);
+    renderThread(cur);
+    if (!cur) { shownId = null; shownKey = null; frame.removeAttribute("src"); return; }
     if (cur.id !== shownId) {
       shownId = cur.id;
+      shownKey = cur.page_key;
+      carry = null;
       pendingProposal = null;
       $("commit").classList.remove("on");
       $("comment").value = "";
-      frame.setAttribute("sandbox", cur.portable ? "allow-scripts allow-same-origin" : "allow-scripts");
-      frame.src = "q/" + encodeURIComponent(cur.id) + "/";
+      $("updated").hidden = true;
+      loadFrame(cur);
+    } else if (cur.page_key !== shownKey) {
+      shownKey = cur.page_key;
+      reloadInPlace(cur);
     } else {
       sendDraft();
     }
@@ -150,16 +258,208 @@
     });
   }
 
+  /* --- messages to the asker (no answer) -------------------------------- */
+  function sendMessage() {
+    var cur = state && state.current;
+    var text = $("comment").value;
+    if (!cur || !text.trim()) { $("comment").focus(); return; }
+    var btn = $("send-message");
+    btn.disabled = true;
+    api("comment", { id: cur.id, text: text }).then(function (j) {
+      btn.disabled = false;
+      if (j._status >= 400) { $("notice").textContent = j.error || ("error " + j._status); return; }
+      $("comment").value = "";
+      render(j.state);
+    }, function () { btn.disabled = false; });
+  }
+  function fmtTime(ts) {
+    var d = new Date(ts);
+    return isNaN(d) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  function renderThread(cur) {
+    var t = $("thread");
+    var list = (cur && cur.comments) || [];
+    var key = (cur ? cur.id : "") + ":" + list.map(function (c) { return c.id; }).join(",");
+    if (key === threadKey) return;
+    threadKey = key;
+    t.textContent = "";
+    t.classList.toggle("on", list.length > 0);
+    list.forEach(function (c) {
+      var row = document.createElement("div");
+      row.className = "msg " + (c.author === "operator" ? "operator" : "agent");
+      var who = document.createElement("span"); who.className = "who"; who.textContent = c.author;
+      var when = document.createElement("span"); when.className = "when"; when.textContent = fmtTime(c.ts);
+      var tx = document.createElement("span"); tx.className = "text"; tx.textContent = c.text;
+      row.appendChild(who); row.appendChild(when); row.appendChild(tx);
+      t.appendChild(row);
+    });
+    t.scrollTop = t.scrollHeight;
+  }
+
+  /* --- referenced files ------------------------------------------------- */
+  function refs(cur) { return (cur && cur.referenced_files) || []; }
+  function parseRange(hash) {
+    var m = /^#?L(\d+)(?:-L?(\d+))?$/.exec(hash || "");
+    if (!m) return null;
+    var a = +m[1], b = m[2] ? +m[2] : a;
+    return a > 0 && b >= a ? [a, b] : null;
+  }
+  function renderFiles(cur) {
+    var list = refs(cur);
+    var toggle = $("files-toggle");
+    toggle.hidden = list.length === 0;
+    toggle.textContent = "Files (" + list.length + ")";
+    toggle.setAttribute("aria-pressed", filesOpen && list.length ? "true" : "false");
+    $("files").classList.toggle("on", filesOpen && list.length > 0);
+    var key = cur ? cur.page_key + ":" + JSON.stringify(list) : "";
+    if (renderFiles.key === key) return;
+    renderFiles.key = key;
+    var ul = $("file-list");
+    ul.textContent = "";
+    $("files-title").textContent = "Referenced files (" + list.length + ")";
+    list.forEach(function (f) {
+      var li = document.createElement("li");
+      var b = document.createElement("button");
+      b.setAttribute("data-src", f.src);
+      b.title = f.label + (f.available ? "" : " — " + (f.problem || "unavailable"));
+      b.disabled = !f.available;
+      b.appendChild(document.createTextNode(f.label));
+      var k = document.createElement("span"); k.className = "kind";
+      k.textContent = f.kind + (f.lines ? " L" + f.lines[0] + "–" + f.lines[1] : "");
+      b.appendChild(k);
+      b.onclick = function () { openFile(f.src, null); };
+      li.appendChild(b);
+      ul.appendChild(li);
+    });
+    var rej = (cur && cur.referenced_files_rejected) || [];
+    $("file-status").textContent = rej.length ? rej.length + " listed file(s) refused: " +
+      rej.map(function (r) { return r.entry + " (" + r.reason + ")"; }).join("; ") : "";
+    // Keep the open file if the question still lists it; else the first one.
+    var still = fileSel && list.filter(function (f) { return f.src === fileSel.src; })[0];
+    if (still) openFile(still.src, fileSel.range, true);
+    else { fileSel = null; $("file-meta").textContent = ""; $("file-view").textContent = ""; }
+  }
+  function openFile(src, range, keepOpen) {
+    var cur = state && state.current;
+    var f = refs(cur).filter(function (x) { return x.src === src; })[0];
+    if (!keepOpen) filesOpen = true;
+    renderFiles(cur);
+    if (!f) {
+      $("file-meta").textContent = src + " is not a referenced file of this question";
+      $("file-view").textContent = "";
+      return;
+    }
+    fileSel = { src: src, range: range };
+    Array.prototype.forEach.call($("file-list").querySelectorAll("button"), function (b) {
+      b.classList.toggle("sel", b.getAttribute("data-src") === src);
+    });
+    var meta = $("file-meta");
+    meta.textContent = "";
+    var name = document.createElement("b"); name.textContent = f.label; meta.appendChild(name);
+    var bits = [];
+    if (f.origin) bits.push(f.origin);
+    if (f.rev) bits.push("@ " + f.rev);
+    var r = range || f.lines || null;
+    if (r) bits.push("lines " + r[0] + "–" + r[1]);
+    if (typeof f.size === "number") bits.push(f.size + " bytes");
+    if (f.truncated) bits.push("truncated");
+    if (f.kind === "diff") bits.push("diff");
+    meta.appendChild(document.createTextNode("  " + bits.join(" · ")));
+    if (!f.available) {
+      $("file-view").textContent = "";
+      $("file-status").textContent = "Unavailable: " + (f.problem || "");
+      return;
+    }
+    var ck = cur.page_key + ":" + f.src;
+    var p = fileCache[ck] || (fileCache[ck] = fetch(f.url).then(function (resp) {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.text();
+    }));
+    p.then(function (text) {
+      if (!fileSel || fileSel.src !== src) return;
+      drawFile(text, f.kind, r);
+    }, function (e) {
+      delete fileCache[ck];
+      $("file-view").textContent = "";
+      $("file-status").textContent = "Could not load " + f.label + ": " + e.message;
+    });
+  }
+  var MAX_LINES = 20000;
+  function drawFile(text, kind, range) {
+    var view = $("file-view");
+    view.textContent = "";
+    var lines = text.split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    var frag = document.createDocumentFragment();
+    var first = null;
+    for (var i = 0; i < lines.length && i < MAX_LINES; i++) {
+      var n = i + 1, line = lines[i].replace(/\r$/, "");
+      var row = document.createElement("div");
+      row.className = "ln";
+      row.id = "L" + n;
+      if (kind === "diff") {
+        if (/^(\+\+\+|---)( |$)|^diff |^index /.test(line)) row.className += " meta";
+        else if (/^@@/.test(line)) row.className += " hunk";
+        else if (line[0] === "+") row.className += " add";
+        else if (line[0] === "-") row.className += " del";
+      }
+      if (range && n >= range[0] && n <= range[1]) {
+        row.className += " hl";
+        if (!first) first = row;
+      }
+      var no = document.createElement("span"); no.className = "no"; no.textContent = n;
+      var tx = document.createElement("span"); tx.className = "tx"; tx.textContent = line || " ";
+      row.appendChild(no); row.appendChild(tx);
+      frag.appendChild(row);
+    }
+    view.appendChild(frag);
+    $("file-status").textContent = lines.length > MAX_LINES ? "Showing the first " + MAX_LINES +
+      " of " + lines.length + " lines." : "";
+    if (first) first.scrollIntoView({ block: "center" });
+    else view.scrollTop = 0;
+  }
+  function openHref(href) {
+    // `files/<name>` or `files/<name>#L<a>-L<b>`, as the question links it.
+    var hash = "", i = href.indexOf("#");
+    if (i >= 0) { hash = href.slice(i); href = href.slice(0, i); }
+    href = href.replace(/^\.\//, "");
+    try { href = decodeURIComponent(href); } catch (e) { /* keep it */ }
+    openFile(href, parseRange(hash));
+  }
+  function hookFrameLinks() {
+    // Pages without the kit's client (same-origin ones only): catch the
+    // inline links here so the frame never navigates away from the form.
+    var d;
+    try { d = frame.contentDocument; } catch (e) { return; }
+    if (!d || d.__ahRefs) return;
+    d.__ahRefs = true;
+    d.addEventListener("click", function (ev) {
+      if (ev.defaultPrevented) return;        // the kit's client handled it
+      var a = ev.target && ev.target.closest ? ev.target.closest("a.ah-file-ref") : null;
+      if (!a) return;
+      ev.preventDefault();
+      openHref(a.getAttribute("href") || "");
+    });
+  }
+  frame.addEventListener("load", hookFrameLinks);
+
   window.addEventListener("message", function (ev) {
     if (ev.source !== frame.contentWindow) return;
     var m = ev.data;
     if (!m || m.protocol !== PROTOCOL) return;
     if (m.type === "ah.feedback.ready") {
+      frameLoading = false;
       var dark = !window.matchMedia || !window.matchMedia("(prefers-color-scheme: light)").matches;
       toFrame("ah.feedback.init", { taskId: "", feedbackId: shownId, locale: navigator.language,
                                     theme: dark ? "dark" : "light" });
       delete appliedEpoch[shownId];
       sendDraft();
+      if (carry) { toFrame("ah.fasthtml.restore", { values: carry }); carry = null; }
+      hookFrameLinks();
+    } else if (m.type === "ah.fasthtml.values") {
+      if (collectWaiter) collectWaiter(m.payload || {});
+    } else if (m.type === "ah.fasthtml.openFile") {
+      openHref(String((m.payload || {}).href || ""));
     } else if (m.type === "ah.feedback.submit") {
       var resp = (m.payload || {}).response;
       if (state && state.current && state.current.portable) send(resp);
@@ -181,6 +481,19 @@
   $("cancel-send").onclick = function () { if (state && state.current) undo(state.current.id); };
   $("commit-send").onclick = function () { if (pendingProposal) { send(pendingProposal); pendingProposal = null; $("commit").classList.remove("on"); } };
   $("commit-discard").onclick = function () { pendingProposal = null; $("commit").classList.remove("on"); };
+  $("send-message").onclick = sendMessage;
+  $("files-toggle").onclick = function () {
+    filesOpen = !filesOpen;
+    renderFiles(state && state.current);
+    if (filesOpen && !fileSel) {
+      var first = refs(state && state.current).filter(function (f) { return f.available; })[0];
+      if (first) openFile(first.src, null);
+    }
+  };
+  $("files-close").onclick = function () { filesOpen = false; renderFiles(state && state.current); };
+  $("comment").addEventListener("keydown", function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") { sendMessage(); ev.preventDefault(); }
+  });
   document.addEventListener("keydown", function (ev) {
     if (ev.altKey && ev.key === "ArrowLeft") { go(-1); ev.preventDefault(); }
     else if (ev.altKey && ev.key === "ArrowRight") { go(1); ev.preventDefault(); }

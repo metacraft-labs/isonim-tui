@@ -35,7 +35,9 @@ of pending questions. The question is rendered below it.
 - `--on-answer-cmd CMD`: run `CMD <id>` after an answer is written (see
   below).
 - `--on-answer-timeout-secs S`: kill that command after S seconds (default
-  60).
+  60; also used for `--on-comment-cmd`).
+- `--on-comment-cmd CMD`: run `CMD <id> <comment-id>` after a message is sent
+  without answering (see [Messages to the asker](#messages-to-the-asker)).
 - `--no-tui`: run the server only and print the URL on stdout.
 
 `fasthtml-ask validate [--json] PATH` checks a page or a directory against the
@@ -50,12 +52,27 @@ portable subset. With `--json` it prints
 | `Ctrl+N` / `Alt+→` | Next question |
 | `Ctrl+S` | Send the answer (it is held for the undo window) |
 | `Ctrl+Z` | Undo the most recent send |
+| `Ctrl+O` | Send the comment field as a message, without answering |
+| `Ctrl+F` | Open or close the referenced-files viewer |
 | `u` | On a question whose answer is being sent: cancel that send |
 | `Tab` / `Shift+Tab` | Next / previous field |
 | `PgUp` / `PgDn` | Scroll the question |
 | `Ctrl+Q` | Quit (answers still held are sent first) |
 
-The mouse works on Prev, Next, Undo, the buttons and the fields.
+The mouse works on Prev, Next, Undo, `[Files (N)]`, the buttons and the fields.
+
+While the referenced-files viewer is open it replaces the question's body (the
+form keeps everything typed into it):
+
+| Key | Action |
+| --- | --- |
+| `]` / `↓`, `[` / `↑` | Next / previous file |
+| `PgDn` / `Space`, `PgUp`, `j` / `k`, `Home` / `End` | Scroll |
+| `←` / `→` | Pan sideways |
+| `Esc` / `Ctrl+F` | Close, back to the form |
+
+Clicking a page row that shows a `⟨files/…⟩` link opens that file at its
+lines.
 
 ### Undo Send
 
@@ -71,6 +88,8 @@ written, logged and announced. Quitting sends the held answers at once.
 ```text
 queue/<id>/request.json   the question (written by the asker)
 queue/<id>/index.html     its page, with optional assets/ and data/
+queue/<id>/files/         the files it mentions (see referenced_files)
+queue/<id>/comments.jsonl messages about it, from the operator and the asker
 withdrawn/<id>/           a question the asker withdrew
 answers/<id>.json         the answer, written by fasthtml-ask
 events.jsonl              one JSON object per line, append-only
@@ -79,7 +98,8 @@ events.jsonl              one JSON object per line, append-only
 `request.json` holds `id` (the directory name, `[A-Za-z0-9._-]`), `title`,
 `type`, `created_at` (RFC 3339) and `html_entry` (default `index.html`; a
 relative `.html` or `.htm` path inside the question's directory), and
-optionally `prompt`, `options`, `multi_select`, `asker` and `manager`. Other
+optionally `prompt`, `options`, `multi_select`, `asker`, `manager`, `revision`
+(an integer, default 1), `updated_at` and `referenced_files`. Other
 fields are kept and passed through to the events. The queue is scanned twice a
 second, so new questions appear without a restart.
 
@@ -113,7 +133,93 @@ hard link to the final name, which never replaces an existing answer):
   (`detail`: the exit code and its stderr).
 - `answer.conflict`: an answer already existed; the new one was not written.
 
-Nothing is written while an answer is held.
+- `question.commented`: the operator sent a message (`detail`: its id;
+  `answer_path`: the question's `comments.jsonl`).
+- `comment.notify.delivered` / `comment.notify.failed`: the outcome of
+  `--on-comment-cmd` (`detail`: the comment id, a colon, and what
+  `notify.*` would hold).
+
+Nothing is written while an answer is held. An answer also records the
+`revision` of the question it answered.
+
+### Referenced files
+
+A question can carry the files it talks about, so the operator reads them
+next to the form. The asker copies each one into `queue/<id>/files/` and lists
+it in `request.json`:
+
+```json
+"referenced_files": [
+  {"id": "f-01-retry-md", "label": "docs/retry.md",
+   "origin": "build-host:~/src/app/docs/retry.md", "rev": "1a2b3c4d5e",
+   "lines": [230, 260], "kind": "file", "src": "files/f-01-retry-md",
+   "size": 4821, "truncated": false}
+]
+```
+
+- `id` (`[A-Za-z0-9._-]`, unique in the question) and `src` are required.
+  `src` is `files/<name>`, one file directly in `files/`: no `..`, no further
+  `/`, no leading `.` or `/`.
+- `kind` is `file` (default) or `diff`; a diff is coloured by line (`+`, `-`,
+  `@@`, headers).
+- The file holds its content from line 1. `lines` (`[start, end]`, 1-based)
+  is the range to show highlighted and scrolled to, in that numbering.
+- `label` (what is listed; default the file name), `origin`, `rev`, `size` and
+  `truncated` are shown as they are.
+
+An entry that breaks these rules is left out and named in the drawer; the
+question itself still works. A file that is missing, or that resolves (through
+a symlink) outside `files/` or outside the question's directory, is listed as
+unavailable and never served. `files/` is not checked by the portable-subset
+validator, and `html_entry` may not point into it.
+
+The page links a file with an ordinary portable link:
+
+```html
+<a class="ah-file-ref" href="files/f-01-retry-md#L230-L260">retry.md</a>
+```
+
+In the browser, the page's links and the **Files (N)** button in the top bar
+open the file in a drawer to the right of the question, with line numbers, the
+origin and revision, and the range highlighted. The page is not reloaded, so
+what was typed into the form stays. In the terminal, `[Files (N)]` on the first
+row and `Ctrl+F` open the viewer.
+
+### Messages to the asker
+
+The comment strip under a question sends a message on its own: **Send message**
+(or `Ctrl+Enter`) in the browser, `Ctrl+O` or the **Send message** button in
+the terminal. The question stays pending, no undo window starts, and the form
+keeps its values. The message is appended to `queue/<id>/comments.jsonl`:
+
+```json
+{"id": "c-20261216T143200123Z-9f3a01bc", "ts": "2026-12-16T14:32:00.123Z",
+ "author": "operator", "surface": "web", "revision": 2,
+ "text": "Which cache do you mean?"}
+```
+
+`revision` is the question's revision the message was written against; it is
+optional in lines the asker writes.
+
+and `--on-comment-cmd` runs as `/bin/sh -c 'CMD <id> <comment-id>'` with
+`FASTHTML_ASK_ID`, `FASTHTML_ASK_COMMENT_ID`, `FASTHTML_ASK_DIR`,
+`FASTHTML_ASK_COMMENTS_PATH`, `FASTHTML_ASK_REQUEST_PATH` and
+`FASTHTML_ASK_SURFACE` set. The asker replies by appending lines with
+`"author": "agent"` to the same file. Both surfaces show the thread above the
+comment field and update it as lines arrive. Text left in the comment field
+when the answer is sent still goes with the answer, as before.
+
+### Editing a question in place
+
+The asker may rewrite `request.json` (usually bumping `revision`), the
+`html_entry` or a referenced file while the question is pending. The queue scan
+notices the change (by size and modification time, without reading the files)
+and reloads the question on both surfaces: the browser reloads the question's
+frame without reloading the page, the terminal rebuilds its view, and both say
+**Updated (rev N)**. A value the operator changed is kept when the new page
+still has a control of that name; a control the operator never touched takes
+the new page's default. A rewrite that cannot be loaded is reported, and the
+last good version stays on screen until the files change again.
 
 ### Finding an answer without notifications
 
@@ -204,9 +310,11 @@ form controls are isonim-tui widgets, stacked one under the other.
 
 Every URL except the static kit carries the per-launch token in its path
 (`/t/<token>/…`). A request without it gets 401 and one with a wrong token
-gets 403. The page shows Prev / Next, the undo banner and the question in an
-iframe; it follows the terminal over Server-Sent Events, so moving or answering
-on one surface shows on the other at once.
+gets 403. The page shows Prev / Next and the question in an iframe. While an
+answer is held, a small **Undo (12s)** chip counts down beside the pending
+count on the right of the top bar. The page follows the terminal over
+Server-Sent Events, so moving or answering on one surface shows on the other
+at once.
 
 | Route (under `/t/<token>/`) | Meaning |
 | --- | --- |
@@ -214,13 +322,22 @@ on one surface shows on the other at once.
 | `GET /api/state` | The shared state as JSON |
 | `GET /api/events` | Server-Sent Events: `state` on every change |
 | `GET /q/<id>/` and `/q/<id>/<file>` | A question's page and its files |
+| `GET /q/<id>/files/<name>` | A referenced file, as nosniff plain text |
+| `GET /api/questions/<id>` | The question, its files and messages |
+| `POST /api/comment` | `{"id", "text"}`: message the asker |
 | `POST /api/questions/<id>/answer` | Hold an answer (202), see below |
 | `POST /api/questions/<id>/undo` | Cancel that question's held answer |
 | `POST /api/undo` | Cancel the most recent held answer |
 | `POST /api/select` | `{"id": "…"}`: show that question on both surfaces |
 
 An answer's body is `{"response": {…}, "comment": "…"}`. A required field
-left empty gets 422, an answer already held 409.
+left empty gets 422, an answer already held 409. A message that is empty gets
+400, one over 64 KiB 413, one for an unknown question 404.
+
+In `/api/state`, `current` carries `revision`, `page_key` (it changes whenever
+the question is reloaded in place), `referenced_files` (each entry as in
+`request.json`, plus `available`, `problem` and `url`),
+`referenced_files_rejected` and `comments`.
 
 The kit is served without a token at `/api/v1/feedback-kit.css`,
 `/api/v1/feedback-client.js`, `/api/v1/feedback-kit.md` and
@@ -229,7 +346,8 @@ The kit is served without a token at `/api/v1/feedback-kit.css`,
 ## Tests
 
 `just test` runs the parser, validator, form-value, layout, send-queue,
-terminal and HTTP suites (`tests/test_fasthtml_*.nim`). `just
+terminal, HTTP, referenced-files and messages/edit suites
+(`tests/test_fasthtml_*.nim`). `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty. `just test-fasthtml-ask-browser`
 drives the web surface in headless Chromium.

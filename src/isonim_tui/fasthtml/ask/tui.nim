@@ -6,12 +6,19 @@
 ## the app):
 ##
 ## ```
-## row 0      the URL, ◀ Prev  n/N  Next ▶, the pending count
+## row 0      the URL, ◀ Prev  n/N  Next ▶, the pending count, [Files (N)]
 ## row 1      the question's title rule
 ## row 2      the Undo Send banner, while answers are held
-## body       the question laid out by `fasthtml/layout`, scrolled
+## body       the question laid out by `fasthtml/layout`, scrolled, its
+##            message thread and the comment field with Send message —
+##            or, while open (Ctrl+F), the referenced-files viewer
 ## last row   the latest notice, else the key help
 ## ```
+##
+## The referenced-files viewer replaces the body only: the question's view
+## (its widgets, so its draft) is kept as it is and shown again on close.
+## A question edited in place by its asker is rebuilt with what the
+## operator had changed carried over by field name (`forms.carryDraft`).
 ##
 ## Text blocks become rows of styled text nodes; each form control becomes
 ## an isonim-tui widget (`Input`, `TextArea`, `Checkbox`, `RadioSet`,
@@ -19,19 +26,20 @@
 ## so going to another question and back keeps what was typed; Undo
 ## rebuilds them from the restored draft.
 
-import std/[strutils, tables, options, sets]
-from std/unicode import runes, `$`, runeLen, runeAt
+import std/[strutils, tables, options, sets, json]
+from std/unicode import runes, `$`, runeLen, runeAt, validateUtf8
 import ../../renderer, ../../events
 import ../../testing/harness
 from ../../compositor import nil
 import ../../widgets/[input, textarea, checkbox, radio_set, radio_button, select, button, borders]
 import ../../text/width
 import ../forms, ../layout, ../portable
-import ./core, ./question
+import ./core, ./question, ./store
 
 type
   FieldKind = enum
-    fkInput, fkTextArea, fkCheckbox, fkRadios, fkSelect, fkMultiCheck, fkButton, fkComment
+    fkInput, fkTextArea, fkCheckbox, fkRadios, fkSelect, fkMultiCheck, fkButton, fkComment,
+    fkSendMessage
 
   Field = ref object
     kind: FieldKind
@@ -71,8 +79,9 @@ type
     scrollTop: int
     draftEpoch: int
     shownHeld: bool              ## built from the held values (read-only)
+    commentsKey: string          ## the thread it was built with
 
-  HitAction = enum haPrev, haNext, haUndo, haCancelSend
+  HitAction = enum haPrev, haNext, haUndo, haCancelSend, haFiles
 
   Hit = object
     row, col0, col1: int
@@ -96,6 +105,14 @@ type
     paintedVersion: int
     message: string              ## a local, transient message (validation)
     pendingOutput*: string       ## bytes to write before the next paint
+    filesOpen*: bool             ## the referenced-files viewer is shown
+    fileQid: string              ## the question the viewer was opened on
+    fileIdx*: int                ## the file shown
+    fileTop*: int                ## first line shown (0-based)
+    fileLeft: int                ## first column shown
+    fileRange: (int, int)        ## the range highlighted (0 = none)
+    fileCache: Table[string, seq[string]]
+    listRows: seq[(int, int)]    ## (screen row, file index) of the viewer's list
 
 const
   HeaderBg = "#2e3440"
@@ -167,7 +184,7 @@ proc fieldNode(f: Field): TerminalNode =
   of fkCheckbox: f.check.node
   of fkRadios: f.radios.node
   of fkSelect: f.select.node
-  of fkButton: f.button.node
+  of fkButton, fkSendMessage: f.button.node
   of fkMultiCheck: nil
 
 # ----------------------------------------------------------------------------
@@ -180,10 +197,53 @@ proc addField(v: QuestionView; f: Field): int =
   v.fields.add f
   v.fields.high
 
+const MaxThreadShown = 8
+
+proc commentsKeyOf(q: Question): string =
+  $q.comments.len & ":" & (if q.comments.len > 0: q.comments[^1].getOrDefault("id").getStr else: "")
+
+proc clockOf(ts: string): string =
+  ## `HH:MM` of an RFC 3339 time, as written (UTC); "" when malformed.
+  let t = ts.find('T')
+  if t >= 0 and ts.len >= t + 6: ts[t + 1 .. t + 5] else: ""
+
+proc threadLines(q: Question; width: int): seq[Line] =
+  ## The last `MaxThreadShown` messages, wrapped to `width`.
+  if q.comments.len == 0: return
+  result.add plainLine("  Messages (" & $q.comments.len & ")", TextStyle(fg: Muted, bold: true))
+  let first = max(0, q.comments.len - MaxThreadShown)
+  if first > 0:
+    result.add plainLine("    … " & $first & " earlier", TextStyle(fg: Muted))
+  for c in q.comments[first .. ^1]:
+    let author = (let a = c.getOrDefault("author").getStr; if a.len > 0: a else: "agent")
+    let head = "    " & author & " " & clockOf(c.getOrDefault("ts").getStr) & "  "
+    let style = TextStyle(fg: (if author == "operator": "bright_cyan" else: "bright_yellow"), bold: true)
+    var text = c.getOrDefault("text").getStr.replace("\t", "    ")
+    var firstLine = true
+    let avail = max(10, width - displayWidth(head) - 1)
+    for para in text.splitLines:
+      var rest = para
+      while true:
+        var cut = ""
+        var w = 0
+        for ch in rest.runes:
+          let cw = displayWidth($ch)
+          if w + cw > avail: break
+          cut.add $ch
+          w += cw
+        rest = rest[cut.len .. ^1]
+        if firstLine:
+          result.add @[Seg(text: head, style: style), Seg(text: cut)]
+          firstLine = false
+        else:
+          result.add @[Seg(text: spaces(displayWidth(head))), Seg(text: cut)]
+        if rest.len == 0 or cut.len == 0: break
+
 proc build(t: AskTui; q: Question; width: int; st: FormState;
            comment: string; readOnly: bool): QuestionView =
   let r = t.h.renderer
-  let v = QuestionView(q: q, width: width, focus: -1, shownHeld: readOnly)
+  let v = QuestionView(q: q, width: width, focus: -1, shownHeld: readOnly,
+                       commentsKey: commentsKeyOf(q))
   let fw = fieldWidth(width)
   proc addLines(lines: seq[Line]) =
     for l in lines: v.items.add Item(kind: ikLine, line: l, height: 1)
@@ -281,13 +341,17 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
                     label: (if c.label.len > 0: c.label else: "Send"))
       f.button = newButton(r, f.label & "  ^S")
       fieldItem(v.addField(f))
-  # The comment box.
+  # The message thread, then the comment box and its Send message button.
   v.items.add Item(kind: ikLine, line: @[], height: 1)
-  var cf = Field(kind: fkComment, label: "Comment (optional, sent with the answer)")
-  cf.input = newInput(r, value = comment, placeholder = "a note for the asker", width = fw)
+  addLines(threadLines(q, width))
+  var cf = Field(kind: fkComment, label: "Comment (sent with the answer, or alone with Send message ^O)")
+  cf.input = newInput(r, value = comment, placeholder = "a note or a message for the asker", width = fw)
   let ci = v.addField(cf)
   labelItem(ci)
   fieldItem(ci)
+  let mf = Field(kind: fkSendMessage, label: "Send message")
+  mf.button = newButton(r, "Send message  ^O")
+  fieldItem(v.addField(mf))
   # A page without a submit button still has one, at the end.
   var hasSubmit = false
   for f in v.fields:
@@ -337,7 +401,7 @@ proc formState(v: QuestionView): FormState =
       for i, c in f.checks:
         if c.value: sel.add i
       result[f.controls[0]].selected = sel
-    of fkButton, fkComment: discard
+    of fkButton, fkComment, fkSendMessage: discard
 
 proc comment(v: QuestionView): string =
   for f in v.fields:
@@ -360,7 +424,8 @@ proc currentView(t: AskTui): QuestionView =
   let draft = t.core.draftFor(q.id)
   var v = t.views.getOrDefault(q.id)
   let width = t.h.cols
-  var rebuild = v == nil or v.width != width or v.shownHeld != held or v.q != q
+  var rebuild = v == nil or v.width != width or v.shownHeld != held or v.q != q or
+                v.commentsKey != commentsKeyOf(q)
   if not rebuild and draft.isSome and draft.get.epoch != v.draftEpoch: rebuild = true
   if not rebuild: return v
   var st: FormState
@@ -375,7 +440,9 @@ proc currentView(t: AskTui): QuestionView =
     comment = draft.get.comment
     epoch = draft.get.epoch
   elif v != nil and not v.shownHeld:
-    st = v.formState
+    # The same page keeps its widgets' state; a page the asker edited in
+    # place keeps what the operator had changed, by field name.
+    st = if v.q == q: v.formState else: carryDraft(v.q.form, v.formState, q.form)
     comment = v.comment
     epoch = v.draftEpoch
   else:
@@ -384,6 +451,12 @@ proc currentView(t: AskTui): QuestionView =
   nv.draftEpoch = (if epoch != 0: epoch elif draft.isSome: draft.get.epoch else: 0)
   if v != nil and v.width == width and not held and not v.shownHeld:
     nv.focus = min(v.focus, nv.focusables.high)
+    if v.q == q and v.focus >= 0 and v.focus < v.focusables.len:
+      # A rebuild for the thread: keep focus on the same field.
+      let fk = v.fields[v.focusables[v.focus].field].kind
+      for i, fo in nv.focusables:
+        if nv.fields[fo.field].kind == fk and fk in {fkComment, fkSendMessage}:
+          nv.focus = i
     nv.scrollTop = v.scrollTop
   t.views[q.id] = nv
   nv
@@ -421,6 +494,13 @@ proc headerLine(t: AskTui): Line =
   t.hits.add Hit(row: 0, col0: n0, col1: col, action: haNext)
   add("   " & $c.pendingCount & " pending", TextStyle(bg: HeaderBg, fg: "bright_yellow"))
   if c.held.len > 0: add(" · " & $c.held.len & " sending", TextStyle(bg: HeaderBg, fg: "yellow"))
+  let q = c.currentQuestion
+  if q != nil and q.files.len > 0:
+    add("   ")
+    let f0 = col
+    add("[Files (" & $q.files.len & ")]",
+        TextStyle(bg: (if t.filesOpen: "bright_black" else: HeaderBg), fg: "bright_cyan", bold: true))
+    t.hits.add Hit(row: 0, col0: f0, col1: col, action: haFiles)
   add(spaces(max(0, t.h.cols - col)))
   l
 
@@ -471,8 +551,191 @@ proc helpLine(t: AskTui): Line =
   let msg = if t.message.len > 0: t.message else: t.core.notice
   if msg.len > 0:
     return plainLine(" " & msg, TextStyle(fg: (if t.message.len > 0: "bright_red" else: "bright_yellow")))
-  plainLine(" ^P prev  ^N next  ^S send  ^Z undo  Tab field  PgUp/PgDn scroll  ^Q quit",
+  if t.filesOpen:
+    return plainLine(" [ ] / ↑↓ file  PgUp/PgDn j/k scroll  ←→ pan  Esc/^F close  ^S send  ^Q quit",
+                     TextStyle(fg: Muted))
+  let q = t.core.currentQuestion
+  plainLine(" ^P prev  ^N next  ^S send  ^O message  ^Z undo  Tab field  PgUp/PgDn scroll" &
+            (if q != nil and q.files.len > 0: "  ^F files" else: "") & "  ^Q quit",
             TextStyle(fg: Muted))
+
+# ----------------------------------------------------------------------------
+# The referenced-files viewer
+# ----------------------------------------------------------------------------
+
+const
+  MaxViewerLines = 200_000
+  ListPaneMinCols = 100           ## the file list is shown beside the text from this width
+
+proc sanitizeLine(s: string): string =
+  ## A line of a referenced file made safe to draw: tabs to 4 spaces,
+  ## control characters (ESC above all: no file may drive the terminal) to
+  ## `·`, and bytes that are not UTF-8 to `?`.
+  var src = s
+  if src.len > 0 and src[^1] == '\r': src.setLen(src.len - 1)
+  if validateUtf8(src) >= 0:
+    var fixed = ""
+    for c in src: fixed.add(if ord(c) >= 0x80: '?' else: c)
+    src = fixed
+  for ch in src.runes:
+    let o = ord(ch)
+    if o == 9: result.add "    "
+    elif o < 0x20 or o == 0x7f or (o >= 0x80 and o < 0xa0): result.add "·"
+    else: result.add $ch
+
+proc fileLines(t: AskTui; q: Question; i: int): seq[string] =
+  ## The lines of `q`'s `i`-th referenced file (read once per page load),
+  ## or one line saying why it cannot be shown.
+  let f = q.files[i]
+  let key = q.id & ":" & $q.reloads & ":" & f.meta.src
+  if t.fileCache.hasKey(key): return t.fileCache[key]
+  if t.fileCache.len >= 16: t.fileCache.clear()   # files can be large; keep a few
+  if f.path.len == 0:
+    result = @["(unavailable: " & f.problem & ")"]
+  else:
+    # Resolved again now: the file must still be inside the question's
+    # directory (a symlink may have been swapped in since the load).
+    let v = resolveRefFile(q.qd.dir, f.meta)
+    if v.path.len == 0:
+      result = @["(unavailable: " & v.problem & ")"]
+    else:
+      try:
+        var text = readFile(v.path)
+        var lines = text.split('\n')
+        if lines.len > 1 and lines[^1] == "": lines.setLen(lines.len - 1)
+        if lines.len > MaxViewerLines: lines.setLen(MaxViewerLines)
+        for l in lines: result.add sanitizeLine(l)
+      except IOError, OSError:
+        result = @["(cannot read: " & getCurrentExceptionMsg() & ")"]
+  t.fileCache[key] = result
+
+proc viewerHeight(t: AskTui): int = max(1, t.bodyHeight - 1)
+
+proc showFile*(t: AskTui; i: int; range = (0, 0)) =
+  ## Show the `i`-th referenced file of the current question, scrolled to
+  ## `range` (else to its `lines`).
+  let q = t.core.currentQuestion
+  if q == nil or q.files.len == 0: return
+  t.fileIdx = max(0, min(i, q.files.high))
+  t.fileQid = q.id
+  t.fileLeft = 0
+  let m = q.files[t.fileIdx].meta
+  t.fileRange = if range[0] > 0: range
+                elif m.lineStart > 0: (m.lineStart, m.lineEnd)
+                else: (0, 0)
+  t.fileTop = if t.fileRange[0] > 0: max(0, t.fileRange[0] - 1 - max(1, t.viewerHeight div 4)) else: 0
+
+proc openFiles*(t: AskTui) =
+  let q = t.core.currentQuestion
+  if q == nil or q.files.len == 0:
+    t.message = "This question references no files."
+    return
+  t.filesOpen = true
+  if t.fileQid != q.id or t.fileIdx > q.files.high: t.showFile(0)
+
+proc closeFiles*(t: AskTui) = t.filesOpen = false
+
+proc toggleFiles*(t: AskTui) =
+  if t.filesOpen: t.closeFiles() else: t.openFiles()
+
+proc openRef*(t: AskTui; href: string) =
+  ## Open `files/<name>[#L<a>-L<b>]` (a page's `a.ah-file-ref`) in the viewer.
+  let q = t.core.currentQuestion
+  if q == nil: return
+  var path = href
+  var range = (0, 0)
+  let h = path.find('#')
+  if h >= 0:
+    let frag = path[h + 1 .. ^1]
+    path = path[0 ..< h]
+    if frag.startsWith("L"):
+      let parts = frag[1 .. ^1].split('-')
+      try:
+        let a = parseInt(parts[0])
+        let b = if parts.len > 1: parseInt(parts[1].strip(chars = {'L'}, trailing = false)) else: a
+        if a > 0 and b >= a: range = (a, b)
+      except ValueError: discard
+  if path.startsWith("./"): path = path[2 .. ^1]
+  if not path.startsWith("files/"): return
+  let i = q.refFileIndex(path["files/".len .. ^1])
+  if i < 0:
+    t.message = path & " is not a referenced file of this question."
+    return
+  t.filesOpen = true
+  t.showFile(i, range)
+
+proc lineRefAt(l: Line): string =
+  ## The `files/…` link a layout line shows (` ⟨files/…⟩`), else "".
+  for s in l:
+    let a = s.text.find("⟨files/")
+    if a >= 0:
+      let b = s.text.find("⟩", a)
+      if b > a: return s.text[a + "⟨".len ..< b]
+  ""
+
+proc viewerRows(t: AskTui; q: Question; w: int): seq[Line] =
+  ## The body while the viewer is open: a switcher row, then the file's
+  ## lines (with the file list beside them on a wide terminal).
+  let f = q.files[t.fileIdx]
+  let m = f.meta
+  let lines = t.fileLines(q, t.fileIdx)
+  let height = t.viewerHeight
+  t.fileTop = max(0, min(t.fileTop, lines.len - height))
+  var meta = "  " & $m.kind
+  if m.origin.len > 0: meta.add " · " & m.origin
+  if m.rev.len > 0: meta.add " @ " & m.rev
+  if t.fileRange[0] > 0: meta.add " · lines " & $t.fileRange[0] & "–" & $t.fileRange[1]
+  if m.truncated: meta.add " · truncated"
+  result.add @[Seg(text: " ◀ [ ", style: TextStyle(fg: "bright_cyan", bold: true)),
+               Seg(text: $(t.fileIdx + 1) & "/" & $q.files.len, style: TextStyle(bold: true)),
+               Seg(text: " ] ▶  ", style: TextStyle(fg: "bright_cyan", bold: true)),
+               Seg(text: m.label, style: TextStyle(fg: "bright_white", bold: true, underline: true)),
+               Seg(text: meta, style: TextStyle(fg: Muted))]
+  let listW = if w >= ListPaneMinCols: min(34, w div 4) else: 0
+  let numW = max(3, len($lines.len))
+  t.listRows.setLen(0)
+  for k in 0 ..< height:
+    var row: Line = @[]
+    if listW > 0:
+      var cell = ""
+      var st = TextStyle(fg: Muted)
+      if k < q.files.len:
+        let mark = if k == t.fileIdx: "▶ " else: "  "
+        cell = mark & q.files[k].meta.label
+        if k == t.fileIdx: st = TextStyle(fg: "bright_cyan", bold: true)
+        elif q.files[k].path.len == 0: st = TextStyle(fg: Muted, dim: true)
+        else: st = TextStyle()
+        t.listRows.add (t.bodyTop + 1 + k, k)
+      var cut = ""
+      for ch in cell.runes:
+        if displayWidth(cut & $ch) > listW - 1: break
+        cut.add $ch
+      row.add Seg(text: cut & spaces(max(0, listW - 1 - displayWidth(cut))), style: st)
+      row.add Seg(text: "│", style: TextStyle(fg: Muted))
+    let n = t.fileTop + k
+    if n < lines.len:
+      let text = lines[n]
+      var shown = ""
+      var skipped = 0
+      for ch in text.runes:
+        if skipped < t.fileLeft:
+          inc skipped
+          continue
+        shown.add $ch
+      var st = TextStyle()
+      if m.kind == rkDiff:
+        if text.startsWith("+++") or text.startsWith("---") or text.startsWith("diff ") or
+           text.startsWith("index "): st = TextStyle(fg: Muted, bold: true)
+        elif text.startsWith("@@"): st = TextStyle(fg: "bright_blue")
+        elif text.startsWith("+"): st = TextStyle(fg: "bright_green")
+        elif text.startsWith("-"): st = TextStyle(fg: "bright_red")
+      let lineNo = n + 1
+      let hl = t.fileRange[0] > 0 and lineNo >= t.fileRange[0] and lineNo <= t.fileRange[1]
+      if hl: st.bg = "#4a4126"
+      row.add Seg(text: align($lineNo, numW) & (if hl: "▌" else: "│"),
+                  style: TextStyle(fg: (if hl: "bright_yellow" else: Muted), bg: st.bg))
+      row.add Seg(text: (if shown.len > 0: shown else: " "), style: st)
+    result.add row
 
 proc ensureFocusVisible(t: AskTui; v: QuestionView) =
   if v.focus < 0 or v.focus >= v.focusables.len: return
@@ -510,9 +773,20 @@ proc paint*(t: AskTui) =
   t.bodyTop = top
   t.bodyHeight = max(1, t.h.rows - top - 1)
   t.bodyRows.setLen(0)
+  t.listRows.setLen(0)
   let v = t.currentView
   var used = 0
-  if v == nil:
+  let cq = t.core.currentQuestion
+  if t.filesOpen and (cq == nil or cq.files.len == 0):
+    t.filesOpen = false
+  elif t.filesOpen and cq.id != t.fileQid:
+    t.showFile(0)                  # another question: its first file
+  if t.filesOpen:
+    for l in t.viewerRows(cq, w):
+      if used >= t.bodyHeight: break
+      r.appendChild(root, rowNode(r, l, w))
+      inc used
+  elif v == nil:
     let lines = @[plainLine(""), plainLine("  No pending questions.", TextStyle(bold: true)),
                   plainLine(""),
                   plainLine("  New ones appear here as they are written to " & t.stateDir & "/queue/",
@@ -572,7 +846,8 @@ proc paint*(t: AskTui) =
     inc used
   r.appendChild(root, rowNode(r, t.helpLine, w))
   t.h.mountTree(root)
-  if v != nil and v.focus >= 0 and v.focus < v.focusables.len and not v.shownHeld:
+  if v != nil and v.focus >= 0 and v.focus < v.focusables.len and not v.shownHeld and
+     not t.filesOpen:
     let node = v.focusables[v.focus].node
     if t.h.focusedId != node.id:
       discard t.h.setFocus(node)
@@ -673,13 +948,6 @@ proc undoAction(t: AskTui; current: bool) =
     t.views.del h.get.id
     t.message = ""
 
-proc doHit(t: AskTui; a: HitAction) =
-  case a
-  of haPrev: t.core.prev()
-  of haNext: t.core.next()
-  of haUndo: t.undoAction(false)
-  of haCancelSend: t.undoAction(true)
-
 proc isKey(ev: TerminalEvent; name: string; mods: set[Modifier] = {}): bool =
   ## `ev` is the key `name` (case-insensitive) with exactly `mods` among
   ## Ctrl/Alt (Shift is ignored for letters).
@@ -693,6 +961,54 @@ proc isKey(ev: TerminalEvent; name: string; mods: set[Modifier] = {}): bool =
   if mods == {modAlt} and k == "alt+" & want: return true
   false
 
+proc doHit(t: AskTui; a: HitAction) =
+  case a
+  of haPrev: t.core.prev()
+  of haNext: t.core.next()
+  of haUndo: t.undoAction(false)
+  of haCancelSend: t.undoAction(true)
+  of haFiles: t.toggleFiles()
+
+proc sendMessage*(t: AskTui): CommentResult =
+  ## Send the comment field as a message to the asker, without answering:
+  ## the question stays pending and the rest of the form is untouched.
+  let v = t.currentView
+  if v == nil: return CommentResult(message: "no question")
+  var cf: Field = nil
+  for f in v.fields:
+    if f.kind == fkComment: cf = f
+  if cf == nil: return CommentResult(message: "no comment field")
+  if cf.input.value.strip.len == 0:
+    t.message = "Type a message in the comment field first."
+    return CommentResult(message: "empty")
+  result = t.core.comment(v.q.id, cf.input.value, sfTui)
+  if result.ok:
+    cf.input.setValue("")
+    t.message = ""
+  else:
+    t.message = result.message
+
+proc viewerKey(t: AskTui; ev: TerminalEvent): bool =
+  ## Keys of the open viewer; false for keys it leaves to the app.
+  let q = t.core.currentQuestion
+  if q == nil or q.files.len == 0:
+    t.filesOpen = false
+    return false
+  let page = max(1, t.viewerHeight - 2)
+  if ev.isKey("escape") or ev.isKey("f", {modCtrl}): t.closeFiles()
+  elif ev.isKey("]") or ev.isKey("down"): t.showFile((t.fileIdx + 1) mod q.files.len)
+  elif ev.isKey("[") or ev.isKey("up"): t.showFile((t.fileIdx - 1 + q.files.len) mod q.files.len)
+  elif ev.isKey("pagedown") or ev.isKey("pgdn") or ev.isKey(" ") or ev.isKey("space"): t.fileTop += page
+  elif ev.isKey("pageup") or ev.isKey("pgup"): t.fileTop = max(0, t.fileTop - page)
+  elif ev.isKey("j"): t.fileTop += 1
+  elif ev.isKey("k"): t.fileTop = max(0, t.fileTop - 1)
+  elif ev.isKey("home") or ev.isKey("g"): t.fileTop = 0
+  elif ev.isKey("end") or ev.isKey("G"): t.fileTop = high(int) div 2
+  elif ev.isKey("right"): t.fileLeft += 8
+  elif ev.isKey("left"): t.fileLeft = max(0, t.fileLeft - 8)
+  else: return false
+  true
+
 proc handleEvent*(t: AskTui; ev: TerminalEvent) =
   ## One input event from the driver (or a test).
   t.message = if ev.kind == ekKey: "" else: t.message
@@ -700,6 +1016,12 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
   of ekKey:
     if ev.isKey("q", {modCtrl}) or ev.isKey("c", {modCtrl}):
       t.quitRequested = true
+    elif t.filesOpen and t.viewerKey(ev):
+      discard
+    elif ev.isKey("f", {modCtrl}):
+      t.toggleFiles()
+    elif ev.isKey("o", {modCtrl}):
+      discard t.sendMessage()
     elif ev.isKey("p", {modCtrl}) or ev.isKey("left", {modAlt}):
       t.core.prev()
     elif ev.isKey("n", {modCtrl}) or ev.isKey("right", {modAlt}):
@@ -729,6 +1051,10 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
                                  ev.isKey(" ")):
         discard t.submitCurrent(if f.controls.len > 0: f.controls[0] else: -1)
         return
+      if f.kind == fkSendMessage and (ev.isKey("enter") or ev.isKey("return") or ev.isKey("space") or
+                                      ev.isKey(" ")):
+        discard t.sendMessage()
+        return
       if f.kind in {fkInput, fkComment} and (ev.isKey("enter") or ev.isKey("return")):
         t.moveFocus(1)
         return
@@ -747,11 +1073,21 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
       if hit.row == row and col >= hit.col0 and col < hit.col1:
         t.doHit(hit.action)
         return
+    if t.filesOpen:
+      for (r, i) in t.listRows:
+        if r == row: t.showFile(i)
+      return
     let v = t.currentView
-    if v == nil or v.shownHeld: return
+    if v == nil: return
     for br in t.bodyRows:
       if row >= br.row and row < br.row + br.height:
         let it = v.items[br.item]
+        if it.kind == ikLine:
+          # A line showing an `a.ah-file-ref` link opens that file.
+          let href = lineRefAt(it.line)
+          if href.len > 0: t.openRef(href)
+          return
+        if v.shownHeld: return
         if it.kind notin {ikField, ikLabel}: return
         let f = v.fields[it.field]
         var target: TerminalNode = nil
@@ -769,11 +1105,16 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
         if it.kind == ikField:
           if f.kind == fkButton:
             discard t.submitCurrent(if f.controls.len > 0: f.controls[0] else: -1)
+          elif f.kind == fkSendMessage:
+            discard t.sendMessage()
           elif f.kind in {fkCheckbox, fkMultiCheck, fkRadios}:
             fireEvent(target, "click")
         return
   of ekScroll:
-    t.scroll(if ev.mouse.button == mbWheelDown: 3 else: -3)
+    if t.filesOpen:
+      t.fileTop = max(0, t.fileTop + (if ev.mouse.button == mbWheelDown: 3 else: -3))
+    else:
+      t.scroll(if ev.mouse.button == mbWheelDown: 3 else: -3)
   of ekResize:
     t.pendingOutput.add t.resizeTo(ev.resize.cols, ev.resize.rows)
   else: discard

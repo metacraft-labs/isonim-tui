@@ -31,6 +31,7 @@ type
     undoWindowSecs*: float
     onAnswerCmd*: string
     onAnswerTimeoutSecs*: float
+    onCommentCmd*: string
     noTui*: bool
 
   AppError* = object of CatchableError
@@ -72,7 +73,10 @@ proc runApp*(opts: AppOptions) =
   let runner = if opts.onAnswerCmd.strip.len > 0:
                  newNotifyRunner(opts.onAnswerCmd, opts.onAnswerTimeoutSecs)
                else: nil
-  let core = newAskCore(store, opts.undoWindowSecs, runner)
+  let commentRunner = if opts.onCommentCmd.strip.len > 0:
+                        newNotifyRunner(opts.onCommentCmd, opts.onAnswerTimeoutSecs)
+                      else: nil
+  let core = newAskCore(store, opts.undoWindowSecs, runner, commentNotify = commentRunner)
   core.rescan()
   let token = if opts.noToken: "" else: newToken()
   let server = newAskServer(core, opts.host, opts.port, token, opts.publicHost)

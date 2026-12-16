@@ -1,8 +1,9 @@
-## fasthtml/ask/notify.nim — runs the `--on-answer-cmd` hook in the
-## background.
+## fasthtml/ask/notify.nim — runs the `--on-answer-cmd` and
+## `--on-comment-cmd` hooks in the background.
 ##
 ## For each committed answer the app runs `/bin/sh -c '<cmd> <id>'` (the id
-## shell-quoted) with the answer's paths in the environment. The command
+## shell-quoted) with the answer's paths in the environment; for each
+## operator message, `/bin/sh -c '<cmd> <id> <comment-id>'`. The command
 ## is started and then polled from the app's loop, never waited on, so a
 ## slow or hung hook cannot freeze either surface. Its outcome becomes a
 ## `notify.delivered` or `notify.failed` event. At most `maxConcurrent`
@@ -18,10 +19,12 @@ import std/[os, osproc, strtabs, strutils, times, deques]
 type
   NotifyJob* = object
     id*: string
+    args*: seq[string]    ## further arguments after the id (shell-quoted)
     env*: seq[(string, string)]
 
   NotifyOutcome* = object
     id*: string
+    args*: seq[string]    ## the job's `args`
     delivered*: bool
     detail*: string
 
@@ -78,14 +81,16 @@ proc startNext(r: NotifyRunner; now: float): seq[NotifyOutcome] =
     try:
       # The hook's output goes to files (see the module documentation);
       # its stdin is /dev/null.
-      let script = "( " & r.command & " " & quoteShell(job.id) & " ) </dev/null >" &
+      var argv = " " & quoteShell(job.id)
+      for a in job.args: argv.add " " & quoteShell(a)
+      let script = "( " & r.command & argv & " ) </dev/null >" &
                    quoteShell(outPath) & " 2>" & quoteShell(errPath)
       let p = startProcess("/bin/sh", args = ["-c", script], env = env,
                            options = {poParentStreams})
       r.running.add RunningJob(job: job, process: p, started: now,
                                outPath: outPath, errPath: errPath)
     except OSError as e:
-      result.add NotifyOutcome(id: job.id, delivered: false,
+      result.add NotifyOutcome(id: job.id, args: job.args, delivered: false,
                                detail: "could not start: " & e.msg)
 
 proc finish(rj: RunningJob; code: int): NotifyOutcome =
@@ -94,9 +99,9 @@ proc finish(rj: RunningJob; code: int): NotifyOutcome =
   if code == 0:
     let lines = output.strip.splitLines()
     let line = if lines.len > 0: lines[0] else: ""
-    NotifyOutcome(id: rj.job.id, delivered: true, detail: line[0 ..< min(200, line.len)])
+    NotifyOutcome(id: rj.job.id, args: rj.job.args, delivered: true, detail: line[0 ..< min(200, line.len)])
   else:
-    NotifyOutcome(id: rj.job.id, delivered: false,
+    NotifyOutcome(id: rj.job.id, args: rj.job.args, delivered: false,
       detail: "exit " & $code & (if errors.strip.len > 0: ": " & tail(errors.strip, 500) else: ""))
 
 proc kill(rj: RunningJob; why: string): NotifyOutcome =
@@ -105,7 +110,7 @@ proc kill(rj: RunningJob; why: string): NotifyOutcome =
   rj.process.close()
   discard readAndRemove(rj.outPath)
   discard readAndRemove(rj.errPath)
-  NotifyOutcome(id: rj.job.id, delivered: false, detail: why)
+  NotifyOutcome(id: rj.job.id, args: rj.job.args, delivered: false, detail: why)
 
 proc poll*(r: NotifyRunner; now = epochTime()): seq[NotifyOutcome] =
   ## Start queued hooks while there is room, and collect the outcomes of
@@ -141,5 +146,5 @@ proc drain*(r: NotifyRunner; deadlineSecs: float): seq[NotifyOutcome] =
   r.running = @[]
   while r.waiting.len > 0:
     let job = r.waiting.popFirst()
-    result.add NotifyOutcome(id: job.id, delivered: false,
+    result.add NotifyOutcome(id: job.id, args: job.args, delivered: false,
                              detail: "not run: the app quit first")
