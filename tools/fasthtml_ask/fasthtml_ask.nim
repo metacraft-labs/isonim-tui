@@ -1,0 +1,111 @@
+## fasthtml-ask — answer queued FastHTML questions in a terminal and a
+## browser from one process.
+##
+##   fasthtml-ask [serve] [--dir DIR] [--host ADDR] [--port N]
+##                [--public-host NAME] [--no-token] [--undo-window-secs S]
+##                [--on-answer-cmd CMD] [--on-answer-timeout-secs S] [--no-tui]
+##   fasthtml-ask validate [--json] FILE-OR-DIR
+##
+## See the module documentation of `isonim_tui/fasthtml/ask/app` and
+## `docs/fasthtml-ask.md` for the on-disk protocol.
+
+import std/[os, parseopt, strutils, json]
+import isonim_tui/fasthtml/portable
+import isonim_tui/fasthtml/ask/app
+
+const Usage = """
+Usage:
+  fasthtml-ask [serve] [options]      run the terminal and web surfaces
+  fasthtml-ask validate [--json] PATH check a page or directory against the
+                                      portable FastHTML subset
+
+Options for serve:
+  --dir DIR                 state directory (default $FASTHTML_ASK_DIR, else
+                            $XDG_STATE_HOME/fasthtml-ask)
+  --host ADDR               address to bind (default 0.0.0.0)
+  --port N                  port (default 0: any free port)
+  --public-host NAME        host name printed in the URL
+  --no-token                no URL token (loopback --host only)
+  --undo-window-secs S      how long a sent answer can be undone (default 15)
+  --on-answer-cmd CMD       run `CMD <id>` after an answer is written
+  --on-answer-timeout-secs S  kill the command after S seconds (default 60)
+  --no-tui                  run without a terminal surface (prints the URL)
+"""
+
+proc fail(msg: string; code = 2) =
+  stderr.writeLine "fasthtml-ask: " & msg
+  quit(code)
+
+proc parseFloatOpt(name, v: string): float =
+  try: result = parseFloat(v)
+  except ValueError: fail("--" & name & " needs a number, got " & v)
+  if result < 0: fail("--" & name & " must not be negative")
+
+proc validateMain(args: seq[string]) =
+  var asJson = false
+  var path = ""
+  for a in args:
+    if a == "--json": asJson = true
+    elif a.startsWith("-"): fail("unknown option " & a)
+    elif path.len == 0: path = a
+    else: fail("validate takes one path")
+  if path.len == 0: fail("validate needs a file or directory")
+  var report: PortableReport
+  try:
+    report = validatePath(path)
+  except CatchableError as e:
+    fail(e.msg)
+  if asJson:
+    echo $report.toJson
+    quit(0)
+  for v in report.violations:
+    echo v.file & ":" & $v.line & ": " & v.kind & ": " & v.name
+  if report.portable:
+    echo "portable"
+    quit(0)
+  quit(1)
+
+proc serveMain(args: seq[string]) =
+  var opts = defaultOptions()
+  var p = initOptParser(args, longNoVal = @["no-token", "no-tui", "help"])
+  for kind, key, val in p.getopt():
+    case kind
+    of cmdLongOption, cmdShortOption:
+      case key
+      of "dir": opts.dir = val
+      of "host": opts.host = val
+      of "port":
+        try: opts.port = parseInt(val)
+        except ValueError: fail("--port needs a number")
+        if opts.port < 0 or opts.port > 65535: fail("--port must be 0..65535")
+      of "public-host": opts.publicHost = val
+      of "no-token": opts.noToken = true
+      of "undo-window-secs": opts.undoWindowSecs = parseFloatOpt(key, val)
+      of "on-answer-cmd": opts.onAnswerCmd = val
+      of "on-answer-timeout-secs": opts.onAnswerTimeoutSecs = parseFloatOpt(key, val)
+      of "no-tui": opts.noTui = true
+      of "help", "h":
+        stdout.write Usage
+        quit(0)
+      else: fail("unknown option --" & key & "\n" & Usage)
+    of cmdArgument:
+      fail("unexpected argument " & key & "\n" & Usage)
+    of cmdEnd: discard
+  if opts.dir.len == 0: fail("--dir is empty")
+  try:
+    runApp(opts)
+  except AppError as e:
+    fail(e.msg)
+  except OSError as e:
+    fail("could not start: " & e.msg, 1)
+
+when isMainModule:
+  var args = commandLineParams()
+  if args.len > 0 and args[0] == "validate":
+    validateMain(args[1 .. ^1])
+  elif args.len > 0 and args[0] == "serve":
+    serveMain(args[1 .. ^1])
+  elif args.len > 0 and args[0] in ["--help", "-h", "help"]:
+    stdout.write Usage
+  else:
+    serveMain(args)

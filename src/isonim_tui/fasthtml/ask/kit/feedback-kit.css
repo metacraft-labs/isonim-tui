@@ -1,0 +1,100 @@
+/* feedback-kit.css — the FastHTML Ask feedback kit.
+ *
+ * Design tokens (--ah-*) for a dark and a light base theme, classless
+ * defaults for native elements, and the kit's layout classes:
+ * ah-stack, ah-row, ah-grid, ah-card, ah-compare, ah-callout, ah-actions.
+ * A page that writes plain semantic HTML and links this sheet gets a
+ * consistent form. The parent may override the tokens via ah.feedback.init.
+ */
+:root {
+  color-scheme: dark light;
+  --ah-page: #1e2229;
+  --ah-surface: #262b33;
+  --ah-surface-2: #2f3540;
+  --ah-fg: #e6e9ef;
+  --ah-fg-muted: #a3abb9;
+  --ah-border: #3c4452;
+  --ah-brand: #88c0d0;
+  --ah-accent: #ebcb8b;
+  --ah-ok: #a3be8c;
+  --ah-warn: #ebcb8b;
+  --ah-danger: #bf616a;
+  --ah-radius: 8px;
+  --ah-gap: 12px;
+  --ah-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --ah-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+:root[data-theme="light"] {
+  --ah-page: #f7f6f4;
+  --ah-surface: #ffffff;
+  --ah-surface-2: #efeeec;
+  --ah-fg: #1f2328;
+  --ah-fg-muted: #57606a;
+  --ah-border: #d0d7de;
+  --ah-brand: #0969da;
+  --ah-accent: #9a6700;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --ah-page: #f7f6f4; --ah-surface: #ffffff; --ah-surface-2: #efeeec;
+    --ah-fg: #1f2328; --ah-fg-muted: #57606a; --ah-border: #d0d7de;
+    --ah-brand: #0969da; --ah-accent: #9a6700;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--ah-page); color: var(--ah-fg);
+  font: 15px/1.5 var(--ah-font); }
+body { padding: 20px 24px 32px; max-width: 1100px; }
+h1, h2, h3, h4 { line-height: 1.25; margin: 1.1em 0 .5em; }
+h1 { font-size: 1.6em; margin-top: 0; }
+p { margin: .5em 0 .8em; }
+a { color: var(--ah-brand); }
+code, pre { font-family: var(--ah-mono); font-size: .92em; }
+code { background: var(--ah-surface-2); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--ah-surface-2); padding: 10px 12px; border-radius: var(--ah-radius);
+  overflow-x: auto; }
+pre code { background: none; padding: 0; }
+blockquote { margin: .8em 0; padding: 2px 14px; border-left: 3px solid var(--ah-border);
+  color: var(--ah-fg-muted); }
+hr { border: 0; border-top: 1px solid var(--ah-border); margin: 1.2em 0; }
+table { border-collapse: collapse; margin: .8em 0; width: auto; }
+th, td { border: 1px solid var(--ah-border); padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: var(--ah-surface-2); }
+img { max-width: 100%; height: auto; border-radius: 6px; }
+figure { margin: 1em 0; }
+figcaption { color: var(--ah-fg-muted); font-size: .9em; margin-top: 4px; }
+details { margin: .6em 0; }
+summary { cursor: pointer; font-weight: 600; }
+form { display: block; }
+fieldset { border: 1px solid var(--ah-border); border-radius: var(--ah-radius);
+  padding: 10px 14px; margin: .6em 0; }
+legend { padding: 0 6px; color: var(--ah-fg-muted); }
+label { display: block; margin: .3em 0; }
+input[type=text], input[type=number], input[type=email], input[type=url], input[type=date],
+select, textarea {
+  font: inherit; color: var(--ah-fg); background: var(--ah-surface);
+  border: 1px solid var(--ah-border); border-radius: 6px; padding: 6px 9px; min-width: 14em;
+}
+textarea { width: 100%; min-height: 6em; }
+input:focus, select:focus, textarea:focus, button:focus {
+  outline: 2px solid var(--ah-brand); outline-offset: 1px; }
+input[type=checkbox], input[type=radio] { accent-color: var(--ah-brand); margin-right: 6px; }
+input[type=range] { width: 18em; accent-color: var(--ah-brand); }
+button { font: inherit; cursor: pointer; border-radius: 6px; padding: 7px 16px;
+  border: 1px solid var(--ah-border); background: var(--ah-surface-2); color: var(--ah-fg); }
+button[data-ah-submit] { background: var(--ah-brand); color: #10151c; border-color: transparent;
+  font-weight: 600; }
+.ah-stack { display: flex; flex-direction: column; gap: var(--ah-gap); }
+.ah-row { display: flex; flex-wrap: wrap; gap: var(--ah-gap); align-items: flex-start; }
+.ah-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--ah-gap); }
+.ah-card { background: var(--ah-surface); border: 1px solid var(--ah-border);
+  border-radius: var(--ah-radius); padding: 12px 14px; }
+.ah-compare { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--ah-gap); }
+.ah-callout { border-left: 4px solid var(--ah-accent); background: var(--ah-surface);
+  padding: 10px 14px; border-radius: 0 var(--ah-radius) var(--ah-radius) 0; }
+.ah-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+.ah-hint { color: var(--ah-fg-muted); font-size: .9em; margin: -2px 0 6px 26px; }
+.ah-error { color: var(--ah-danger); font-weight: 600; }
+.ah-chart svg { max-width: 100%; height: auto; }
+.ah-chart text { fill: var(--ah-fg-muted); font: 11px var(--ah-font); }

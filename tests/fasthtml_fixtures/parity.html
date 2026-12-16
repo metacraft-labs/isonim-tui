@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Every control</title>
+<link rel="stylesheet" href="feedback-kit.css">
+<script src="feedback-client.js"></script></head>
+<body>
+<h1>Every control</h1>
+<form class="ah-stack">
+  <label for="budget">Retries</label>
+  <input id="budget" type="number" name="budget" value="3" data-ah-required>
+  <label for="ratio">Ratio</label>
+  <input id="ratio" type="range" name="ratio" min="0" max="1" step="0.25" value="0.5">
+  <label><input type="checkbox" name="alert" checked> Alert after the last retry</label>
+  <label><input type="checkbox" name="tags" value="slow" checked> slow</label>
+  <label><input type="checkbox" name="tags" value="flaky"> flaky</label>
+  <label><input type="checkbox" name="tags" value="costly" checked> costly</label>
+  <label><input type="radio" name="scope" value="run"> Per run</label>
+  <label><input type="radio" name="scope" value="global" checked> Global</label>
+  <select name="regions" multiple><option value="eu" selected>EU</option><option value="us">US</option><option value="ap" selected>AP</option></select>
+  <select name="tier"><option>gold</option><option selected>silver</option></select>
+  <input type="email" name="owner" value="owner@example.com">
+  <input type="date" name="due" value="2026-12-31">
+  <textarea name="why">Because
+it flakes</textarea>
+  <div class="ah-actions"><button data-ah-submit name="decision" value="go">Send</button></div>
+</form>
+</body></html>

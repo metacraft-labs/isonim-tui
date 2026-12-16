@@ -95,6 +95,22 @@ Justfile
 isonim_tui.nimble                        # single-source-of-truth version
 ```
 
+## FastHTML Ask
+
+`src/isonim_tui/fasthtml/` holds the FastHTML page support (`dom`,
+`css`, `portable`, `forms`, `layout`) and, under `ask/`, the
+`fasthtml-ask` app (`store` the on-disk protocol, `core` the shared state
+and Undo Send window, `notify` the hook runner, `server` the web surface,
+`tui` the terminal surface, `app` the loop). The CLI is
+`tools/fasthtml_ask/fasthtml_ask.nim`; the user documentation is
+`docs/fasthtml-ask.md`. `layout` is the only renderer the app calls: the
+terminal view consumes its `Block`s, so a different FastHTML renderer
+replaces that one module. The kit served to browsers is in
+`src/isonim_tui/fasthtml/ask/kit/`; `feedback-client.js` implements the
+same value typing as `forms.nim`, and `tests/fasthtml_fixtures/parity.html`
+is checked against both. Keep everything here generic: the repository is
+public.
+
 ## Architectural decisions
 
 - **Why isonim-tui doesn't reimplement signals.** The reactive core

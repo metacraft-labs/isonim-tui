@@ -1,0 +1,3 @@
+{"budget": 3, "ratio": 0.5, "alert": true, "tags": ["slow", "costly"], "scope": "global",
+ "regions": ["eu", "ap"], "tier": "silver", "owner": "owner@example.com", "due": "2026-12-31",
+ "why": "Because\nit flakes", "decision": "go"}

@@ -1,0 +1,235 @@
+# fasthtml-ask: answer queued FastHTML questions in a terminal and a browser
+
+`fasthtml-ask` is one process that serves a queue of questions written as
+small HTML pages. It renders each page in the terminal with isonim-tui's
+widgets and serves the same pages over HTTP, so a person can answer from
+either surface. Answers are held for a few seconds before they are written,
+so a send can be undone, as in a mail client.
+
+The questions are written by other programs into a state directory, and
+those programs read the answers back from it. The pages follow the portable
+FastHTML subset described below: plain HTML forms with a small kit of
+classes, no scripts of their own.
+
+## Running it
+
+```sh
+just build-fasthtml-ask            # builds build/fasthtml-ask
+just install-fasthtml-ask          # installs it into ~/.local/bin
+fasthtml-ask --dir ~/.local/state/questions --on-answer-cmd notify-asker
+```
+
+The first terminal row shows the URL to open in a browser, for example
+`http://myhost:41733/t/9f3c…/`, with the Prev / Next controls and the number
+of pending questions. The question is rendered below it.
+
+- `--dir DIR`: the state directory (default `$FASTHTML_ASK_DIR`, else
+  `$XDG_STATE_HOME/fasthtml-ask`).
+- `--host ADDR`: the address to bind (default `0.0.0.0`).
+- `--port N`: the port (default `0`: any free port; the URL shows it).
+- `--public-host NAME`: the host name printed in the URL.
+- `--no-token`: serve without the URL token; only with a loopback `--host`,
+  and only to requests addressed to a loopback host name.
+- `--undo-window-secs S`: how long a sent answer can be undone (default 15;
+  0 sends at once).
+- `--on-answer-cmd CMD`: run `CMD <id>` after an answer is written (see
+  below).
+- `--on-answer-timeout-secs S`: kill that command after S seconds (default
+  60).
+- `--no-tui`: run the server only and print the URL on stdout.
+
+`fasthtml-ask validate [--json] PATH` checks a page or a directory against the
+portable subset. With `--json` it prints
+`{"portable": bool, "violations": [{"file", "line", "kind", "name"}]}`.
+
+### Keys in the terminal
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+P` / `Alt+←` | Previous question |
+| `Ctrl+N` / `Alt+→` | Next question |
+| `Ctrl+S` | Send the answer (it is held for the undo window) |
+| `Ctrl+Z` | Undo the most recent send |
+| `u` | On a question whose answer is being sent: cancel that send |
+| `Tab` / `Shift+Tab` | Next / previous field |
+| `PgUp` / `PgDn` | Scroll the question |
+| `Ctrl+Q` | Quit (answers still held are sent first) |
+
+The mouse works on Prev, Next, Undo, the buttons and the fields.
+
+### Undo Send
+
+Sending an answer writes nothing at first. The answer is held for the undo
+window and the next question is shown, with a banner counting down. Until the
+window ends you can press Undo, or go back to the question with Prev and
+cancel its send. The answer is then dropped, nothing is written or announced,
+and the form shows what you had entered. When the window ends the answer is
+written, logged and announced. Quitting sends the held answers at once.
+
+## The state directory
+
+```text
+queue/<id>/request.json   the question (written by the asker)
+queue/<id>/index.html     its page, with optional assets/ and data/
+withdrawn/<id>/           a question the asker withdrew
+answers/<id>.json         the answer, written by fasthtml-ask
+events.jsonl              one JSON object per line, append-only
+```
+
+`request.json` holds `id` (the directory name, `[A-Za-z0-9._-]`), `title`,
+`type`, `created_at` (RFC 3339) and `html_entry` (default `index.html`; a
+relative `.html` or `.htm` path inside the question's directory), and
+optionally `prompt`, `options`, `multi_select`, `asker` and `manager`. Other
+fields are kept and passed through to the events. The queue is scanned twice a
+second, so new questions appear without a restart.
+
+`type` is one of:
+
+- `custom_form`: the page is the whole question; the answer is its form's values.
+- `question`: a text box is added; the answer is `{"text": "…"}`.
+- `options`: radio buttons (checkboxes with `multi_select`) from `options`; the
+  answer is `{"selectedOptions": ["…"]}`.
+- `confirmation`: Approve / Reject; the answer is `{"confirmed": true|false}`.
+- `information`: Acknowledge; the answer is `{"acknowledged": true}`.
+
+For the last four the page, when there is one, is shown above the controls.
+
+`answers/<id>.json` is written atomically (a temporary file, `fsync`, then a
+hard link to the final name, which never replaces an existing answer):
+
+```json
+{"id": "q-1", "answered_at": "2026-12-16T10:25:54.457Z", "surface": "tui",
+ "response": {"retries": 6, "alert": true}, "comment": ""}
+```
+
+`events.jsonl` gets one line per event, each with `ts`, `event`, `id`,
+`asker`, `manager`, `answer_path` and `detail`:
+
+- `question.answered`: right after the answer file is written (`detail`:
+  `tui` or `web`).
+- `notify.delivered`: the `--on-answer-cmd` command exited 0 (`detail`: the
+  first line of its output).
+- `notify.failed`: it exited non-zero, could not start or timed out
+  (`detail`: the exit code and its stderr).
+- `answer.conflict`: an answer already existed; the new one was not written.
+
+Nothing is written while an answer is held.
+
+### Finding an answer without notifications
+
+```sh
+grep '"q-1"' ~/.local/state/questions/events.jsonl
+tail -n 20 ~/.local/state/questions/events.jsonl
+cat ~/.local/state/questions/answers/q-1.json
+```
+
+## The notify command
+
+When an answer is written, `fasthtml-ask` runs `/bin/sh -c 'CMD <id>'` in the
+background, with these variables set:
+
+| Variable | Value |
+| --- | --- |
+| `FASTHTML_ASK_ID` | The question id |
+| `FASTHTML_ASK_DIR` | The state directory |
+| `FASTHTML_ASK_ANSWER_PATH` | `answers/<id>.json` |
+| `FASTHTML_ASK_REQUEST_PATH` | `queue/<id>/request.json` |
+| `FASTHTML_ASK_SURFACE` | `tui` or `web` |
+
+The command never blocks either surface. At most four run at once. Its
+output goes to temporary files and is read when it exits, so it may start
+background programs. When `fasthtml-ask` quits, commands still running after
+their timeout are killed and reported as `notify.failed`.
+
+## Writing a question page
+
+Link the kit, write plain HTML, and give every control a `name`:
+
+```html
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Retry budget</title>
+<link rel="stylesheet" href="feedback-kit.css">
+<script src="feedback-client.js"></script></head>
+<body>
+<h1>Retry budget</h1>
+<div class="ah-compare">
+  <div class="ah-card"><h3>3 retries</h3><p>Fails fast; more alerts.</p></div>
+  <div class="ah-card"><h3>10 retries</h3><p>Fewer alerts; slower failure.</p></div>
+</div>
+<form class="ah-stack">
+  <label for="n">Retries</label>
+  <input id="n" type="number" name="retries" value="3" data-ah-required>
+  <label><input type="checkbox" name="alert" checked> Alert after the last retry</label>
+  <div class="ah-actions"><button data-ah-submit>Send</button></div>
+</form>
+</body></html>
+```
+
+Values are typed by their control: numbers for `number` and `range`, `true` or
+`false` for a checkbox used once, an array for a multi-select or a name used
+more than once, the chosen value of a radio group, strings otherwise. A named
+`data-ah-submit` button adds its own value. `data-ah-required` blocks the send
+until the field is filled; the server checks it too.
+
+The portable subset is the elements, attributes and CSS that render without a
+browser:
+
+- **Elements:** `div section header footer p h1–h6 span strong em code pre
+  blockquote ul ol li dl dt dd hr br details summary figure figcaption table
+  thead tbody tr th td img a form label fieldset legend input select option
+  textarea button`.
+- **Input types:** `text number range checkbox radio email url date`.
+- **Attributes:** `name value type min max step checked selected multiple
+  placeholder required data-ah-required data-ah-submit data-ah-chart id for
+  class alt src href colspan rowspan open style`.
+- **CSS:** `display` (`block inline flex grid none`), flex and grid layout,
+  `gap`, margins, paddings, borders, sizes, `color`, `background-color`,
+  `border-radius`, font size, weight and style, `text-align`, `line-height`,
+  and `var(--ah-*)`. Selectors: element, `.class`, `#id`, descendant, child.
+- **Layout classes:** `ah-stack`, `ah-row`, `ah-grid`, `ah-card`,
+  `ah-compare`, `ah-callout`, `ah-actions`.
+- **Charts:** `<figure data-ah-chart='…'>` with a JSON spec
+  `{"type", "x", "series": [{"name", "values"}], "xLabel", "yLabel"}`;
+  `type` is `bar`, `line` or `scatter`.
+
+Images come from the question's directory or a `data:` URL. A page outside the
+subset still works in the browser; the terminal then shows its title, the parts
+that are outside the subset, and the page's URL.
+
+In the terminal, text, tables, cards, side-by-side layouts and charts are drawn
+with characters; images are shown as a captioned placeholder naming the file;
+form controls are isonim-tui widgets, stacked one under the other.
+
+## The web surface
+
+Every URL except the static kit carries the per-launch token in its path
+(`/t/<token>/…`). A request without it gets 401 and one with a wrong token
+gets 403. The page shows Prev / Next, the undo banner and the question in an
+iframe; it follows the terminal over Server-Sent Events, so moving or answering
+on one surface shows on the other at once.
+
+| Route (under `/t/<token>/`) | Meaning |
+| --- | --- |
+| `GET /` | The page with the queue |
+| `GET /api/state` | The shared state as JSON |
+| `GET /api/events` | Server-Sent Events: `state` on every change |
+| `GET /q/<id>/` and `/q/<id>/<file>` | A question's page and its files |
+| `POST /api/questions/<id>/answer` | Hold an answer (202), see below |
+| `POST /api/questions/<id>/undo` | Cancel that question's held answer |
+| `POST /api/undo` | Cancel the most recent held answer |
+| `POST /api/select` | `{"id": "…"}`: show that question on both surfaces |
+
+An answer's body is `{"response": {…}, "comment": "…"}`. A required field
+left empty gets 422, an answer already held 409.
+
+The kit is served without a token at `/api/v1/feedback-kit.css`,
+`/api/v1/feedback-client.js`, `/api/v1/feedback-kit.md` and
+`/api/v1/feedback-portable-subset.json`, and next to each question page.
+
+## Tests
+
+`just test` runs the parser, validator, form-value, layout, send-queue,
+terminal and HTTP suites (`tests/test_fasthtml_*.nim`). `just
+test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
+which drives the built binary in a real pty. `just test-fasthtml-ask-browser`
+drives the web surface in headless Chromium.

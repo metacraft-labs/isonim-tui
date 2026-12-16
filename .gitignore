@@ -56,3 +56,6 @@ build/nimcache/
 # keeps its intermediate files here, never in the shared ~/.cache/nim.
 .nimcache/
 
+
+# `nim c` of the fasthtml-ask tool without -o (the recipe builds build/fasthtml-ask).
+tools/fasthtml_ask/fasthtml_ask

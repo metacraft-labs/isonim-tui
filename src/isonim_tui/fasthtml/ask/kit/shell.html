@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FastHTML Ask</title>
+<link rel="stylesheet" href="api/v1/feedback-kit.css">
+<style>
+  body { padding: 0; max-width: none; display: flex; flex-direction: column; height: 100vh; }
+  #bar { display: flex; align-items: center; gap: 10px; padding: 8px 16px;
+    background: var(--ah-surface); border-bottom: 1px solid var(--ah-border); flex-wrap: wrap; }
+  #bar .title { font-weight: 600; flex: 1; min-width: 12em; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  #bar .muted, .muted { color: var(--ah-fg-muted); font-size: .9em; }
+  #banner { display: none; align-items: center; gap: 12px; padding: 8px 16px;
+    background: #3b3424; color: var(--ah-fg); border-bottom: 1px solid var(--ah-accent); }
+  :root[data-theme="light"] #banner { background: #fff4d6; }
+  #banner.on { display: flex; }
+  #banner button { padding: 4px 14px; }
+  #main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  #held { display: none; padding: 10px 16px; background: var(--ah-surface-2);
+    border-bottom: 1px solid var(--ah-border); }
+  #held.on { display: flex; gap: 12px; align-items: center; }
+  iframe { flex: 1; width: 100%; border: 0; background: var(--ah-page); min-height: 200px; }
+  #foot { display: flex; gap: 10px; align-items: flex-start; padding: 8px 16px;
+    border-top: 1px solid var(--ah-border); background: var(--ah-surface); }
+  #foot textarea { min-height: 2.4em; height: 2.4em; flex: 1; }
+  #commit { display: none; padding: 10px 16px; gap: 12px; align-items: center;
+    border-top: 2px solid var(--ah-accent); background: var(--ah-surface); }
+  #commit.on { display: flex; }
+  #commit pre { margin: 0; max-height: 8em; overflow: auto; flex: 1; }
+  #empty { display: none; padding: 40px; color: var(--ah-fg-muted); text-align: center; }
+  #notice { flex-basis: 100%; }
+  kbd { font-family: var(--ah-mono); font-size: .85em; border: 1px solid var(--ah-border);
+    border-radius: 4px; padding: 0 4px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="prev" title="Previous question (Alt+←)">◀ Prev</button>
+  <span id="pos" class="muted">0/0</span>
+  <button id="next" title="Next question (Alt+→)">Next ▶</button>
+  <span class="title" id="title">No questions</span>
+  <span id="pending" class="muted"></span>
+  <span id="notice" class="muted"></span>
+</div>
+<div id="banner"><span id="banner-text"></span><button id="undo">Undo</button>
+  <span class="muted"><kbd>Ctrl</kbd>+<kbd>Z</kbd></span></div>
+<div id="main">
+  <div id="held"><span id="held-text"></span><button id="cancel-send">Cancel send</button></div>
+  <div id="empty">No pending questions. New ones appear here as they arrive.</div>
+  <iframe id="frame" title="Question"></iframe>
+  <div id="commit"><span>The page proposes this answer:</span><pre id="proposal"></pre>
+    <button id="commit-send" data-ah-submit>Send</button><button id="commit-discard">Discard</button></div>
+  <div id="foot"><label for="comment" class="muted">Comment</label>
+    <textarea id="comment" placeholder="Optional note sent with the answer"></textarea></div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var PROTOCOL = "ah.feedback.v1";
+  var state = null, shownId = null, appliedEpoch = {}, pendingProposal = null;
+  var $ = function (id) { return document.getElementById(id); };
+  var frame = $("frame");
+
+  function api(path, body) {
+    return fetch("api/" + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    }).then(function (r) { return r.json().then(function (j) { j._status = r.status; return j; }); });
+  }
+
+  function neighbour(delta) {
+    if (!state || !state.questions.length) return null;
+    var ids = state.questions.map(function (q) { return q.id; });
+    var i = state.current ? ids.indexOf(state.current.id) : -1;
+    return ids[(i + delta + ids.length) % ids.length];
+  }
+  function go(delta) { var id = neighbour(delta); if (id) api("select", { id: id }).then(render); }
+  function undo(id) { api(id ? "questions/" + encodeURIComponent(id) + "/undo" : "undo", {}).then(function (j) { if (j.state) render(j.state); }); }
+
+  function render(s) {
+    if (s && s.state) s = s.state;
+    if (!s || typeof s.version !== "number") return;
+    if (state && s.version < state.version) return;
+    state = s;
+    var cur = s.current;
+    $("pos").textContent = (s.position || 0) + "/" + s.total;
+    $("pending").textContent = s.pending + " pending";
+    $("title").textContent = cur ? cur.title : "No questions";
+    $("notice").textContent = s.notice || "";
+    $("empty").style.display = cur ? "none" : "block";
+    frame.style.display = cur ? "block" : "none";
+    if (s.held.length) {
+      var h = s.held[0];
+      $("banner").classList.add("on");
+      $("banner-text").textContent = "Sending “" + h.title + "” in " +
+        Math.ceil(h.remaining_ms / 1000) + " s" + (s.held.length > 1 ? " (+" + (s.held.length - 1) + " more)" : "");
+    } else {
+      $("banner").classList.remove("on");
+    }
+    var held = cur && cur.held;
+    $("held").classList.toggle("on", !!held);
+    if (held) {
+      var hh = s.held.filter(function (x) { return x.id === cur.id; })[0];
+      $("held-text").textContent = "Your answer is being sent" + (hh ? " in " + Math.ceil(hh.remaining_ms / 1000) + " s" : "") + ".";
+    }
+    if (!cur) { shownId = null; frame.removeAttribute("src"); return; }
+    if (cur.id !== shownId) {
+      shownId = cur.id;
+      pendingProposal = null;
+      $("commit").classList.remove("on");
+      $("comment").value = "";
+      frame.setAttribute("sandbox", cur.portable ? "allow-scripts allow-same-origin" : "allow-scripts");
+      frame.src = "q/" + encodeURIComponent(cur.id) + "/";
+    } else {
+      sendDraft();
+    }
+  }
+
+  function toFrame(type, payload) {
+    if (frame.contentWindow) frame.contentWindow.postMessage(
+      { protocol: PROTOCOL, type: type, feedbackId: shownId, payload: payload || {} }, "*");
+  }
+  function sendDraft() {
+    var cur = state && state.current;
+    if (!cur) return;
+    toFrame("ah.fasthtml.readonly", { readOnly: !!cur.held });
+    if (cur.draft) {
+      // A held answer is shown as it is; a restored draft is applied once
+      // per Undo (its epoch), even when it equals an earlier one.
+      var key = cur.id + ":" + (cur.held ? "held:" + JSON.stringify(cur.draft) : "epoch:" + cur.draft.epoch);
+      if (appliedEpoch[cur.id] !== key) {
+        appliedEpoch[cur.id] = key;
+        toFrame("ah.fasthtml.restore", { values: cur.draft.values });
+        $("comment").value = cur.draft.comment || "";
+      }
+    }
+  }
+
+  function send(response) {
+    var cur = state && state.current;
+    if (!cur) return;
+    api("questions/" + encodeURIComponent(cur.id) + "/answer",
+        { response: response, comment: $("comment").value }).then(function (j) {
+      if (j._status >= 400) { $("notice").textContent = j.error || ("error " + j._status); return; }
+      delete appliedEpoch[cur.id];
+      render(j.state);
+    });
+  }
+
+  window.addEventListener("message", function (ev) {
+    if (ev.source !== frame.contentWindow) return;
+    var m = ev.data;
+    if (!m || m.protocol !== PROTOCOL) return;
+    if (m.type === "ah.feedback.ready") {
+      var dark = !window.matchMedia || !window.matchMedia("(prefers-color-scheme: light)").matches;
+      toFrame("ah.feedback.init", { taskId: "", feedbackId: shownId, locale: navigator.language,
+                                    theme: dark ? "dark" : "light" });
+      delete appliedEpoch[shownId];
+      sendDraft();
+    } else if (m.type === "ah.feedback.submit") {
+      var resp = (m.payload || {}).response;
+      if (state && state.current && state.current.portable) send(resp);
+      else {
+        // A non-portable page runs its own script: its proposal is confirmed here,
+        // outside the page, before it is held.
+        pendingProposal = resp;
+        $("proposal").textContent = JSON.stringify(resp, null, 2);
+        $("commit").classList.add("on");
+      }
+    } else if (m.type === "ah.feedback.resize") {
+      /* the iframe fills the window; nothing to do */
+    }
+  });
+
+  $("prev").onclick = function () { go(-1); };
+  $("next").onclick = function () { go(1); };
+  $("undo").onclick = function () { undo(""); };
+  $("cancel-send").onclick = function () { if (state && state.current) undo(state.current.id); };
+  $("commit-send").onclick = function () { if (pendingProposal) { send(pendingProposal); pendingProposal = null; $("commit").classList.remove("on"); } };
+  $("commit-discard").onclick = function () { pendingProposal = null; $("commit").classList.remove("on"); };
+  document.addEventListener("keydown", function (ev) {
+    if (ev.altKey && ev.key === "ArrowLeft") { go(-1); ev.preventDefault(); }
+    else if (ev.altKey && ev.key === "ArrowRight") { go(1); ev.preventDefault(); }
+    else if ((ev.ctrlKey || ev.metaKey) && ev.key === "z" && document.activeElement.tagName !== "TEXTAREA") {
+      undo(""); ev.preventDefault();
+    }
+  });
+
+  function connect() {
+    var es = new EventSource("api/events");
+    es.addEventListener("state", function (ev) { render(JSON.parse(ev.data)); });
+    es.onerror = function () { es.close(); setTimeout(connect, 1500); };
+  }
+  // The countdown text between server pushes.
+  setInterval(function () {
+    if (!state || !state.held.length) return;
+    state.held.forEach(function (h) { h.remaining_ms = Math.max(0, h.remaining_ms - 250); });
+    render(Object.assign({}, state));
+  }, 250);
+  api("state").then(render);
+  connect();
+})();
+</script>
+</body>
+</html>

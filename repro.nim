@@ -555,6 +555,17 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
        runtimeInputs = @["examples/code_browser"]),
   spec("test_log_viewer_reactive"),
   spec("test_task_app_demo_reactive"),
+  # ---- FastHTML Ask (docs/fasthtml-ask.md) ----
+  spec("test_fasthtml_dom"),
+  spec("test_fasthtml_portable"),
+  # Reads the browser parity fixture the browser test also submits.
+  spec("test_fasthtml_form_values", runtimeInputs = @["tests/fasthtml_fixtures"]),
+  spec("test_fasthtml_layout"),
+  # These three write state directories under the temp dir, run the notify
+  # hook through /bin/sh and (the HTTP suite) serve on a loopback port.
+  spec("test_fasthtml_ask_send_queue"),
+  spec("test_fasthtml_ask_tui"),
+  spec("test_fasthtml_ask_http"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

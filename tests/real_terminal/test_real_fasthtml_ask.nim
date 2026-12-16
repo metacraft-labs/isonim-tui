@@ -1,0 +1,111 @@
+## test_real_fasthtml_ask — the `fasthtml-ask` binary in a real pty
+## (docs/fasthtml-ask.md).
+##
+## Builds `tools/fasthtml_ask/fasthtml_ask.nim`, spawns it under TermAssert
+## (a real pty, screen decoded by libvterm) on a temporary state directory
+## with a 2 s undo window, and answers a question by keyboard. The same
+## process is queried over HTTP, at the URL read off its first row. No
+## stand-ins.
+##
+## falsifying_mutation: in `runApp`, skip `drv.writeRaw(bytes)` — nothing
+##   renders and the first wait times out.
+## falsifying_mutation: make `AskCore.submit` commit at once — the "no
+##   answer while held" check fails.
+## vacuity_guard: the answer file is checked absent during the window and
+##   present (with the typed value) after it.
+
+import std/[unittest, times, os, osproc, json, strutils, httpclient, options]
+import term_assert
+import ./test_helpers
+import ./diagnostics
+
+proc buildAskBinary(): string =
+  ## Compile the app into the real-terminal bin directory (when stale).
+  let here = currentSourcePath().parentDir()
+  let repoRoot = here.parentDir().parentDir()
+  let src = repoRoot / "tools" / "fasthtml_ask" / "fasthtml_ask.nim"
+  result = realTerminalBinDir() / "fasthtml-ask"
+  let cmd = "nim c --styleCheck:usages --styleCheck:error --mm:orc -d:release " &
+            "--hints:off --warnings:off -o:" & quoteShell(result) & " " & quoteShell(src)
+  let (output, code) = execCmdEx(cmd, workingDir = repoRoot)
+  if code != 0:
+    raise newException(IOError, "failed to compile fasthtml-ask:\n" & output)
+
+proc writeQuestion(state, id, title, createdAt: string) =
+  let dir = state / "queue" / id
+  createDir(dir)
+  writeFile(dir / "request.json", $(%*{"id": id, "title": title, "type": "custom_form",
+    "created_at": createdAt, "asker": "host-a:w1", "html_entry": "index.html"}))
+  writeFile(dir / "index.html", """<!doctype html><html><head><title>t</title>
+<link rel="stylesheet" href="feedback-kit.css"><script src="feedback-client.js"></script></head>
+<body><h1>""" & title & """</h1><p>How many retries should the importer allow?</p>
+<form><label for="n">Retries</label><input id="n" type="number" name="retries" value="3" data-ah-required>
+<div class="ah-actions"><button data-ah-submit>Send</button></div></form></body></html>""")
+
+suite "real terminal: fasthtml-ask":
+  test "test_real_fasthtml_ask_keyboard_answer":
+    let bin = buildAskBinary()
+    let root = getTempDir() / ("fasthtml-ask-pty-" & $getCurrentProcessId())
+    removeDir(root)
+    let state = root / "state"
+    writeQuestion(state, "q-001", "Retry budget", "2026-12-16T10:00:00Z")
+    writeQuestion(state, "q-002", "Cache size", "2026-12-16T10:01:00Z")
+    let marker = root / "hook"
+    var sess = newTuiTest(bin, @["--dir", state, "--host", "127.0.0.1",
+                                 "--undo-window-secs", "2",
+                                 "--on-answer-cmd", "printf '%s' > " & quoteShell(marker)])
+               .width(100).height(32).spawn()
+    let name = "test_real_fasthtml_ask_keyboard_answer"
+    try:
+      sess.waitForText("http://127.0.0.1:", initDuration(seconds = 10))
+      sess.waitForText("Retries", initDuration(seconds = 5))
+      let row0 = sess.regionText(0, 0, 100, 1)
+      check "◀ Prev" in row0 and "1/2" in row0 and "2 pending" in row0
+      let start = row0.find("http://")
+      let url = row0[start .. ^1].splitWhitespace()[0]
+      check sess.screenContents().contains("How many retries should the importer allow?")
+      # The same process serves the page.
+      let client = newHttpClient()
+      let st = parseJson(client.getContent(url & "api/state"))
+      check st["current"]["id"].getStr == "q-001"
+      check client.getContent(url & "q/q-001/").contains("Retry budget")
+      # Answer by keyboard: replace 3 with 6, Ctrl+S.
+      sess.sendKey("backspace")
+      sess.send("6")
+      sess.sendControl('s')
+      sess.waitForText("Sending “Retry budget”", initDuration(seconds = 5))
+      sess.waitForText("Cache size", initDuration(seconds = 5))
+      check not fileExists(state / "answers" / "q-001.json")
+      # Prev, cancel the send: the draft (6) is back, nothing written.
+      sess.sendControl('p')
+      sess.waitForText("This answer is being sent", initDuration(seconds = 5))
+      sess.send("u")
+      sess.waitForText("Cancelled sending", initDuration(seconds = 5))
+      sleep(2500)
+      discard sess.drainOutput()
+      check not fileExists(state / "answers" / "q-001.json")
+      check sess.screenContents().contains("│6 ")
+      # Send again and let the window expire.
+      sess.sendControl('s')
+      sess.waitForText("Sending “Retry budget”", initDuration(seconds = 5))
+      var waited = 0
+      while not fileExists(marker) and waited < 8000:
+        sleep(100)
+        waited += 100
+        discard sess.drainOutput(5)
+      let answer = parseFile(state / "answers" / "q-001.json")
+      check answer["response"]["retries"].getInt == 6
+      check answer["surface"].getStr == "tui"
+      check readFile(state / "events.jsonl").contains("\"question.answered\"")
+      check readFile(marker) == "q-001"
+      sess.waitForText("1 pending", initDuration(seconds = 5))
+      check parseJson(client.getContent(url & "api/state"))["total"].getInt == 1
+      client.close()
+      sess.sendControl('q')
+      check sess.waitExit(initDuration(seconds = 5)).isSome
+    except CatchableError as e:
+      writeFailureBundle(sess, name, e.msg)
+      sess.terminate()
+      sess.close()
+      raise
+    sess.close()

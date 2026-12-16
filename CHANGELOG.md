@@ -6,6 +6,18 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` (`tools/fasthtml_ask`, `just build-fasthtml-ask`): one
+  process that answers a queue of FastHTML questions in the terminal and in
+  a browser. It renders each question's page with the isonim-tui widgets,
+  serves the same pages over HTTP with a per-launch URL token, keeps both
+  surfaces in step over Server-Sent Events, holds every answer for an undo
+  window (15 s by default) before writing it atomically to the state
+  directory, logs it to `events.jsonl` and runs an `--on-answer-cmd` hook.
+  `fasthtml-ask validate` checks a page against the portable FastHTML
+  subset. See `docs/fasthtml-ask.md`.
+- `isonim_tui/fasthtml` adds a forgiving HTML parser (`dom`), the
+  portable-subset validator (`portable`), the feedback kit's typed form
+  values (`forms`) and a terminal layout of FastHTML pages (`layout`).
 - Workers reach ViewModels through IsoNim's async values:
   `isonim_tui/worker/worker_stream` adds `toServiceStream` (a worker as a
   service stream whose one chunk is its result) and `createWorkerValue`

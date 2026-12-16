@@ -1,0 +1,132 @@
+## fasthtml/ask/app.nim — the FastHTML Ask process: one thread running
+## the web server, the send queue, the queue scan, the notify hooks and the
+## terminal surface.
+##
+## Each loop turn polls the asyncdispatch dispatcher (the HTTP server and
+## its SSE streams) for at most 50 ms, drains the PosixDriver's input
+## events, ticks the send queue, rescans the queue directory every 500 ms
+## and repaints when the state changed. The PosixDriver reads stdin on its
+## own reader thread and hands events over a channel; nothing else crosses
+## a thread, so the state needs no lock.
+##
+## SIGINT, SIGTERM and SIGHUP end the loop instead of the process: held
+## answers are committed (as a mail client sends a held message when it
+## closes) and the running notify hooks are given their timeout, then the
+## terminal is restored.
+
+import std/[asyncdispatch, os, posix, strutils]
+import ../../drivers/posix_driver
+import ../../events
+import ../../testing/harness
+from nim_termctl/posix_backend import terminalSize
+import ./store, ./core, ./notify, ./server, ./tui
+
+type
+  AppOptions* = object
+    dir*: string
+    host*: string
+    port*: int
+    publicHost*: string
+    noToken*: bool
+    undoWindowSecs*: float
+    onAnswerCmd*: string
+    onAnswerTimeoutSecs*: float
+    noTui*: bool
+
+  AppError* = object of CatchableError
+
+var gQuitSignal {.volatile.}: cint = 0
+
+proc onQuitSignal(sig: cint) {.noconv.} =
+  ## Async-signal-safe: only records the signal; the loop notices it.
+  gQuitSignal = sig
+
+proc installQuitHandlers() =
+  var sa = Sigaction()
+  sa.sa_handler = onQuitSignal
+  discard sigemptyset(sa.sa_mask)
+  sa.sa_flags = 0
+  for s in [SIGINT, SIGTERM, SIGHUP]:
+    discard sigaction(s, sa, nil)
+
+proc defaultOptions*(): AppOptions =
+  let stateHome = getEnv("XDG_STATE_HOME", getHomeDir() / ".local" / "state")
+  AppOptions(dir: getEnv("FASTHTML_ASK_DIR", stateHome / "fasthtml-ask"),
+             host: "0.0.0.0", port: 0, undoWindowSecs: 15,
+             onAnswerTimeoutSecs: 60)
+
+proc pollOnce(ms: int) =
+  try:
+    poll(ms)
+  except ValueError:
+    # No handle is registered (cannot happen while the server listens).
+    sleep(ms)
+
+proc runApp*(opts: AppOptions) =
+  ## Run until Ctrl+Q / a quit signal. Raises `AppError` for bad options
+  ## and `OSError` when the server cannot bind.
+  if opts.noToken and not isLoopback(opts.host):
+    raise newException(AppError, "--no-token needs a loopback --host (127.0.0.1)")
+  createDir(opts.dir)
+  let store = initStore(opts.dir)
+  let runner = if opts.onAnswerCmd.strip.len > 0:
+                 newNotifyRunner(opts.onAnswerCmd, opts.onAnswerTimeoutSecs)
+               else: nil
+  let core = newAskCore(store, opts.undoWindowSecs, runner)
+  core.rescan()
+  let token = if opts.noToken: "" else: newToken()
+  let server = newAskServer(core, opts.host, opts.port, token, opts.publicHost)
+  asyncCheck server.serve()
+  let url = server.baseUrl
+  gQuitSignal = 0
+
+  if opts.noTui:
+    installQuitHandlers()
+    stdout.writeLine url
+    stdout.flushFile()
+    while gQuitSignal == 0:
+      pollOnce(50)
+      core.tick()
+      core.rescanIfDue()
+      server.pump()
+    core.flushAll()
+    server.close()
+    return
+
+  let size = try: terminalSize() except OSError: (cols: 100, rows: 30)
+  let h = newTerminalTestHarness(size.cols, size.rows)
+  h.clearBytesEmitted()            # the headless driver's own start sequence
+  let drv = newPosixDriver(size.cols, size.rows)
+  drv.start()
+  installQuitHandlers()
+  let view = newAskTui(h, core, url, opts.dir)
+  var lastPaint = 0.0
+  var dirty = true
+  try:
+    while gQuitSignal == 0 and not view.quitRequested:
+      pollOnce(50)
+      for ev in drv.readEvents():
+        view.handleEvent(ev)
+        dirty = true
+        if ev.kind == ekResize:
+          drv.resize(ev.resize.cols, ev.resize.rows)
+          drv.writeRaw("\x1b[2J")
+          h.clearBytesEmitted()
+      core.tick()
+      core.rescanIfDue()
+      server.pump()
+      let now = monoSeconds()
+      # Repaint on change at once; the countdown only four times a second.
+      if dirty or (view.needsPaint and now - lastPaint >= 0.25):
+        view.paint()
+        let bytes = h.bytesEmitted
+        h.clearBytesEmitted()
+        if bytes.len > 0:
+          drv.writeRaw(bytes)
+          drv.flushPending()
+        lastPaint = now
+        dirty = false
+  finally:
+    drv.stop()
+    core.flushAll()
+    server.close()
