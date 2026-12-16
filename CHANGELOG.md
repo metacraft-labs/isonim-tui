@@ -28,6 +28,22 @@ section expands the commit summary into 1–3 sentences of context.
   question its asker edits in place (`revision`), keeping what was typed. The
   web Undo Send control is now a compact `Undo (Ns)` chip beside the pending
   count.
+- Mouse coordinates from the PosixDriver are 0-based, as `MouseEvent`
+  documents and the Windows driver already reported them: the input parser
+  converted nothing, so every SGR-1006 click arrived one row and one column
+  down-right of where it was made.
+- The `fasthtml-ask` terminal draws its form rows itself and resolves each
+  click against the row drawn under it, so clicks select the exact radio,
+  checkbox, multi-select or select option, focus text fields with the caret
+  where they land, and press buttons, at any scroll offset and with or
+  without the Undo banner. The focused control has a cyan `▶` / `┃` gutter
+  and frame, a reverse-video caret or button, and a key-help row for it;
+  `Tab` / `Shift+Tab` (as terminals send it) move by field, `↑` / `↓` move
+  inside radio groups, multi-selects and selects, `Space` / `Enter` act, and
+  the buttons read `[ Send Answer (^S) ]` and `[ Send Message (^O) ]`. The
+  files viewer gains `◀` / `▶` / `[ Close Esc ]` buttons; `G` reaches the end
+  again, and a click on the file text beside its list no longer switches
+  files.
 - `isonim_tui/fasthtml` adds a forgiving HTML parser (`dom`), the
   portable-subset validator (`portable`), the feedback kit's typed form
   values (`forms`) and a terminal layout of FastHTML pages (`layout`).

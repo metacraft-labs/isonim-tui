@@ -570,6 +570,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # messages with their hook, and questions edited in place.
   spec("test_fasthtml_ask_referenced_files"),
   spec("test_fasthtml_ask_comments_reload"),
+  # FHA-M7: every click lands on the control drawn under it, at any scroll
+  # offset and banner state; a whole form answered from the keyboard.
+  spec("test_fasthtml_ask_tui_input"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

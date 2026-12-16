@@ -46,30 +46,53 @@ portable subset. With `--json` it prints
 
 ### Keys in the terminal
 
+The focused control is marked with a cyan `▶` in the left margin, a `┃`
+beside the rest of it, and a cyan frame; the text caret is drawn in reverse
+video, and a focused button is drawn in reverse colours. The last row lists
+the keys that act on the focused control.
+
 | Key | Action |
 | --- | --- |
 | `Ctrl+P` / `Alt+←` | Previous question |
 | `Ctrl+N` / `Alt+→` | Next question |
-| `Ctrl+S` | Send the answer (it is held for the undo window) |
+| `Ctrl+S` | Send the answer, from any field (it is held for the undo window) |
 | `Ctrl+Z` | Undo the most recent send |
 | `Ctrl+O` | Send the comment field as a message, without answering |
 | `Ctrl+F` | Open or close the referenced-files viewer |
 | `u` | On a question whose answer is being sent: cancel that send |
-| `Tab` / `Shift+Tab` | Next / previous field |
-| `PgUp` / `PgDn` | Scroll the question |
+| `Tab` / `Shift+Tab` | Next / previous field (a radio group or a multi-select is one stop) |
+| `↑` / `↓` | Previous / next field; inside a radio group, a multi-select or an open select, the previous / next option |
+| `Space` | Toggle a checkbox or a multi-select option, select a radio option, press a button, open a select |
+| `Enter` | Next field from a text field or a checkbox; select a radio option; open a select or pick its option; press a button |
+| `←` / `→` | On a closed select: the previous / next option |
+| `Esc` | Close an open select |
+| `PgUp` / `PgDn` | Scroll the question (the focus moves to a field still on screen) |
 | `Ctrl+Q` | Quit (answers still held are sent first) |
 
-The mouse works on Prev, Next, Undo, `[Files (N)]`, the buttons and the fields.
+The buttons show their keys: `[ Send Answer (^S) ]` and
+`[ Send Message (^O) ]`.
+
+The mouse works on everything drawn: `◀ Prev`, `Next ▶`, `[Files (N)]`,
+`[ Undo ^Z ]`, `[ Cancel send: u ]`, each radio and multi-select option, the
+checkbox, a select (a click opens it, a click on an option picks it), the
+text fields (a click puts the caret where it lands), the buttons, and the
+`↑ more above` / `↓ more below` rows (a page up or down). The wheel scrolls
+the question without moving the focus; the next key brings the focused field
+back into view.
 
 While the referenced-files viewer is open it replaces the question's body (the
 form keeps everything typed into it):
 
 | Key | Action |
 | --- | --- |
-| `]` / `↓`, `[` / `↑` | Next / previous file |
-| `PgDn` / `Space`, `PgUp`, `j` / `k`, `Home` / `End` | Scroll |
+| `]` / `↓` / `Tab`, `[` / `↑` / `Shift+Tab` | Next / previous file |
+| `PgDn` / `Space`, `PgUp`, `j` / `k`, `Home` / `g`, `End` / `G` | Scroll |
 | `←` / `→` | Pan sideways |
 | `Esc` / `Ctrl+F` | Close, back to the form |
+
+Its first row's `◀` and `▶` switch files and `[ Close Esc ]` closes it; a
+click on an entry of the file list (shown from 100 columns) shows that file;
+the wheel scrolls.
 
 Clicking a page row that shows a `⟨files/…⟩` link opens that file at its
 lines.
@@ -346,7 +369,8 @@ The kit is served without a token at `/api/v1/feedback-kit.css`,
 ## Tests
 
 `just test` runs the parser, validator, form-value, layout, send-queue,
-terminal, HTTP, referenced-files and messages/edit suites
+terminal, terminal mouse-and-keyboard, HTTP, referenced-files and
+messages/edit suites
 (`tests/test_fasthtml_*.nim`). `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty. `just test-fasthtml-ask-browser`

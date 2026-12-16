@@ -13,8 +13,20 @@
 ##   answer while held" check fails.
 ## vacuity_guard: the answer file is checked absent during the window and
 ##   present (with the typed value) after it.
+##
+## test_real_fasthtml_ask_mouse_and_keys (FHA-M7) clicks with real SGR-1006
+## reports (TermAssert encodes its 0-based cells 1-based on the wire, as a
+## terminal does) at the cells where the radio options, the checkbox and the
+## header buttons are drawn, and moves with Shift+Tab as the terminal sends
+## it (`CSI Z`).
+## falsifying_mutation: in `input/parser.translate`, pass termctl's 1-based
+##   row / col through unchanged — the click on "( ) Canary" selects the
+##   option below it and "(•) Canary" never appears.
+## falsifying_mutation: make `isBackTab` ignore "shift+tab" — the typed "Z"
+##   never reaches Region.
 
 import std/[unittest, times, os, osproc, json, strutils, httpclient, options]
+from std/unicode import runeLen
 import term_assert
 import ./test_helpers
 import ./diagnostics
@@ -41,6 +53,30 @@ proc writeQuestion(state, id, title, createdAt: string) =
 <body><h1>""" & title & """</h1><p>How many retries should the importer allow?</p>
 <form><label for="n">Retries</label><input id="n" type="number" name="retries" value="3" data-ah-required>
 <div class="ah-actions"><button data-ah-submit>Send</button></div></form></body></html>""")
+
+proc writeDeployQuestion(state, id: string) =
+  let dir = state / "queue" / id
+  createDir(dir)
+  writeFile(dir / "request.json", $(%*{"id": id, "title": "Deploy plan", "type": "custom_form",
+    "created_at": "2026-12-16T10:00:00Z", "asker": "host-a:w1", "html_entry": "index.html"}))
+  writeFile(dir / "index.html", """<!doctype html><html><head><title>t</title>
+<link rel="stylesheet" href="feedback-kit.css"><script src="feedback-client.js"></script></head>
+<body><h1>Deploy plan</h1><p>Pick how the build rolls out.</p>
+<form><label for="r">Region</label><input id="r" type="text" name="region" value="eu-1">
+<fieldset><legend>Strategy</legend>
+<label><input type="radio" name="strategy" value="rolling" checked> Rolling</label>
+<label><input type="radio" name="strategy" value="canary"> Canary</label>
+<label><input type="radio" name="strategy" value="bluegreen"> Blue/green</label></fieldset>
+<label><input type="checkbox" name="notify"> Notify on-call</label>
+<div class="ah-actions"><button data-ah-submit>Send</button></div></form></body></html>""")
+
+proc findText(sess: var TuiTestSession; needle: string; rows = 32; cols = 100): (int, int) =
+  ## The (row, cell column) where `needle` is drawn, else (-1, -1).
+  for r in 0 ..< rows:
+    let line = sess.regionText(r, 0, cols, 1)
+    let b = line.find(needle)
+    if b >= 0: return (r, line[0 ..< b].runeLen)
+  (-1, -1)
 
 suite "real terminal: fasthtml-ask":
   test "test_real_fasthtml_ask_keyboard_answer":
@@ -101,6 +137,79 @@ suite "real terminal: fasthtml-ask":
       sess.waitForText("1 pending", initDuration(seconds = 5))
       check parseJson(client.getContent(url & "api/state"))["total"].getInt == 1
       client.close()
+      sess.sendControl('q')
+      check sess.waitExit(initDuration(seconds = 5)).isSome
+    except CatchableError as e:
+      writeFailureBundle(sess, name, e.msg)
+      sess.terminate()
+      sess.close()
+      raise
+    sess.close()
+
+  test "test_real_fasthtml_ask_mouse_and_keys":
+    let bin = buildAskBinary()
+    let root = getTempDir() / ("fasthtml-ask-pty-mouse-" & $getCurrentProcessId())
+    removeDir(root)
+    let state = root / "state"
+    writeDeployQuestion(state, "q-001")
+    writeQuestion(state, "q-002", "Cache size", "2026-12-16T10:01:00Z")
+    var sess = newTuiTest(bin, @["--dir", state, "--host", "127.0.0.1",
+                                 "--undo-window-secs", "1"])
+               .width(100).height(32).spawn()
+    let name = "test_real_fasthtml_ask_mouse_and_keys"
+    try:
+      sess.waitForText("( ) Canary", initDuration(seconds = 10))
+      check sess.screenContents().contains("(•) Rolling")
+      # A real click on the row where Canary is drawn selects Canary — not
+      # the option below it (the 1-based report taken as 0-based).
+      let (cr, cc) = sess.findText("( ) Canary")
+      check cr > 2
+      sess.sendMouseClick(cr, cc + 4)
+      sess.waitForText("(•) Canary", initDuration(seconds = 5))
+      check sess.screenContents().contains("( ) Rolling")
+      check sess.screenContents().contains("( ) Blue/green")
+      let (br, bc) = sess.findText("( ) Blue/green")
+      check br == cr + 1
+      sess.sendMouseClick(br, bc + 1)
+      sess.waitForText("(•) Blue/green", initDuration(seconds = 5))
+      check sess.screenContents().contains("( ) Canary")
+      # The checkbox under the pointer.
+      let (kr, kc) = sess.findText("[ ] Notify on-call")
+      sess.sendMouseClick(kr, kc + 6)
+      sess.waitForText("[x] Notify on-call", initDuration(seconds = 5))
+      # Header buttons, at their own cells.
+      let (_, nc) = sess.findText("Next ▶")
+      sess.sendMouseClick(0, nc + 1)
+      sess.waitForText("Cache size", initDuration(seconds = 5))
+      check "2/2" in sess.regionText(0, 0, 100, 1)
+      let (_, pc) = sess.findText("◀ Prev")
+      sess.sendMouseClick(0, pc)
+      sess.waitForText("Deploy plan", initDuration(seconds = 5))
+      check "1/2" in sess.regionText(0, 0, 100, 1)
+      sess.waitForText("(•) Blue/green", initDuration(seconds = 5))   # the draft was kept
+      # Focus: the last click left it on the checkbox; Shift+Tab (CSI Z)
+      # twice goes back over the radios to Region, whose caret is drawn
+      # in reverse video after its text.
+      sess.sendKey("Shift+Tab")
+      sess.sendKey("Shift+Tab")
+      sess.waitForText("▶ Region", initDuration(seconds = 5))
+      let (rr, rc) = sess.findText("│eu-1")
+      check rr > 0
+      check caReverse in sess.cellAt(rr, rc + 5).attrs
+      sess.send("Z")
+      sess.waitForText("│eu-1Z", initDuration(seconds = 5))
+      # Send from anywhere; the answer has what the mouse and keys set.
+      sess.sendControl('s')
+      sess.waitForText("Sending “Deploy plan”", initDuration(seconds = 5))
+      var waited = 0
+      while not fileExists(state / "answers" / "q-001.json") and waited < 8000:
+        sleep(100)
+        waited += 100
+        discard sess.drainOutput(5)
+      let answer = parseFile(state / "answers" / "q-001.json")
+      check answer["response"]["strategy"].getStr == "bluegreen"
+      check answer["response"]["region"].getStr == "eu-1Z"
+      check answer["response"]["notify"].getBool == true
       sess.sendControl('q')
       check sess.waitExit(initDuration(seconds = 5)).isSome
     except CatchableError as e:

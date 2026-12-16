@@ -29,6 +29,7 @@ type
   TextStyle* = object
     fg*, bg*: string        ## compositor colour names ("" = inherit)
     bold*, italic*, underline*, dim*: bool
+    reverse*: bool          ## swapped fg/bg (the terminal view's caret and focus)
 
   Seg* = object
     text*: string

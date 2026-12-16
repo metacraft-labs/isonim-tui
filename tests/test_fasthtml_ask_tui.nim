@@ -59,9 +59,9 @@ suite "FastHTML Ask: the terminal surface":
     check t.rowOf("The importer retries failed uploads") > 1
     check t.rowOf("Retries") > t.rowOf("The importer")
     check t.anyRow("[x] Alert after the last retry")
-    check t.anyRow("Send")
-    check t.anyRow("Comment (sent with the answer")
-    check t.anyRow("Send message")
+    check t.anyRow("[ Send Answer (^S) ]")
+    check t.anyRow("Comment — sent with the answer")
+    check t.anyRow("[ Send Message (^O) ]")
 
   test "keyboard: submit holds the answer, nothing is written":
     let (dir, core, t, clock) = setupTui("hold")
@@ -197,7 +197,7 @@ suite "FastHTML Ask: the terminal surface":
     check "http://example.test:8080/t/abc/" in bytes
     check "Retry budget" in bytes
     check "retries failed uploads" in bytes
-    check "^P prev" in bytes
+    check "^Q" in bytes and " quit" in bytes   # the key help (styled per key)
     # The driver event takes the same path and leaves the clear to write.
     t.h.clearBytesEmitted()
     t.handleEvent(TerminalEvent(kind: ekResize, resize: ResizeEvent(cols: 90, rows: 30)))
