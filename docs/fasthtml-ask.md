@@ -455,7 +455,9 @@ whose marked controls are all empty, with no comment (the comment strip, or a
 page field named `comment`), says nothing and is refused, for every question
 type: "nothing chosen: pick an option, write another answer or add a comment"
 (`400` with `"reason": "empty_choice"` on the web). Unmarked fields do not
-count. The question's JSON lists the marked names as `choice_fields`.
+count. The question's JSON lists the marked names as `choice_fields`. The
+browser checks the same rule before it sends, and shows the reason without
+posting.
 
 The portable subset is the elements, attributes and CSS that render without a
 browser:
@@ -583,4 +585,8 @@ suites (`tests/test_fasthtml_*.nim`). `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty, also with `--graphics=kitty` and
 `--graphics=unicode`. `just test-fasthtml-ask-browser`
-drives the web surface in headless Chromium.
+drives the web surface in headless Chromium. It runs the app and the browser
+in a network namespace of their own with only loopback (`unshare`, then `lo`
+up with `ip`), so the host's network cannot disturb the browser; where no such
+namespace can be made (macOS, Linux with user namespaces off) it prints a
+`SKIP:` line with the reason and exits 77, never 0.

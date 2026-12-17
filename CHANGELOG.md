@@ -23,6 +23,10 @@ section expands the commit summary into 1–3 sentences of context.
   question. Long lines wrap beside the line numbers (a **Wrap** chip turns it
   off), and a long path in the file list and header keeps its file name whole,
   the directory shortened with `…`.
+- `fasthtml-ask`'s browser refuses an empty choice before it posts (the
+  `options` rule and `data-ah-choice` pages), showing the reason in its
+  notice. The browser suite runs in a loopback-only network namespace of its
+  own, and reports SKIP (exit 77) where none can be made.
 - `fasthtml-ask` honours `data-ah-choice`: a page of any type marks the
   controls of its choice, and an answer whose marked controls and comment are
   all empty is refused (`400` `empty_choice`); the question JSON lists them as

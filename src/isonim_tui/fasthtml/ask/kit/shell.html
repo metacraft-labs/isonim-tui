@@ -557,9 +557,47 @@
     }
   }
 
+  /* --- an empty choice (spec §4.4, FHA-REQ13) ---------------------------- */
+  // The server's rule (question.nim `emptyChoice`, forms.nim `isEmptyValue`),
+  // checked here before posting so the reason shows at once and nothing is
+  // posted. The server checks it again; its refusal reads "Send failed: …".
+  var EMPTY_CHOICE = "nothing chosen: pick an option, write another answer or add a comment";
+  // Nim's `strip` removes these characters only (strutils.Whitespace), so the
+  // two sides agree on what is blank.
+  function blank(s) { return String(s).replace(/^[ \t\v\r\n\f]+|[ \t\v\r\n\f]+$/g, "") === ""; }
+  function isEmptyValue(v) {
+    return v === undefined || v === null || v === false ||
+      (typeof v === "string" && blank(v)) || (Array.isArray(v) && v.length === 0);
+  }
+  // A response's own field only: a marked field named like an inherited
+  // property (`constructor`) is missing, not filled.
+  function field(values, name) {
+    return Object.prototype.hasOwnProperty.call(values, name) ? values[name] : undefined;
+  }
+  function emptyChoice(q, values, comment) {
+    if (!blank(comment || "")) return false;
+    var obj = values !== null && typeof values === "object" && !Array.isArray(values);
+    var marked = q.choice_fields || [];
+    if (marked.length) {
+      // A page that marks its choice (`data-ah-choice`), of any type.
+      if (obj) {
+        if (!isEmptyValue(field(values, "comment"))) return false;
+        for (var i = 0; i < marked.length; i++) if (!isEmptyValue(field(values, marked[i]))) return false;
+      }
+      return true;
+    }
+    if (q.type !== "options") return false;
+    if (!obj) return true;
+    for (var k in values) {
+      if (Object.prototype.hasOwnProperty.call(values, k) && !isEmptyValue(values[k])) return false;
+    }
+    return true;
+  }
+
   function send(response) {
     var cur = tab();
     if (!cur) { showNotice("Send failed: there is no question on screen", true); return; }
+    if (emptyChoice(cur, response, $("comment").value)) { showNotice(EMPTY_CHOICE, true); return; }
     showNotice("Sending…");
     api("questions/" + encodeURIComponent(cur.id) + "/answer",
         tabBody({ response: response, comment: $("comment").value })).then(function (j) {
