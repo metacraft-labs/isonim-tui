@@ -244,9 +244,12 @@ install-fasthtml-ask prefix=(env_var('HOME') / ".local"): build-fasthtml-ask
     install -D -m 0755 build/fasthtml-ask {{prefix}}/bin/fasthtml-ask
 
 # The web surface of `fasthtml-ask` in headless Chromium, over the DevTools
-# protocol with Node's built-in WebSocket (no npm packages). Needs `node`
-# and `chromium` (or `$CHROMIUM`) on PATH.
+# protocol with Node's built-in WebSocket (no npm packages). Needs `node`,
+# `chromium` (or `$CHROMIUM`), `unshare` and `ip` on PATH: the suite runs in
+# a loopback-only network namespace of its own, and exits 77 with a SKIP line
+# where none can be made (macOS, user namespaces off).
 test-fasthtml-ask-browser: build-fasthtml-ask
+    node tests/browser/test_netns.mjs
     node tests/browser/test_fasthtml_ask_browser.mjs build/fasthtml-ask
 
 # M29 cross-emulator follow-up — runs `tests/real_terminal/
