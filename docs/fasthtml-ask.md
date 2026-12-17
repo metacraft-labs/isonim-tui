@@ -181,7 +181,13 @@ second, so new questions appear without a restart.
 - `custom_form`: the page is the whole question; the answer is its form's values.
 - `question`: a text box is added; the answer is `{"text": "…"}`.
 - `options`: radio buttons (checkboxes with `multi_select`) from `options`; the
-  answer is `{"selectedOptions": ["…"]}`.
+  answer is `{"selectedOptions": ["…"]}`. With no `options` (and no
+  `questions`) the page is the form and the answer is its values, as for
+  `custom_form`. An `options` answer must say something: one with nothing
+  chosen, no other answer and no comment is refused ("nothing chosen: pick an
+  option, write another answer or add a comment"; `400` with
+  `"reason": "empty_choice"` on the web). An empty choice with a comment is a
+  valid answer.
 - `confirmation`: Approve / Reject; the answer is `{"confirmed": true|false}`.
 - `information`: Acknowledge; the answer is `{"acknowledged": true}`.
 
@@ -192,8 +198,13 @@ hard link to the final name, which never replaces an existing answer):
 
 ```json
 {"id": "q-1", "answered_at": "2026-12-16T10:25:54.457Z", "surface": "tui",
- "response": {"retries": 6, "alert": true}, "comment": ""}
+ "response": {"retries": 6, "alert": true},
+ "values": {"retries": 6, "alert": true}, "comment": ""}
 ```
+
+`values` are the form's values exactly as they were sent, kept beside the
+`response` built from them, so nothing the operator entered is lost even when
+a question's type maps its values to a different shape.
 
 `events.jsonl` gets one line per event, each with `ts`, `event`, `id`,
 `asker`, `manager`, `answer_path` and `detail`:
@@ -479,7 +490,7 @@ focused.
 
 `just test` runs the parser, validator, form-value, layout, send-queue,
 terminal, terminal mouse-and-keyboard, HTTP, referenced-files,
-messages/edit, restart-handoff and priority suites
+messages/edit, restart-handoff, priority and empty-choice suites
 (`tests/test_fasthtml_*.nim`). `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty. `just test-fasthtml-ask-browser`

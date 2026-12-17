@@ -580,6 +580,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # Prev; rewrites session-priorities.json, runs the priority hook through
   # /bin/sh and serves on a loopback port.
   spec("test_fasthtml_ask_priority"),
+  # FHA-M10: answers keep their values; a choice page without an options
+  # list; an empty choice refused. Serves on a loopback port.
+  spec("test_fasthtml_ask_empty_choice"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

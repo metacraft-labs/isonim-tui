@@ -55,7 +55,7 @@ type
 
   SubmitStatus* = enum
     ssHeld, ssCommitted, ssUnknownQuestion, ssAlreadyHeld, ssMissingRequired,
-    ssBadValues
+    ssBadValues, ssEmptyChoice
 
   SubmitResult* = object
     status*: SubmitStatus
@@ -344,6 +344,9 @@ proc commit(c: AskCore; h: HeldSend) =
   let req = q.request
   let answer = %*{"id": h.id, "answered_at": rfc3339Utc(c.wallClock()),
                   "surface": $h.surface, "response": h.response,
+                  # The submitted values, verbatim, beside the mapped response:
+                  # a mapping defect can then never lose an answer (spec §3).
+                  "values": h.values,
                   "comment": h.comment, "revision": req.revision}
   var written = false
   try:
@@ -449,6 +452,8 @@ proc submit*(c: AskCore; id: string; values: JsonNode; comment = "";
   if missing.len > 0:
     return SubmitResult(status: ssMissingRequired, missing: missing,
                         message: "required: " & missing.join(", "))
+  if q.emptyChoice(values, comment):
+    return SubmitResult(status: ssEmptyChoice, message: EmptyChoiceMessage)
   let h = HeldSend(id: id, values: values, response: q.mapResponse(values),
                    comment: comment, surface: surface,
                    deadline: c.clock() + c.undoWindow, order: c.nextOrder)

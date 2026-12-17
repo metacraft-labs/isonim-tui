@@ -225,7 +225,9 @@ proc collectValues*(f: FhForm; st: FormState; submitter = -1): JsonNode =
     if b.kind == fcSubmit and b.name.len > 0:
       result[b.name] = newJString(b.value)
 
-proc isEmptyValue(v: JsonNode): bool =
+proc isEmptyValue*(v: JsonNode): bool =
+  ## Empty as `data-ah-required` counts it: `null`, a blank string, an
+  ## unchecked box, an empty array.
   v == nil or v.kind == JNull or (v.kind == JString and v.str.strip.len == 0) or
     (v.kind == JBool and not v.bval) or (v.kind == JArray and v.len == 0)
 

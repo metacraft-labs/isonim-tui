@@ -6,6 +6,13 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` keeps every answer's form values in `answers/<id>.json`
+  (`values`, beside the mapped `response`), answers an `options` question
+  whose `request.json` lists no options with its page's own values (such a
+  page's pick, other answer and comment were lost before), and refuses an
+  `options` answer with nothing chosen and no comment on both surfaces
+  (`400` `empty_choice` on the web, the reason on the terminal); an empty
+  choice with a comment is still accepted.
 - `fasthtml-ask` (`tools/fasthtml_ask`, `just build-fasthtml-ask`): one
   process that answers a queue of FastHTML questions in the terminal and in
   a browser. It renders each question's page with the isonim-tui widgets,

@@ -60,6 +60,14 @@ proc optionSpecs(j: JsonNode): seq[OptionSpec] =
       if label.len > 0: result.add OptionSpec(label: label, description: desc, value: value)
     else: discard
 
+proc hasOptionList(raw: JsonNode): bool =
+  ## Whether request.json lists the choices itself (`options` or
+  ## `questions`). Without a list the author's page is the form: nothing is
+  ## synthesized and the response is the page's values (spec §3.1, §4.3).
+  for k in ["options", "questions"]:
+    if raw.kind == JObject and raw.hasKey(k) and raw[k].kind == JArray and raw[k].len > 0:
+      return true
+
 proc boolField(j: JsonNode; keys: varargs[string]): bool =
   for k in keys:
     if j.kind == JObject and j.hasKey(k) and j[k].kind == JBool: return j[k].bval
@@ -91,6 +99,8 @@ proc synthesizedForm*(req: Request): string =
       "<textarea id=\"ah-text\" name=\"text\" data-ah-required></textarea>\n" &
       "<div class=\"ah-actions\"><button data-ah-submit>Send</button></div>\n"
   of "options":
+    if not hasOptionList(raw):
+      return ""
     if raw.hasKey("questions") and raw["questions"].kind == JArray:
       for q in raw["questions"]:
         if q.kind != JObject: continue
@@ -101,8 +111,10 @@ proc synthesizedForm*(req: Request): string =
         body.add choiceGroup("q:" & header, optionSpecs(q.getOrDefault("options")),
                              boolField(q, "multiSelect", "multi_select"), false)
     else:
+      # Not `data-ah-required`: an empty choice with a comment is a valid
+      # answer, and `emptyChoice` refuses one without (spec §4.4).
       body.add choiceGroup("selectedOptions", optionSpecs(raw.getOrDefault("options")),
-                           boolField(raw, "multi_select", "multiSelect"), true)
+                           boolField(raw, "multi_select", "multiSelect"), false)
     body.add "<div class=\"ah-actions\"><button data-ah-submit>Send</button></div>\n"
   of "confirmation":
     body.add "<div class=\"ah-actions\">" &
@@ -122,6 +134,12 @@ proc mapResponse*(q: Question; values: JsonNode): JsonNode =
   of "question":
     %*{"text": (if values.hasKey("text") and values["text"].kind == JString: values["text"].str else: "")}
   of "options":
+    if not hasOptionList(raw):
+      # The page is its own form (the dotfiles' `fleet-ask quick` names its
+      # choice `answer`, its free answer `answer_other`, its note `comment`):
+      # its values are the answer. Mapping them through `selectedOptions`
+      # lost every pick (spec §3.1, FHA-REQ13).
+      return values.copy
     proc labelsOf(v: JsonNode; opts: seq[OptionSpec]): JsonNode =
       result = newJArray()
       proc labelFor(value: string): string =
@@ -155,6 +173,20 @@ proc mapResponse*(q: Question; values: JsonNode): JsonNode =
     %*{"acknowledged": true}
   else:
     values
+
+const EmptyChoiceMessage* =
+  "nothing chosen: pick an option, write another answer or add a comment"
+
+proc emptyChoice*(q: Question; values: JsonNode; comment: string): bool =
+  ## Whether an `options` answer says nothing (spec §4.4): every typed value
+  ## empty — the page's own `comment` field included — and the comment
+  ## strip blank. An empty choice with a comment is a valid answer.
+  if q.qtype != "options": return false
+  if comment.strip.len > 0: return false
+  if values == nil or values.kind != JObject: return true
+  for _, v in values:
+    if not isEmptyValue(v): return false
+  true
 
 proc composePage(authorHtml, form, title: string): string =
   ## The author's page with the synthesized form placed before `</body>`
