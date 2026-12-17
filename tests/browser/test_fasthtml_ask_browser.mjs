@@ -53,6 +53,18 @@
 //   times out (a restarted core counts its version from 0 again).
 // falsifying_mutation: make the app mint a fresh token per start — the
 //   restarted app's URL differs and the banner never clears.
+//
+// FHA-M9 (a third app with --on-priority-cmd): a boosted question arriving
+// is ranked first without replacing the one on screen; Next goes to it
+// before the older normal one, with the +boost pill and its reason; Prev
+// after a Send lands on the held question; the top-bar selector and the
+// key 4 set the session's priority, keeping the question on screen, and a
+// digit typed in the comment box stays text.
+// falsifying_mutation: in shell.html make go() select the neighbour in the
+//   list instead of POSTing api/next — "Next prefers the boosted question"
+//   times out (it shows "Normal two").
+// falsifying_mutation: in shell.html drop the IFRAME/INPUT/TEXTAREA guard
+//   of the 1–4 keys — the comment-box digit changes the priority.
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, cpSync } from "node:fs";
@@ -246,9 +258,11 @@ try {
   assert.equal(existsSync(join(state, "events.jsonl")), false);
   ok("Undo restores the draft and writes nothing");
 
-  // Prev / Next.
+  // Prev / Next. Second was already seen in this sweep (the move after the
+  // Send showed it), so Next goes on to the next unseen question (FHA-M9);
+  // Prev walks back to the question visited before.
   await evaluate(`document.getElementById('next').click(), true`);
-  await waitFor(`document.getElementById('title').textContent === 'Second'`, "Next");
+  await waitFor(`document.getElementById('title').textContent === 'With files'`, "Next");
   await evaluate(`document.getElementById('prev').click(), true`);
   await waitFor(`document.getElementById('title').textContent === 'Every control'`, "Prev");
   ok("Prev and Next move the shared current question");
@@ -478,6 +492,98 @@ try {
                 "Send works again in the same tab (one held send)");
   ok("restarted on the same directory and port: same URL, banner gone, state resynchronised, Send works");
   await stopApp(a2.proc);
+
+  // --- FHA-M9: session priority, the boost, priority-preferring Next ------
+  const state3 = join(root, "state3");
+  const prioMarker = join(root, "priority-hook");
+  const q3 = (id, title, at, session, extra = {}) => {
+    const dir = join(state3, "queue", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "custom_form", created_at: at,
+      asker: "host-p:" + session, ah_session_id: session, html_entry: "index.html", ...extra }));
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>" + title + "</h1><button data-ah-submit>Send</button></body></html>");
+  };
+  q3("q-301", "Normal one", "2026-12-16T13:00:00Z", "s-301");
+  q3("q-302", "Normal two", "2026-12-16T13:01:00Z", "s-302");
+  const a3 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state3, "--undo-window-secs", "30",
+    "--on-priority-cmd", `f() { printf '%s %s' "$1" "$FASTHTML_ASK_ID" > ${JSON.stringify(prioMarker)}; }; f`],
+    { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a3);
+  const url3 = await firstLine(a3.stdout, /(http:\/\/\S+)/, 10000);
+  await send("Page.navigate", { url: url3 }, sessionId);
+  const T = (t) => `document.getElementById('title').textContent === ${JSON.stringify(t)}`;
+  await waitFor(`${T("Normal one")} && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`, "the oldest normal question");
+  assert.equal(await evaluate(`document.getElementById('priority').value`), "normal");
+  assert.equal(await evaluate(`document.getElementById('boost').hidden`), true);
+  assert.equal(await evaluate(`document.getElementById('prio-why').hidden`), true);
+  // A boosted question arrives: it outranks both, but the screen stays put.
+  q3("q-303", "Hot fix", "2026-12-16T13:05:00Z", "s-303", { priority_boost: true, boost_reason: "prod is down" });
+  await waitFor(`document.getElementById('pos').textContent === '2/3'`, "the arrival ranked first, current kept");
+  assert.equal(await evaluate(`document.getElementById('title').textContent`), "Normal one");
+  ok("a boosted arrival is ranked first but never replaces the question on screen");
+
+  await evaluate(`document.getElementById('next').click(), true`);
+  await waitFor(`${T("Hot fix")} && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`, "Next prefers the boosted question");
+  const badge = await evaluate(`({ sel: document.getElementById('priority').value, cls: document.getElementById('priority').className,
+    boost: !document.getElementById('boost').hidden && document.getElementById('boost').textContent,
+    boostTitle: document.getElementById('boost').title,
+    why: !document.getElementById('prio-why').hidden && document.getElementById('prio-why').textContent,
+    inBar: document.getElementById('priority').parentElement.id })`);
+  assert.deepEqual(badge, { sel: "normal", cls: "p-normal", boost: "+boost",
+    boostTitle: "High priority · boosted from normal: prod is down",
+    why: "High priority · boosted from normal: prod is down", inBar: "bar" });
+  ok("Next prefers the high (boosted) question over the older normal one; the +boost pill and reason show");
+
+  // Send it: the shell moves to the top unheld question; Prev comes back to the held one.
+  await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`);
+  await waitFor(`!document.getElementById('undo').hidden && ${T("Normal one")}`, "auto-advance after Send");
+  await evaluate(`document.getElementById('prev').click(), true`);
+  await waitFor(`${T("Hot fix")} && document.getElementById('held').classList.contains('on')`, "Prev back to the held question");
+  await evaluate(`document.getElementById('cancel-send').click(), true`);
+  await waitFor(`document.getElementById('undo').hidden && !document.getElementById('held').classList.contains('on') && ${T("Hot fix")}`,
+                "the send cancelled");
+  assert.equal(existsSync(join(state3, "answers", "q-303.json")), false);
+  ok("Prev after a Send lands on the held question, where Cancel send works");
+
+  // The top-bar selector sets the session's priority; the question stays on screen.
+  // Normal one and Hot fix were seen in this sweep: Next goes to Normal two.
+  await evaluate(`document.getElementById('next').click(), true`);
+  await waitFor(`${T("Normal two")} && ${FD} && ${F}.AhFeedback`, "Next goes on to the unseen normal question");
+  await evaluate(`(() => { const s = document.getElementById('priority'); s.value = 'urgent';
+    s.dispatchEvent(new Event('change')); return true; })()`);
+  await waitFor(`document.getElementById('pos').textContent === '1/3' && document.getElementById('priority').className === 'p-urgent'`,
+                "urgent: ranked first, still on screen");
+  assert.equal(await evaluate(`document.getElementById('title').textContent`), "Normal two");
+  assert.equal(await evaluate(`document.getElementById('prio-why').textContent`), "Urgent priority");
+  const sp = JSON.parse(readFileSync(join(state3, "session-priorities.json"), "utf8"));
+  assert.equal(sp.by_session["s-302"], "urgent");
+  assert.equal(sp.by_asker["host-p:s-302"], "urgent");
+  assert.equal(statSync(join(state3, "session-priorities.json")).mode & 0o777, 0o600);
+  ok("the top-bar selector sets the session's priority; the question stays on screen");
+
+  // Key 4 (low) outside a text field; a digit typed in the comment box is just text.
+  const key = async (k) => {
+    const code = "Digit" + k, vk = 48 + Number(k);
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, text: k, windowsVirtualKeyCode: vk }, sessionId);
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk }, sessionId);
+  };
+  await evaluate(`document.getElementById('comment').focus(), true`);
+  await key("4");
+  await sleep(400);
+  assert.equal(await evaluate(`document.getElementById('comment').value`), "4");
+  assert.equal(await evaluate(`document.getElementById('priority').value`), "urgent");
+  await evaluate(`(document.getElementById('comment').value = '', document.activeElement.blur(), document.body.focus(), true)`);
+  await key("4");
+  await waitFor(`document.getElementById('priority').value === 'low' && document.getElementById('pos').textContent === '3/3'`,
+                "key 4: low, ranked last");
+  assert.equal(await evaluate(`document.getElementById('title').textContent`), "Normal two");
+  const stopAt = Date.now() + 5000;
+  while (!(existsSync(prioMarker) && readFileSync(prioMarker, "utf8") === "low q-302") && Date.now() < stopAt) await sleep(100);
+  assert.equal(readFileSync(prioMarker, "utf8"), "low q-302");
+  const ev3 = readFileSync(join(state3, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(ev3.filter((e) => e.event === "priority.changed").map((e) => e.detail), ["normal -> urgent", "urgent -> low"]);
+  ok("key 4 (outside text fields) sets low and keeps the question; --on-priority-cmd gets the level");
+  await stopApp(a3);
 
   console.log(`${passed} passed`);
 } catch (e) {

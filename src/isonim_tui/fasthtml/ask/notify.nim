@@ -3,7 +3,8 @@
 ##
 ## For each committed answer the app runs `/bin/sh -c '<cmd> <id>'` (the id
 ## shell-quoted) with the answer's paths in the environment; for each
-## operator message, `/bin/sh -c '<cmd> <id> <comment-id>'`. The command
+## operator message, `/bin/sh -c '<cmd> <id> <comment-id>'`; for each
+## session priority the operator sets, `/bin/sh -c '<cmd> <priority>'`. The command
 ## is started and then polled from the app's loop, never waited on, so a
 ## slow or hung hook cannot freeze either surface. Its outcome becomes a
 ## `notify.delivered` or `notify.failed` event. At most `maxConcurrent`
@@ -21,6 +22,7 @@ type
     id*: string
     args*: seq[string]    ## further arguments after the id (shell-quoted)
     env*: seq[(string, string)]
+    omitId*: bool         ## run `<cmd> <args…>` without the id (`--on-priority-cmd`)
 
   NotifyOutcome* = object
     id*: string
@@ -81,7 +83,7 @@ proc startNext(r: NotifyRunner; now: float): seq[NotifyOutcome] =
     try:
       # The hook's output goes to files (see the module documentation);
       # its stdin is /dev/null.
-      var argv = " " & quoteShell(job.id)
+      var argv = if job.omitId: "" else: " " & quoteShell(job.id)
       for a in job.args: argv.add " " & quoteShell(a)
       let script = "( " & r.command & argv & " ) </dev/null >" &
                    quoteShell(outPath) & " 2>" & quoteShell(errPath)

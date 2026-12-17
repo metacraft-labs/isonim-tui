@@ -576,6 +576,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # FHA-M8: the URL token kept across restarts, the url file, the port
   # handoff (binds a second loopback listener and closes it from a thread).
   spec("test_fasthtml_ask_handoff"),
+  # FHA-M9: session priority, the asker's boost, priority-preferring Next /
+  # Prev; rewrites session-priorities.json, runs the priority hook through
+  # /bin/sh and serves on a loopback port.
+  spec("test_fasthtml_ask_priority"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

@@ -6,7 +6,8 @@
 ##
 ## ```
 ## row 0      the URL, ◀ Prev  n/N  Next ▶, the pending count, [Files (N)]
-## row 1      the question's title rule
+## row 1      the question's title rule: its priority tag (`[URGENT]`,
+##            `[HIGH+]`, …), title, boost reason, type, asker, id
 ## row 2      the Undo Send banner, while answers are held
 ## body       the question laid out by `fasthtml/layout`, scrolled, its
 ##            message thread, the comment field, [ Send Message (^O) ] —
@@ -731,27 +732,48 @@ proc headerLine(t: AskTui): Line =
   add(spaces(max(0, t.h.cols - col)))
   l
 
+proc clip(s: string; cells: int): string =
+  ## `s` cut to `cells` display cells, with `…` when cut.
+  if displayWidth(s) <= cells: return s
+  if cells <= 0: return ""
+  for ch in s.runes:
+    if displayWidth(result & $ch) > cells - 1: break
+    result.add $ch
+  result.add "…"
+
+proc priorityStyle(p: PriorityInfo): TextStyle =
+  case p.effective
+  of prUrgent: TextStyle(fg: "bright_white", bg: "#a3283a", bold: true)
+  of prHigh: TextStyle(fg: "bright_yellow", bold: true)
+  of prNormal: TextStyle(fg: Accent, bold: true)
+  of prLow: TextStyle(fg: Muted)
+
 proc titleLine(t: AskTui): Line =
   let q = t.core.currentQuestion
   let w = t.h.cols
   if q == nil:
     return plainLine(repeat("─", w), TextStyle(fg: Muted))
+  let p = t.core.priorityOf(q)
+  let tag = p.tag
   let right = " " & q.qtype & (if q.request.asker.len > 0: " · " & q.request.asker else: "") &
               " · " & q.id & " "
-  let titleW = max(4, w - displayWidth(right) - 6)
-  var title = q.title
-  if displayWidth(title) > titleW:
-    var cut = ""
-    for ch in title.runes:
-      if displayWidth(cut & $ch) > titleW - 1: break
-      cut.add $ch
-    title = cut & "…"
-  let fill = max(1, w - 4 - displayWidth(title) - displayWidth(right) - 1)
-  @[Seg(text: "── ", style: TextStyle(fg: Muted)),
-    Seg(text: title, style: TextStyle(bold: true, fg: "bright_white")),
-    Seg(text: " " & repeat("─", fill), style: TextStyle(fg: Muted)),
-    Seg(text: right, style: TextStyle(fg: Muted)),
-    Seg(text: "─", style: TextStyle(fg: Muted))]
+  let tagW = if tag.len > 0: displayWidth(tag) + 1 else: 0
+  let room = max(4, w - displayWidth(right) - 6 - tagW)
+  let title = clip(q.title, max(4, room - (if p.boosted and p.boostReason.len > 0: min(room div 2, 24) else: 0)))
+  var reason = ""
+  if p.boosted and p.boostReason.len > 0:
+    reason = clip(" ↑ " & p.boostReason, max(0, room - displayWidth(title)))
+  let fill = max(1, w - 4 - tagW - displayWidth(title) - displayWidth(reason) - displayWidth(right) - 1)
+  result = @[Seg(text: "── ", style: TextStyle(fg: Muted))]
+  if tag.len > 0:
+    result.add Seg(text: tag, style: priorityStyle(p))
+    result.add Seg(text: " ")
+  result.add Seg(text: title, style: TextStyle(bold: true, fg: "bright_white"))
+  if reason.len > 0:
+    result.add Seg(text: reason, style: TextStyle(fg: "yellow"))
+  result.add [Seg(text: " " & repeat("─", fill), style: TextStyle(fg: Muted)),
+              Seg(text: right, style: TextStyle(fg: Muted)),
+              Seg(text: "─", style: TextStyle(fg: Muted))]
 
 const UndoButton = "[ Undo ^Z ]"
 
@@ -820,6 +842,7 @@ proc helpLine(t: AskTui): Line =
   pairs.add ("^P/^N", "prev/next")
   if t.core.held.len > 0: pairs.add ("^Z", "undo")
   pairs.add ("^Q", "quit")
+  pairs.add ("M-1..4", "priority")     # last: cut first on a narrow screen
   keyHelp(pairs)
 
 # ----------------------------------------------------------------------------
@@ -1422,6 +1445,28 @@ proc isTab(ev: TerminalEvent): bool =
   ev.kind == ekKey and ev.keyName == "tab" and modShift notin ev.key.modifiers and
     ev.key.modifiers * {modCtrl, modAlt} == {}
 
+const PriorityKeys = [("1", "urgent"), ("2", "high"), ("3", "normal"), ("4", "low")]
+
+proc priorityLevel(ev: TerminalEvent; mods: set[Modifier]): string =
+  ## The level a digit key `1`..`4` (with exactly `mods`) names, else "".
+  for (k, level) in PriorityKeys:
+    if ev.isKey(k, mods): return level
+  ""
+
+proc textFocused(t: AskTui): bool =
+  ## A digit typed now belongs to a text field (not to the priority keys).
+  if t.filesOpen: return false
+  let f = t.focusedField
+  f != nil and f.kind in {fkInput, fkTextArea, fkComment}
+
+proc setPriority*(t: AskTui; level: string): PriorityResult =
+  ## Set the priority of the session of the question on screen; it stays
+  ## on screen.
+  let q = t.core.currentQuestion
+  if q == nil: return PriorityResult(status: psUnknownQuestion, message: "no question")
+  result = t.core.setSessionPriority(q.id, level, sfTui)
+  if result.status != psOk: t.message = result.message
+
 proc doHit(t: AskTui; a: HitAction) =
   case a
   of haPrev: t.core.prev()
@@ -1616,8 +1661,14 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
   t.message = if ev.kind in {ekKey, ekMouseDown}: "" else: t.message
   case ev.kind
   of ekKey:
+    let altLevel = ev.priorityLevel({modAlt})
+    let digitLevel = ev.priorityLevel({})
     if ev.isKey("q", {modCtrl}) or ev.isKey("c", {modCtrl}):
       t.quitRequested = true
+    elif altLevel.len > 0:
+      discard t.setPriority(altLevel)
+    elif digitLevel.len > 0 and not t.textFocused:
+      discard t.setPriority(digitLevel)
     elif t.filesOpen and t.viewerKey(ev):
       discard
     elif ev.isKey("f", {modCtrl}):

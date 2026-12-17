@@ -86,13 +86,28 @@
   #offline.on { display: block; }
   #offline .detail { font-weight: 400; opacity: .9; margin-left: 8px; }
   #notice.error { color: var(--ah-danger); font-weight: 600; font-size: .95em; }
+  /* Session priority (FHA-AREQ12): a compact selector, a +boost pill, the why. */
+  #priority { font-size: .85em; padding: 2px 8px; border-radius: 999px; width: auto;
+    border: 1px solid var(--ah-border); background: transparent; color: var(--ah-fg-muted); }
+  #priority.p-urgent { color: #fff; background: var(--ah-danger); border-color: var(--ah-danger); font-weight: 600; }
+  #priority.p-high { color: var(--ah-accent); border-color: var(--ah-accent); font-weight: 600; }
+  #priority.p-normal { color: var(--ah-fg); }
+  #priority.p-low { color: var(--ah-fg-muted); opacity: .75; }
+  #boost { color: var(--ah-accent); border-color: var(--ah-accent); cursor: help; }
+  #prio-why { font-size: .85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32em; }
+  #prio-why[hidden] { display: none; }
 </style>
 </head>
 <body>
 <div id="bar">
   <button id="prev" title="Previous question (Alt+←)">◀ Prev</button>
   <span id="pos" class="muted">0/0</span>
-  <button id="next" title="Next question (Alt+→)">Next ▶</button>
+  <button id="next" title="Next question, highest priority first (Alt+→)">Next ▶</button>
+  <select id="priority" class="p-normal" aria-label="Session priority" title="This question's session priority (keys 1–4)">
+    <option value="urgent">Urgent</option><option value="high">High</option>
+    <option value="normal">Normal</option><option value="low">Low</option></select>
+  <span id="boost" class="chip" hidden>+boost</span>
+  <span id="prio-why" class="muted" hidden></span>
   <span class="title" id="title">No questions</span>
   <span id="right">
     <span id="updated" hidden></span>
@@ -205,18 +220,45 @@
     return function (e) { showNotice(what + " failed: " + (e && e.message || e), true); };
   }
 
-  function neighbour(delta) {
-    if (!state || !state.questions.length) return null;
-    var ids = state.questions.map(function (q) { return q.id; });
-    var i = state.current ? ids.indexOf(state.current.id) : -1;
-    return ids[(i + delta + ids.length) % ids.length];
-  }
   function go(delta) {
-    var id = neighbour(delta);
-    if (id) api("select", { id: id }).then(function (j) {
+    // The server's Next / Prev: Next prefers the highest-priority question not
+    // yet seen, Prev walks back through the questions visited (§8).
+    if (!state || !state.questions.length) return;
+    api(delta < 0 ? "prev" : "next", {}).then(function (j) {
       if (j._status >= 400) { showNotice(j.error || ("error " + j._status), true); return; }
       render(j);
     }, failed(delta < 0 ? "Prev" : "Next"));
+  }
+  /* --- session priority (FHA-AREQ12) ------------------------------------ */
+  var LEVELS = ["urgent", "high", "normal", "low"];
+  function renderPriority(cur) {
+    var sel = $("priority"), boost = $("boost"), why = $("prio-why");
+    sel.disabled = !cur;
+    var level = cur && cur.session_priority || "normal";
+    sel.value = level;
+    sel.className = "p-" + level;
+    var boosted = !!(cur && cur.boosted);
+    boost.hidden = !boosted;
+    var text = cur ? cur.priority_explanation || "" : "";
+    boost.title = text;
+    sel.title = (text || "Normal priority") + " — this question's session priority (keys 1–4)";
+    var show = !!cur && (boosted || cur.effective_priority !== "normal");
+    why.hidden = !show;
+    why.textContent = show ? text : "";
+    why.title = text;
+  }
+  function setPriority(level) {
+    var cur = state && state.current;
+    if (!cur) { showNotice("Priority failed: there is no question on screen", true); return; }
+    api("priority", { id: cur.id, priority: level }).then(function (j) {
+      if (j._status >= 400) {
+        showNotice("Priority failed: " + (j.error || ("error " + j._status)), true);
+        renderPriority(state && state.current);       // back to what the server has
+        return;
+      }
+      showNotice("");
+      render(j);
+    }, function (e) { renderPriority(state && state.current); failed("Priority")(e); });
   }
   function undo(id) {
     api(id ? "questions/" + encodeURIComponent(id) + "/undo" : "undo", {}).then(function (j) {
@@ -277,6 +319,7 @@
     $("pending").textContent = s.pending + " pending";
     $("title").textContent = cur ? cur.title : "No questions";
     drawNotice();
+    renderPriority(cur);
     $("empty").style.display = cur ? "none" : "block";
     frame.style.display = cur ? "block" : "none";
     // Undo Send: a small chip beside the pending count while a send is held.
@@ -581,6 +624,7 @@
   $("commit-send").onclick = function () { if (pendingProposal) { send(pendingProposal); pendingProposal = null; $("commit").classList.remove("on"); } };
   $("commit-discard").onclick = function () { pendingProposal = null; $("commit").classList.remove("on"); };
   $("send-message").onclick = sendMessage;
+  $("priority").onchange = function () { setPriority($("priority").value); };
   $("files-toggle").onclick = function () {
     filesOpen = !filesOpen;
     renderFiles(state && state.current);
@@ -598,6 +642,12 @@
     else if (ev.altKey && ev.key === "ArrowRight") { go(1); ev.preventDefault(); }
     else if ((ev.ctrlKey || ev.metaKey) && ev.key === "z" && document.activeElement.tagName !== "TEXTAREA") {
       undo(""); ev.preventDefault();
+    }
+    else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && /^[1-4]$/.test(ev.key) &&
+             !/^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(document.activeElement.tagName) &&
+             !document.activeElement.isContentEditable) {
+      // 1 urgent, 2 high, 3 normal, 4 low — not while typing in a field.
+      setPriority(LEVELS[+ev.key - 1]); ev.preventDefault();
     }
   });
 

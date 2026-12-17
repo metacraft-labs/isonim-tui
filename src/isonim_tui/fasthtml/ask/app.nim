@@ -37,6 +37,7 @@ type
     onAnswerCmd*: string
     onAnswerTimeoutSecs*: float
     onCommentCmd*: string
+    onPriorityCmd*: string       ## `<cmd> <priority>` after the operator sets a session's priority
     noTui*: bool
 
   AppError* = object of CatchableError
@@ -81,7 +82,11 @@ proc runApp*(opts: AppOptions) =
   let commentRunner = if opts.onCommentCmd.strip.len > 0:
                         newNotifyRunner(opts.onCommentCmd, opts.onAnswerTimeoutSecs)
                       else: nil
-  let core = newAskCore(store, opts.undoWindowSecs, runner, commentNotify = commentRunner)
+  let priorityRunner = if opts.onPriorityCmd.strip.len > 0:
+                         newNotifyRunner(opts.onPriorityCmd, opts.onAnswerTimeoutSecs)
+                       else: nil
+  let core = newAskCore(store, opts.undoWindowSecs, runner, commentNotify = commentRunner,
+                        priorityNotify = priorityRunner)
   core.rescan()
   let token = chooseToken(opts.dir, noToken = opts.noToken, ephemeral = opts.ephemeralToken)
   let server = newAskServer(core, opts.host, opts.port, token, opts.publicHost,

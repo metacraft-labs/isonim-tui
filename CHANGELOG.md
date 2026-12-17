@@ -54,6 +54,18 @@ section expands the commit summary into 1–3 sentences of context.
   instead of swallowing it, says "Sending…" at once, names the extra held
   sends in the Undo chip (`Undo (12s · +1)`), and shows a blocked required
   field in the top bar with the field scrolled into view.
+- `fasthtml-ask` orders the queue by session priority (urgent, high,
+  normal, low) and the asker's one-level boost (`session_priority`,
+  `priority_boost`, `boost_reason`; a boost never reaches urgent), with live
+  overrides in `<dir>/session-priorities.json`. The question on screen is
+  never replaced by a new arrival: Next goes to the highest-priority question
+  not yet seen in the current sweep, a Send moves to the top waiting
+  question, and Prev walks back through the questions visited (so it reaches
+  a held send to cancel). The terminal shows `[URGENT]` / `[HIGH+]` / … tags
+  and sets priorities with `Alt+1`..`Alt+4`; the browser has a priority
+  selector, a `+boost` pill and keys `1`..`4`; `POST /api/priority`,
+  `POST /api/next` / `/api/prev`, the `priority.changed` event and
+  `--on-priority-cmd`.
 - `isonim_tui/fasthtml` adds a forgiving HTML parser (`dom`), the
   portable-subset validator (`portable`), the feedback kit's typed form
   values (`forms`) and a terminal layout of FastHTML pages (`layout`).

@@ -8,6 +8,7 @@
 ## withdrawn/<id>/           a question withdrawn by its asker
 ## answers/<id>.json         the answer, written atomically by this app
 ## events.jsonl              append-only log, one JSON object per line
+## session-priorities.json   live session priority overrides (both sides)
 ## ```
 ##
 ## A question is pending while `queue/<id>/request.json` exists and
@@ -22,7 +23,7 @@
 ## Events are appended with `O_APPEND` and one `write(2)` per line, so
 ## concurrent writers never interleave inside a line.
 
-import std/[json, os, posix, strutils, times, algorithm, options]
+import std/[json, os, posix, strutils, times, algorithm, options, tables]
 
 const
   IdChars = {'A'..'Z', 'a'..'z', '0'..'9', '.', '_', '-'}
@@ -35,6 +36,11 @@ type
   StoreError* = object of CatchableError
 
   RefKind* = enum rkFile = "file", rkDiff = "diff"
+
+  Priority* = enum
+    ## A session's priority, one of four levels.
+    ## The ordinal is the rank: higher sorts first.
+    prLow = "low", prNormal = "normal", prHigh = "high", prUrgent = "urgent"
 
   ReferencedFile* = object
     ## One entry of `referenced_files`: a file the question mentions,
@@ -66,6 +72,11 @@ type
     updatedAt*: string
     referencedFiles*: seq[ReferencedFile]
     refRejected*: seq[(string, string)]  ## (entry id or index, reason)
+    sessionPriority*: Priority  ## `session_priority`, `prNormal` when absent or invalid
+    hasSessionPriority*: bool   ## `session_priority` was present and valid
+    priorityBoost*: bool        ## `priority_boost` (`true` or `1`)
+    boostReason*: string        ## `boost_reason`, trimmed, at most 160 characters
+    priorityProblems*: seq[string]  ## invalid priority fields, ignored
     raw*: JsonNode
 
   QuestionDir* = object
@@ -82,6 +93,7 @@ type
     root*: string
 
 proc c_free(p: pointer) {.importc: "free", header: "<stdlib.h>".}
+proc c_rename(a, b: cstring): cint {.importc: "rename", header: "<stdio.h>".}
 var oNoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
   ## POSIX 2008; Linux and macOS both define it.
 
@@ -231,6 +243,51 @@ proc refFileJson*(f: ReferencedFile): JsonNode =
   if f.lineStart > 0: result["lines"] = %*[f.lineStart, f.lineEnd]
   if f.size >= 0: result["size"] = %f.size
 
+const MaxBoostReasonChars* = 160
+
+proc parsePriority*(s: string): Option[Priority] =
+  ## `"urgent" | "high" | "normal" | "low"` (exactly, lower case).
+  case s
+  of "urgent": some(prUrgent)
+  of "high": some(prHigh)
+  of "normal": some(prNormal)
+  of "low": some(prLow)
+  else: none(Priority)
+
+proc clipChars(s: string; n: int): string =
+  ## The first `n` UTF-8 characters of `s`.
+  var count = 0
+  var i = 0
+  while i < s.len:
+    if count == n: return s[0 ..< i]
+    let c = ord(s[i])
+    i += (if c < 0x80: 1 elif c < 0xE0: 2 elif c < 0xF0: 3 else: 4)
+    inc count
+  s
+
+proc parsePriorityFields*(j: JsonNode; r: var Request) =
+  ## `session_priority`, `priority_boost` and `boost_reason` (all optional).
+  ## An invalid value is ignored (the default applies) and named in
+  ## `priorityProblems`; it never makes the question unloadable.
+  r.sessionPriority = prNormal
+  if j.hasKey("session_priority") and j["session_priority"].kind != JNull:
+    let v = j["session_priority"]
+    let p = if v.kind == JString: parsePriority(v.str) else: none(Priority)
+    if p.isSome:
+      r.sessionPriority = p.get
+      r.hasSessionPriority = true
+    else:
+      r.priorityProblems.add "session_priority " & $v & " is not urgent, high, normal or low"
+  if j.hasKey("priority_boost") and j["priority_boost"].kind != JNull:
+    let v = j["priority_boost"]
+    if v.kind == JBool: r.priorityBoost = v.bval
+    elif v.kind == JInt and v.num in [0'i64, 1]: r.priorityBoost = v.num == 1
+    else: r.priorityProblems.add "priority_boost " & $v & " is not a boolean"
+  if j.hasKey("boost_reason") and j["boost_reason"].kind != JNull:
+    let v = j["boost_reason"]
+    if v.kind == JString: r.boostReason = clipChars(v.str.strip, MaxBoostReasonChars).strip
+    else: r.priorityProblems.add "boost_reason is not a string"
+
 proc parseRequest*(text, dirName: string): Request =
   ## Parse and check a `request.json`. Raises `StoreError` naming the
   ## problem.
@@ -266,6 +323,7 @@ proc parseRequest*(text, dirName: string): Request =
   if j.hasKey("revision") and j["revision"].kind == JInt: result.revision = int(j["revision"].num)
   result.updatedAt = j.str("updated_at")
   result.referencedFiles = parseReferencedFiles(j.getOrDefault("referenced_files"), result.refRejected)
+  parsePriorityFields(j, result)
   if result.title.len == 0: result.title = result.id
 
 proc loadQuestion*(s: Store; id: string): QuestionDir =
@@ -445,3 +503,106 @@ proc readComments*(dir: string): seq[JsonNode] =
       except CatchableError: discard
   except IOError, OSError: return
   if result.len > MaxCommentsShown: result = result[result.len - MaxCommentsShown .. ^1]
+
+# ----------------------------------------------------------------------------
+# Session priorities (`session-priorities.json`)
+# ----------------------------------------------------------------------------
+#
+# Live overrides of a session's priority, shared with the asking side:
+#
+#   {"by_session": {"<ah_session_id>": "high"},
+#    "by_asker":   {"<host>:<window>": "urgent"}}
+#
+# Either side may rewrite it; both write it atomically (a temporary file in
+# the same directory, `fsync`, `rename`), so a reader sees the old file or
+# the new one, never a torn one.
+
+type
+  PriorityOverrides* = object
+    bySession*: Table[string, Priority]
+    byAsker*: Table[string, Priority]
+    raw*: JsonNode        ## the whole file, so unknown keys survive a rewrite
+
+  OverridesRead* = object
+    ok*: bool             ## false: the file exists but is not a valid table
+    overrides*: PriorityOverrides
+    error*: string
+    ignored*: seq[string] ## entries with an invalid level, left out
+
+proc sessionPrioritiesPath*(s: Store): string = s.root / "session-priorities.json"
+
+proc parseOverrides*(text: string): OverridesRead =
+  ## Parse the file's text. Entries whose level is not one of the four are
+  ## left out (named in `ignored`); a file that is not a JSON object, or
+  ## whose tables are not objects, is `ok: false`.
+  var j: JsonNode
+  try:
+    j = parseJson(text)
+  except CatchableError as e:
+    return OverridesRead(error: "not JSON: " & e.msg)
+  if j.kind != JObject:
+    return OverridesRead(error: "not a JSON object")
+  result.overrides.raw = j
+  for key in ["by_session", "by_asker"]:
+    if not j.hasKey(key) or j[key].kind == JNull: continue
+    if j[key].kind != JObject:
+      return OverridesRead(error: key & " is not an object")
+    for k, v in j[key]:
+      let p = if v.kind == JString: parsePriority(v.str) else: none(Priority)
+      if k.len == 0 or p.isNone:
+        result.ignored.add key & "[" & k & "]"
+        continue
+      if key == "by_session": result.overrides.bySession[k] = p.get
+      else: result.overrides.byAsker[k] = p.get
+  result.ok = true
+
+proc readOverrides*(s: Store): OverridesRead =
+  ## `session-priorities.json`; a missing file is an empty, valid table.
+  let path = s.sessionPrioritiesPath
+  if not fileExists(path):
+    return OverridesRead(ok: true, overrides: PriorityOverrides(raw: newJObject()))
+  let text =
+    try: readFile(path)
+    except IOError, OSError: return OverridesRead(error: "unreadable: " & getCurrentExceptionMsg())
+  parseOverrides(text)
+
+proc overridesJson*(o: PriorityOverrides): JsonNode =
+  ## The file's JSON: the tables as they are now, other keys as they were.
+  result = if o.raw != nil and o.raw.kind == JObject: o.raw.copy else: newJObject()
+  var bs = newJObject()
+  var keys: seq[string] = @[]
+  for k in o.bySession.keys: keys.add k
+  keys.sort()
+  for k in keys: bs[k] = %($o.bySession[k])
+  var ba = newJObject()
+  keys.setLen(0)
+  for k in o.byAsker.keys: keys.add k
+  keys.sort()
+  for k in keys: ba[k] = %($o.byAsker[k])
+  result["by_session"] = bs
+  result["by_asker"] = ba
+
+proc writeOverridesAtomically*(s: Store; o: PriorityOverrides) =
+  ## Replace `session-priorities.json`: a temporary file (0600) in the state
+  ## directory, `fsync`, `rename` over the target, `fsync` of the directory.
+  ## Raises `StoreError`.
+  let target = s.sessionPrioritiesPath
+  let tmp = s.root / (".session-priorities.json.tmp-" & $getCurrentProcessId())
+  let fd = posix.open(tmp.cstring, O_WRONLY or O_CREAT or O_TRUNC or O_CLOEXEC or oNoFollow, 0o600)
+  if fd < 0:
+    raise newException(StoreError, "cannot create " & tmp & ": " & $strerror(errno))
+  try:
+    discard fchmod(fd, 0o600)
+    writeAll(fd, pretty(overridesJson(o)) & "\n")
+    if fsync(fd) != 0:
+      raise newException(StoreError, "fsync failed: " & $strerror(errno))
+  except StoreError:
+    discard posix.close(fd)
+    discard posix.unlink(tmp.cstring)
+    raise
+  discard posix.close(fd)
+  if c_rename(tmp.cstring, target.cstring) != 0:
+    let err = errno
+    discard posix.unlink(tmp.cstring)
+    raise newException(StoreError, "cannot rename onto " & target & ": " & $strerror(err))
+  fsyncPath(s.root, directory = true)

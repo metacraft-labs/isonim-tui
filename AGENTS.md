@@ -100,7 +100,8 @@ isonim_tui.nimble                        # single-source-of-truth version
 `src/isonim_tui/fasthtml/` holds the FastHTML page support (`dom`,
 `css`, `portable`, `forms`, `layout`) and, under `ask/`, the
 `fasthtml-ask` app (`store` the on-disk protocol, `core` the shared state
-and Undo Send window, `notify` the hook runner, `server` the web surface,
+and Undo Send window, `priority` session priority, boost and ranking,
+`notify` the hook runner, `server` the web surface,
 `tui` the terminal surface, `app` the loop). The CLI is
 `tools/fasthtml_ask/fasthtml_ask.nim`; the user documentation is
 `docs/fasthtml-ask.md`. `layout` is the only renderer the app calls: the

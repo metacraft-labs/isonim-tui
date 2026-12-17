@@ -44,6 +44,8 @@ of pending questions. The question is rendered below it.
   60; also used for `--on-comment-cmd`).
 - `--on-comment-cmd CMD`: run `CMD <id> <comment-id>` after a message is sent
   without answering (see [Messages to the asker](#messages-to-the-asker)).
+- `--on-priority-cmd CMD`: run `CMD <priority>` after you set a session's
+  priority (see [Priority](#priority)); it shares `--on-answer-timeout-secs`.
 - `--no-tui`: run the server only and print the URL on stdout.
 
 `fasthtml-ask validate [--json] PATH` checks a page or a directory against the
@@ -73,6 +75,8 @@ the keys that act on the focused control.
 | `←` / `→` | On a closed select: the previous / next option |
 | `Esc` | Close an open select |
 | `PgUp` / `PgDn` | Scroll the question (the focus moves to a field still on screen) |
+| `Alt+1` … `Alt+4` | Set the priority of this question's session: urgent, high, normal, low |
+| `1` … `4` | The same, when the focused control is not a text field |
 | `Ctrl+Q` | Quit (answers still held are sent first) |
 
 The buttons show their keys: `[ Send Answer (^S) ]` and
@@ -112,6 +116,39 @@ cancel its send. The answer is then dropped, nothing is written or announced,
 and the form shows what you had entered. When the window ends the answer is
 written, logged and announced. Quitting sends the held answers at once.
 
+### Priority
+
+Every question belongs to a session with one of four priorities: **urgent**,
+**high**, **normal** (the default) or **low**. The queue is ordered by
+priority, highest first, then by age. The asker may *boost* one question: it
+counts one level above its session (low becomes normal, normal becomes high),
+but a boost never makes a question urgent — only you can. A boosted question
+is listed before the others of its level.
+
+The question on screen is never replaced because another one outranks it.
+Priority decides where **Next** goes and where you land after a Send:
+
+- **Next** shows the highest-priority question that is not being sent and
+  that you have not seen since you last went round the queue; once you have
+  seen them all it starts again from the top. So when an urgent question
+  arrives while you read another one, Next takes you straight to it.
+- After a **Send**, the highest-priority question still waiting is shown.
+- **Prev** goes back through the questions you visited, in order, so Prev
+  right after a Send shows the question being sent, where you can cancel it.
+
+The terminal shows the priority before the title on the second row —
+`[URGENT]`, `[HIGH]`, `[HIGH+]` (boosted), `[NORM+]`, `[LOW]`, nothing for
+normal — followed by the asker's reason for a boost (`↑ …`). The browser shows
+a priority selector beside Next, a **+boost** pill whose tooltip gives the
+reason, and a one-line explanation such as "High priority · boosted from
+normal: deploy waits on this".
+
+To change a session's priority, pick it in the browser's selector, press `1`
+to `4` in the browser (outside text fields), or `Alt+1` to `Alt+4` in the
+terminal (`1` to `4` there too when the focus is not in a text field). Every
+waiting question of that session takes the new priority at once, and the
+question on screen stays.
+
 ## The state directory
 
 ```text
@@ -124,13 +161,18 @@ answers/<id>.json         the answer, written by fasthtml-ask
 events.jsonl              one JSON object per line, append-only
 .web-token                the URL token (0600), kept across restarts
 url                       the URL being served (0600), while fasthtml-ask runs
+session-priorities.json   session priorities set by you or the asking side
 ```
 
 `request.json` holds `id` (the directory name, `[A-Za-z0-9._-]`), `title`,
 `type`, `created_at` (RFC 3339) and `html_entry` (default `index.html`; a
 relative `.html` or `.htm` path inside the question's directory), and
 optionally `prompt`, `options`, `multi_select`, `asker`, `manager`, `revision`
-(an integer, default 1), `updated_at` and `referenced_files`. Other
+(an integer, default 1), `updated_at`, `referenced_files`, `ah_session_id`,
+`session_priority` (`urgent`, `high`, `normal` or `low`; default `normal`),
+`priority_boost` (`true` or `1` to boost this question) and `boost_reason`
+(shown with the boost; at most 160 characters). An invalid priority field is
+ignored with a notice; it never stops the question from loading. Other
 fields are kept and passed through to the events. The queue is scanned twice a
 second, so new questions appear without a restart.
 
@@ -169,6 +211,28 @@ hard link to the final name, which never replaces an existing answer):
 - `comment.notify.delivered` / `comment.notify.failed`: the outcome of
   `--on-comment-cmd` (`detail`: the comment id, a colon, and what
   `notify.*` would hold).
+
+- `priority.changed`: you set a session's priority (`detail`:
+  `<from> -> <to>`; `answer_path`: `session-priorities.json`).
+- `priority.sync.delivered` / `priority.sync.failed`: the outcome of
+  `--on-priority-cmd` (`detail`: the priority, a colon, and what `notify.*`
+  would hold).
+
+`session-priorities.json` holds the priorities set after the questions were
+written, by you or by the asking side:
+
+```json
+{"by_session": {"<ah_session_id>": "high"},
+ "by_asker": {"<asker>": "urgent"}}
+```
+
+A question's session priority is, first match wins: `by_session` of its
+`ah_session_id`, `by_asker` of its `asker`, its own `session_priority`, then
+`normal`. The file is read again whenever it changes; a missing file is
+empty, and a file that is not valid JSON is ignored (with a notice) and the
+previous priorities kept. When you set a priority, both entries of the
+question (its session and its asker, when present) are written; the file is
+replaced atomically (a temporary file, `fsync`, `rename`) with mode 0600.
 
 Nothing is written while an answer is held. An answer also records the
 `revision` of the question it answered.
@@ -278,6 +342,11 @@ output goes to temporary files and is read when it exits, so it may start
 background programs. When `fasthtml-ask` quits, commands still running after
 their timeout are killed and reported as `notify.failed`.
 
+When you set a session's priority, `--on-priority-cmd` runs as
+`/bin/sh -c 'CMD <priority>'` under the same rules, with `FASTHTML_ASK_ID`
+(the question on screen), `FASTHTML_ASK_DIR`, `FASTHTML_ASK_PRIORITY`,
+`FASTHTML_ASK_AH_SESSION_ID`, `FASTHTML_ASK_ASKER` and `FASTHTML_ASK_SURFACE`.
+
 ## Writing a question page
 
 Link the kit, write plain HTML, and give every control a `name`:
@@ -360,15 +429,23 @@ at once.
 | `POST /api/questions/<id>/undo` | Cancel that question's held answer |
 | `POST /api/undo` | Cancel the most recent held answer |
 | `POST /api/select` | `{"id": "…"}`: show that question on both surfaces |
+| `POST /api/next`, `POST /api/prev` | Next / Prev as described under [Priority](#priority) |
+| `POST /api/priority` | `{"id", "priority"}`: set the priority of that question's session |
 
 An answer's body is `{"response": {…}, "comment": "…"}`. A required field
 left empty gets 422, an answer already held 409. A message that is empty gets
-400, one over 64 KiB 413, one for an unknown question 404.
+400, one over 64 KiB 413, one for an unknown question 404. A priority that is
+not one of the four levels gets 400, an unknown question 404, and a question
+with neither `ah_session_id` nor `asker` 409; on success the state is
+returned.
 
 In `/api/state`, `current` carries `revision`, `page_key` (it changes whenever
 the question is reloaded in place), `referenced_files` (each entry as in
 `request.json`, plus `available`, `problem` and `url`),
-`referenced_files_rejected` and `comments`.
+`referenced_files_rejected` and `comments`. Every question (in `questions`,
+in `current` and in `/api/questions/<id>`) carries `session_priority`,
+`priority_boost`, `boost_reason`, `effective_priority`, `boosted` and
+`priority_explanation`.
 
 The kit is served without a token at `/api/v1/feedback-kit.css`,
 `/api/v1/feedback-client.js`, `/api/v1/feedback-kit.md` and
@@ -401,8 +478,8 @@ focused.
 ## Tests
 
 `just test` runs the parser, validator, form-value, layout, send-queue,
-terminal, terminal mouse-and-keyboard, HTTP, referenced-files and
-messages/edit suites
+terminal, terminal mouse-and-keyboard, HTTP, referenced-files,
+messages/edit, restart-handoff and priority suites
 (`tests/test_fasthtml_*.nim`). `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty. `just test-fasthtml-ask-browser`

@@ -5,7 +5,7 @@
 ##                [--public-host NAME] [--no-token] [--ephemeral-token]
 ##                [--reconnect-hint TEXT] [--undo-window-secs S]
 ##                [--on-answer-cmd CMD] [--on-answer-timeout-secs S]
-##                [--on-comment-cmd CMD] [--no-tui]
+##                [--on-comment-cmd CMD] [--on-priority-cmd CMD] [--no-tui]
 ##   fasthtml-ask validate [--json] FILE-OR-DIR
 ##
 ## See the module documentation of `isonim_tui/fasthtml/ask/app` and
@@ -39,6 +39,10 @@ Options for serve:
   --on-answer-timeout-secs S  kill the command after S seconds (default 60)
   --on-comment-cmd CMD      run `CMD <id> <comment-id>` after a message is sent
                             without answering (same timeout)
+  --on-priority-cmd CMD     run `CMD <priority>` after the operator sets a
+                            session's priority (urgent, high, normal, low;
+                            the question, session and asker are in the
+                            FASTHTML_ASK_* environment; same timeout)
   --no-tui                  run without a terminal surface (prints the URL)
 """
 
@@ -95,6 +99,7 @@ proc serveMain(args: seq[string]) =
       of "undo-window-secs": opts.undoWindowSecs = parseFloatOpt(key, val)
       of "on-answer-cmd": opts.onAnswerCmd = val
       of "on-comment-cmd": opts.onCommentCmd = val
+      of "on-priority-cmd": opts.onPriorityCmd = val
       of "on-answer-timeout-secs": opts.onAnswerTimeoutSecs = parseFloatOpt(key, val)
       of "no-tui": opts.noTui = true
       of "help", "h":

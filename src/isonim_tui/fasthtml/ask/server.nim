@@ -293,15 +293,32 @@ proc commentRoute(s: AskServer; req: Request) {.async.} =
     return
   await req.sendJson(Http200, %*{"comment_id": r.commentId, "state": s.core.stateJson})
 
+proc priorityRoute(s: AskServer; req: Request) {.async.} =
+  ## `POST /api/priority {"id", "priority"}`: set the priority of the
+  ## question's session (§3.5) → 200 with the state.
+  let b = parseBody(req)
+  if b == nil or not b.hasKey("id") or b["id"].kind != JString or
+     not b.hasKey("priority") or b["priority"].kind != JString:
+    await req.sendJson(Http400, %*{"error": "body must be {\"id\": \"...\", \"priority\": \"urgent|high|normal|low\"}"})
+    return
+  let r = s.core.setSessionPriority(b["id"].str, b["priority"].str, sfWeb)
+  case r.status
+  of psOk: await req.sendJson(Http200, s.core.stateJson)
+  of psUnknownQuestion: await req.sendJson(Http404, %*{"error": r.message})
+  of psBadLevel: await req.sendJson(Http400, %*{"error": r.message})
+  of psNoSession: await req.sendJson(Http409, %*{"error": r.message})
+  of psWriteFailed: await req.sendJson(Http500, %*{"error": r.message})
+
 proc questionJson(s: AskServer; id: string): JsonNode =
   let q = s.core.find(id)
   if q == nil: return nil
-  %*{"id": q.id, "title": q.title, "type": q.qtype, "portable": q.portable,
+  result = %*{"id": q.id, "title": q.title, "type": q.qtype, "portable": q.portable,
      "revision": q.request.revision, "updated_at": q.request.updatedAt,
      "held": s.core.isHeld(q.id), "page_key": q.id & ":" & $q.reloads,
      "referenced_files": q.referencedFilesJson,
      "referenced_files_rejected": q.rejectedFilesJson,
      "comments": q.commentsJson}
+  s.core.addPriority(result, q)
 
 proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
   {.cast(gcsafe).}:
@@ -377,6 +394,13 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
         await req.sendJson(Http200, s.core.stateJson)
     elif path == "/api/comment" and meth == HttpPost:
       await s.commentRoute(req)
+    elif path == "/api/priority" and meth == HttpPost:
+      await s.priorityRoute(req)
+    elif (path == "/api/next" or path == "/api/prev") and meth == HttpPost:
+      # The core's Next / Prev (§8): priority order and the visit history
+      # live there, so both surfaces move the same way.
+      if path == "/api/next": s.core.next() else: s.core.prev()
+      await req.sendJson(Http200, s.core.stateJson)
     elif path.startsWith("/api/questions/") and meth == HttpGet and
          '/' notin path["/api/questions/".len .. ^1]:
       let j = s.questionJson(path["/api/questions/".len .. ^1])

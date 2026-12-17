@@ -14,12 +14,24 @@
 ## `question.answered` event, then the notify hook. This mirrors an email
 ## client's undo-send, where a message is held, not recalled.
 ##
+## **Priority**: the list is ordered
+## by effective priority (`priority.nim`), re-resolved on every scan from
+## `session-priorities.json` and each `request.json`. The question on
+## screen is never replaced because another one outranks it: priority
+## decides where Next and the move after a Send go, not what is shown now.
+## Next prefers the highest-ranked question that is not held and not yet
+## seen in the current sweep; Prev walks back through the questions the
+## operator actually visited, so Prev after a Send lands on the held
+## question and its Cancel send.
+##
 ## Time is injected (`clock` for deadlines, monotonic seconds; `wallClock`
 ## for the timestamps written), so tests drive the window without sleeping.
 
-import std/[json, tables, times, options, algorithm, os, monotimes, strutils]
+import std/[json, tables, times, options, algorithm, os, monotimes, strutils, sets]
 import ../forms
-import ./store, ./question, ./notify
+import ./store, ./question, ./notify, ./priority
+
+export priority
 
 type
   Surface* = enum
@@ -62,8 +74,13 @@ type
     version*: int                      ## bumped on every visible change
     notify*: NotifyRunner
     commentNotify*: NotifyRunner       ## `--on-comment-cmd`
+    priorityNotify*: NotifyRunner      ## `--on-priority-cmd`
     clock*: proc(): float {.closure.}
     wallClock*: proc(): Time {.closure.}
+    overrides*: PriorityOverrides      ## the last good `session-priorities.json`
+    overridesStamp: string             ## its `statStamp` when read ("" = never)
+    history*: seq[string]              ## questions visited before `current` (Prev pops)
+    swept*: HashSet[string]            ## seen in the current Next sweep
     nextOrder: int
     lastScan: float
 
@@ -73,9 +90,11 @@ proc monoSeconds*(): float =
 proc newAskCore*(store: Store; undoWindow = 15.0; notify: NotifyRunner = nil;
                  clock: proc(): float {.closure.} = nil;
                  wallClock: proc(): Time {.closure.} = nil;
-                 commentNotify: NotifyRunner = nil): AskCore =
+                 commentNotify: NotifyRunner = nil;
+                 priorityNotify: NotifyRunner = nil): AskCore =
   result = AskCore(store: store, undoWindow: max(0.0, undoWindow),
                    notify: notify, commentNotify: commentNotify,
+                   priorityNotify: priorityNotify,
                    clock: (if clock != nil: clock else: monoSeconds),
                    wallClock: (if wallClock != nil: wallClock else: getTime),
                    lastScan: -1e18)
@@ -114,28 +133,76 @@ proc latestHeld*(c: AskCore): Option[HeldSend] =
       best = h.order
       result = some(h)
 
-proc sortQuestions(c: AskCore) =
-  c.questions.sort(proc(a, b: Question): int =
-    result = cmp(a.request.createdAt, b.request.createdAt)
-    if result == 0: result = cmp(a.id, b.id))
+proc priorityOf*(c: AskCore; q: Question): PriorityInfo =
+  ## The question's resolved session priority, boost and effective priority.
+  resolve(c.overrides, q.request)
 
-proc ensureCurrent(c: AskCore; preferIndex = 0) =
-  ## Keep `current` naming a question in the list: the first one that is
-  ## not held at or after `preferIndex`, else any.
+proc sortQuestions(c: AskCore): bool =
+  ## Order the list by rank (`priority.rankCmp`); true when the order changed.
+  var before: seq[string] = @[]
+  for q in c.questions: before.add q.id
+  var keyed: seq[(PriorityInfo, Question)] = @[]
+  for q in c.questions: keyed.add (c.priorityOf(q), q)
+  keyed.sort(proc(a, b: (PriorityInfo, Question)): int =
+    rankCmp(a[0], b[0], a[1].request.createdAt, b[1].request.createdAt, a[1].id, b[1].id))
+  c.questions.setLen(0)
+  for (_, q) in keyed: c.questions.add q
+  for i, q in c.questions:
+    if before[i] != q.id: return true
+
+proc topUnheld(c: AskCore; exclude = ""): string =
+  ## The highest-ranked question that is not held (and not `exclude`).
+  for q in c.questions:
+    if q.id != exclude and not c.held.hasKey(q.id): return q.id
+  ""
+
+proc moveTo(c: AskCore; id: string; remember: bool) =
+  ## Put `id` on screen. `remember` pushes the question it replaces onto the
+  ## visit history (what Prev walks back through).
+  if id.len == 0 or id == c.current: return
+  if remember and c.current.len > 0 and c.find(c.current) != nil:
+    c.history.add c.current
+    if c.history.len > 256: c.history.delete(0)
+  c.current = id
+  c.swept.incl id
+  c.changed()
+
+proc ensureCurrent(c: AskCore) =
+  ## Keep `current` naming a question in the list. Only when it left the
+  ## list: the highest-ranked question not held, else the first.
   if c.find(c.current) != nil: return
   if c.questions.len == 0:
     if c.current.len > 0: c.changed()
     c.current = ""
     return
-  let start = max(0, min(preferIndex, c.questions.len - 1))
-  for k in 0 ..< c.questions.len:
-    let q = c.questions[(start + k) mod c.questions.len]
-    if not c.held.hasKey(q.id):
-      c.current = q.id
-      c.changed()
-      return
-  c.current = c.questions[start].id
+  var pick = c.topUnheld()
+  if pick.len == 0: pick = c.questions[0].id
+  c.current = pick
+  c.swept.incl pick
   c.changed()
+
+proc loadOverrides(c: AskCore): bool =
+  ## Read `session-priorities.json` when its stamp changed; true when the
+  ## tables changed. A malformed file keeps the last good tables and is
+  ## reported once (until the file changes again).
+  let path = c.store.sessionPrioritiesPath
+  let stamp = statStamp(path)
+  if stamp == c.overridesStamp: return false
+  c.overridesStamp = stamp
+  let r = c.store.readOverrides()
+  if not r.ok:
+    c.say("Ignored session-priorities.json (" & r.error & "); keeping the previous priorities")
+    return false
+  if r.ignored.len > 0:
+    c.say("session-priorities.json: ignored " & r.ignored.join(", ") &
+          " (the level must be urgent, high, normal or low)")
+  result = r.overrides.bySession != c.overrides.bySession or
+           r.overrides.byAsker != c.overrides.byAsker
+  c.overrides = r.overrides
+
+proc warnPriority(c: AskCore; q: Question) =
+  if q.request.priorityProblems.len > 0:
+    c.say("queue/" & q.id & "/request.json: ignored " & q.request.priorityProblems.join("; "))
 
 # ----------------------------------------------------------------------------
 # The queue
@@ -146,15 +213,15 @@ proc rescan*(c: AskCore) =
   ## drop answered and withdrawn ones. A held send whose question left the
   ## queue is dropped without writing anything.
   c.lastScan = c.clock()
+  let overridesChanged = c.loadOverrides()
   # Questions already loaded are not read again: a scan is a directory
   # listing plus a request.json read for each new entry.
   let scan = c.store.scan(proc(id: string): bool = c.find(id) != nil)
   var seen = initTable[string, QuestionDir]()
   for qd in scan.pending: seen[qd.id] = qd
-  var removedAt = -1
   var kept: seq[Question] = @[]
   var resort = false
-  for i, q in c.questions:
+  for q in c.questions:
     if seen.hasKey(q.id):
       # Edited in place? Only `stat`s here; the page is read again only
       # when one of its files changed.
@@ -166,6 +233,7 @@ proc rescan*(c: AskCore) =
           if nq.request.createdAt != q.request.createdAt: resort = true
           kept.add nq
           c.say("Updated \"" & nq.title & "\" (rev " & $nq.request.revision & ")")
+          c.warnPriority(nq)
         else:
           # A half-written or broken edit: keep showing the last good
           # version, and try again on the next scan.
@@ -180,21 +248,24 @@ proc rescan*(c: AskCore) =
       else:
         kept.add q
     else:
-      if q.id == c.current: removedAt = i
       if c.held.hasKey(q.id):
         c.held.del q.id
         let why = if c.store.isWithdrawn(q.id): "withdrawn" else: "answered elsewhere"
         c.say("Dropped the held answer to \"" & q.title & "\": the question was " & why)
       c.drafts.del q.id
+      c.swept.excl q.id
       c.changed()
   c.questions = kept
   var added = 0
   for id, qd in seen:
     if c.find(id) == nil:
-      c.questions.add loadPage(qd)
+      let nq = loadPage(qd)
+      c.questions.add nq
+      c.warnPriority(nq)
       inc added
-  if added > 0 or resort:
-    c.sortQuestions()
+  # Re-ranked on every scan: an override, an edit or an arrival may move
+  # questions, but never `current` (it is an id, not a position).
+  if c.sortQuestions() or added > 0 or resort or overridesChanged:
     c.changed()
   if scan.invalid != c.invalid:
     c.invalid = scan.invalid
@@ -202,7 +273,7 @@ proc rescan*(c: AskCore) =
       let (name, why) = scan.invalid[0]
       c.say("Skipped queue/" & name & ": " & why &
             (if scan.invalid.len > 1: " (+" & $(scan.invalid.len - 1) & " more)" else: ""))
-  c.ensureCurrent(if removedAt >= 0: removedAt else: 0)
+  c.ensureCurrent()
 
 proc rescanIfDue*(c: AskCore; intervalSecs = 0.5) =
   if c.clock() - c.lastScan >= intervalSecs: c.rescan()
@@ -212,21 +283,50 @@ proc rescanIfDue*(c: AskCore; intervalSecs = 0.5) =
 # ----------------------------------------------------------------------------
 
 proc select*(c: AskCore; id: string): bool =
+  ## Put `id` on screen (a click, `POST /api/select`); the question it
+  ## replaces goes onto the visit history.
   if c.find(id) == nil: return false
-  if c.current != id:
-    c.current = id
-    c.changed()
+  c.moveTo(id, remember = true)
   true
 
-proc step(c: AskCore; delta: int) =
-  if c.questions.len == 0: return
+proc step(c: AskCore; delta: int): string =
+  ## The question `delta` places from `current` in the ranked list, wrapping.
+  if c.questions.len == 0: return ""
   let i = c.indexOf(c.current)
   let n = c.questions.len
   let j = if i < 0: 0 else: (i + delta + n) mod n
-  discard c.select(c.questions[j].id)
+  c.questions[j].id
 
-proc next*(c: AskCore) = c.step(1)
-proc prev*(c: AskCore) = c.step(-1)
+proc next*(c: AskCore) =
+  ## The highest-ranked question that is not held and not yet seen in this
+  ## sweep. When every one has been seen, a new sweep starts from the top.
+  ## From a held question with none unseen, and when every other question
+  ## is held, Next steps through the ranked list (so it cycles through the
+  ## held ones instead of bouncing back to the one it came from).
+  if c.questions.len == 0: return
+  var pick = ""
+  for q in c.questions:
+    if q.id != c.current and not c.held.hasKey(q.id) and q.id notin c.swept:
+      pick = q.id
+      break
+  if pick.len == 0 and not c.held.hasKey(c.current):
+    pick = c.topUnheld(exclude = c.current)
+    if pick.len > 0:
+      c.swept.clear()
+      c.swept.incl c.current
+  if pick.len == 0: pick = c.step(1)
+  c.moveTo(pick, remember = true)
+
+proc prev*(c: AskCore) =
+  ## Back to the question visited before this one (a held one included, so
+  ## Prev after a Send reaches its Cancel send). With no history left, the
+  ## question before this one in the ranked list.
+  while c.history.len > 0:
+    let id = c.history.pop()
+    if id != c.current and c.find(id) != nil:
+      c.moveTo(id, remember = false)
+      return
+  c.moveTo(c.step(-1), remember = false)
 
 proc position*(c: AskCore): int =
   ## 1-based position of the current question (0 when none).
@@ -280,30 +380,44 @@ proc commit(c: AskCore; h: HeldSend) =
   let i = c.indexOf(h.id)
   if i >= 0:
     c.questions.delete(i)
+  c.swept.excl h.id
   c.changed()
-  c.ensureCurrent(max(0, i))
+  c.ensureCurrent()
 
-proc recordNotify(c: AskCore; outcomes: seq[NotifyOutcome]; comments = false) =
+type HookKind = enum hkAnswer, hkComment, hkPriority
+
+proc recordNotify(c: AskCore; outcomes: seq[NotifyOutcome]; kind = hkAnswer) =
   ## `notify.*` events for answer hooks; `comment.notify.*` for comment
-  ## hooks (their detail starts with the comment id).
+  ## hooks and `priority.sync.*` for priority hooks (their detail starts
+  ## with the comment id / the priority).
   for o in outcomes:
     let qd = try: some(c.store.loadQuestion(o.id)) except StoreError, OSError: none(QuestionDir)
     var req = if qd.isSome: qd.get.request else: Request(id: o.id)
-    let prefix = if comments: "comment.notify." else: "notify."
-    let path = if comments: c.store.commentsPath(o.id) else: c.store.answerPath(o.id)
-    let detail = if comments and o.args.len > 0: o.args[0] & ": " & o.detail else: o.detail
+    let prefix = case kind
+                 of hkAnswer: "notify."
+                 of hkComment: "comment.notify."
+                 of hkPriority: "priority.sync."
+    let path = case kind
+               of hkAnswer: c.store.answerPath(o.id)
+               of hkComment: c.store.commentsPath(o.id)
+               of hkPriority: c.store.sessionPrioritiesPath
+    let detail = if kind != hkAnswer and o.args.len > 0: o.args[0] & ": " & o.detail else: o.detail
     try:
       c.store.appendEvent(makeEvent(prefix & (if o.delivered: "delivered" else: "failed"),
                                     req, path, detail, c.wallClock()))
     except StoreError, OSError, IOError:
       discard
     if not o.delivered:
-      c.say((if comments: "Message notification for " else: "Notification for ") & o.id &
-            " failed: " & o.detail)
+      let what = case kind
+                 of hkAnswer: "Notification for "
+                 of hkComment: "Message notification for "
+                 of hkPriority: "Priority sync for "
+      c.say(what & o.id & " failed: " & o.detail)
 
 proc pollNotify*(c: AskCore) =
   if c.notify != nil: c.recordNotify(c.notify.poll())
-  if c.commentNotify != nil: c.recordNotify(c.commentNotify.poll(), comments = true)
+  if c.commentNotify != nil: c.recordNotify(c.commentNotify.poll(), hkComment)
+  if c.priorityNotify != nil: c.recordNotify(c.priorityNotify.poll(), hkPriority)
 
 proc tick*(c: AskCore) =
   ## Commit every held send whose window has expired (in deadline order)
@@ -347,14 +461,9 @@ proc submit*(c: AskCore; id: string; values: JsonNode; comment = "";
     if c.held.hasKey(id):        # the write failed; it is retried
       return SubmitResult(status: ssHeld, message: c.notice)
     return SubmitResult(status: ssCommitted)
-  # Move on to the next question still waiting for an answer.
-  let i = c.indexOf(id)
-  let n = c.questions.len
-  for k in 1 .. n:
-    let cand = c.questions[(i + k) mod n]
-    if not c.held.hasKey(cand.id):
-      discard c.select(cand.id)
-      break
+  # Move on to the highest-ranked question still waiting for an answer;
+  # the held one goes onto the history, so Prev comes back to it.
+  c.moveTo(c.topUnheld(), remember = true)
   c.say("Sending the answer to \"" & q.title & "\" in " & $int(c.undoWindow) & " s")
   SubmitResult(status: ssHeld)
 
@@ -425,6 +534,62 @@ proc comment*(c: AskCore; id, text: string; surface = sfTui): CommentResult =
   c.say("Sent a message about \"" & q.title & "\"")
   CommentResult(ok: true, commentId: cid)
 
+type
+  PriorityStatus* = enum
+    psOk, psUnknownQuestion, psBadLevel, psNoSession, psWriteFailed
+
+  PriorityResult* = object
+    status*: PriorityStatus
+    message*: string
+    fromLevel*, toLevel*: Priority
+
+proc setSessionPriority*(c: AskCore; id, level: string; surface = sfTui): PriorityResult =
+  ## The operator sets the priority of `id`'s session: `by_session[its
+  ## ah_session_id]` and `by_asker[its asker]` (each when non-empty) in
+  ## `session-priorities.json`, so every pending question of that session
+  ## takes it at once. Logs `priority.changed` and starts the
+  ## `--on-priority-cmd` hook. The list is re-ranked; `current` stays.
+  let q = c.find(id)
+  if q == nil: return PriorityResult(status: psUnknownQuestion, message: "no pending question " & id)
+  let p = parsePriority(level)
+  if p.isNone:
+    return PriorityResult(status: psBadLevel,
+                          message: "priority must be urgent, high, normal or low, not " & level)
+  let req = q.request
+  if req.ahSessionId.len == 0 and req.asker.len == 0:
+    return PriorityResult(status: psNoSession,
+                          message: "the question names no ah_session_id or asker to set a priority for")
+  # Merge onto the file as it is now (the asking side may have written it).
+  discard c.loadOverrides()
+  let fromLevel = c.priorityOf(q).session
+  var o = c.overrides
+  if req.ahSessionId.len > 0: o.bySession[req.ahSessionId] = p.get
+  if req.asker.len > 0: o.byAsker[req.asker] = p.get
+  try:
+    c.store.writeOverridesAtomically(o)
+  except StoreError, OSError, IOError:
+    let msg = "could not write session-priorities.json: " & getCurrentExceptionMsg()
+    c.say(msg)
+    return PriorityResult(status: psWriteFailed, message: msg)
+  c.overrides = o
+  c.overridesStamp = statStamp(c.store.sessionPrioritiesPath)
+  discard c.sortQuestions()
+  let now = c.wallClock()
+  try:
+    c.store.appendEvent(makeEvent("priority.changed", req, c.store.sessionPrioritiesPath,
+                                  $fromLevel & " -> " & $p.get, now))
+  except StoreError, OSError, IOError:
+    c.say("The priority is set, but events.jsonl could not be appended: " & getCurrentExceptionMsg())
+  if c.priorityNotify.enabled:
+    c.priorityNotify.enqueue NotifyJob(id: id, args: @[$p.get], omitId: true, env: @[
+      ("FASTHTML_ASK_ID", id), ("FASTHTML_ASK_DIR", c.store.root),
+      ("FASTHTML_ASK_PRIORITY", $p.get), ("FASTHTML_ASK_AH_SESSION_ID", req.ahSessionId),
+      ("FASTHTML_ASK_ASKER", req.asker), ("FASTHTML_ASK_SURFACE", $surface)])
+  let who = if req.ahSessionId.len > 0: "session " & req.ahSessionId else: req.asker
+  c.say(label(p.get) & " priority for " & who & " (was " & $fromLevel & ")")
+  c.changed()
+  PriorityResult(status: psOk, fromLevel: fromLevel, toLevel: p.get)
+
 proc flushAll*(c: AskCore) =
   ## Commit every held send now (used on quit), then let the notify hooks
   ## finish (bounded by their timeout).
@@ -438,21 +603,37 @@ proc flushAll*(c: AskCore) =
   if c.notify != nil:
     c.recordNotify(c.notify.drain(c.notify.timeoutSecs))
   if c.commentNotify != nil:
-    c.recordNotify(c.commentNotify.drain(c.commentNotify.timeoutSecs), comments = true)
+    c.recordNotify(c.commentNotify.drain(c.commentNotify.timeoutSecs), hkComment)
+  if c.priorityNotify != nil:
+    c.recordNotify(c.priorityNotify.drain(c.priorityNotify.timeoutSecs), hkPriority)
 
 # ----------------------------------------------------------------------------
 # State for the surfaces
 # ----------------------------------------------------------------------------
 
+proc addPriority*(c: AskCore; j: JsonNode; q: Question) =
+  ## The priority fields of a question's JSON (§3, §8).
+  let p = c.priorityOf(q)
+  j["ah_session_id"] = %q.request.ahSessionId
+  j["session_priority"] = %($p.session)
+  j["session_priority_source"] = %($p.source)
+  j["priority_boost"] = %p.boostRequested
+  j["boost_reason"] = %p.boostReason
+  j["effective_priority"] = %($p.effective)
+  j["boosted"] = %p.boosted
+  j["priority_explanation"] = %p.explanation
+
 proc stateJson*(c: AskCore): JsonNode =
   ## The model both surfaces draw, as the web shell receives it.
   var qs = newJArray()
   for q in c.questions:
-    qs.add %*{"id": q.id, "title": q.title, "type": q.qtype,
+    let e = %*{"id": q.id, "title": q.title, "type": q.qtype,
               "created_at": q.request.createdAt, "asker": q.request.asker,
               "manager": q.request.manager, "portable": q.portable,
               "held": c.held.hasKey(q.id), "revision": q.request.revision,
               "files": q.files.len, "comments": q.comments.len}
+    c.addPriority(e, q)
+    qs.add e
   var held = newJArray()
   var hs: seq[HeldSend] = @[]
   for _, h in c.held: hs.add h
@@ -471,6 +652,7 @@ proc stateJson*(c: AskCore): JsonNode =
              "referenced_files": q.referencedFilesJson,
              "referenced_files_rejected": q.rejectedFilesJson,
              "comments": q.commentsJson}
+    c.addPriority(cur, q)
     if c.held.hasKey(q.id):
       cur["draft"] = %*{"values": c.held[q.id].values, "comment": c.held[q.id].comment}
     elif c.drafts.hasKey(q.id):
