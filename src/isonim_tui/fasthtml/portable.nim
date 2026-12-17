@@ -26,7 +26,7 @@ const
   WrapperElements* = ["html", "head", "body", "title", "meta", "link", "style"]
   PortableAttributes* = [
     "name", "value", "type", "min", "max", "step", "checked", "selected",
-    "multiple", "placeholder", "required", "data-ah-required",
+    "multiple", "placeholder", "required", "data-ah-required", "data-ah-choice",
     "data-ah-submit", "data-ah-chart", "id", "for", "class", "alt", "src",
     "href", "colspan", "rowspan", "open", "style"]
   WrapperAttributes = ["lang", "charset", "rel", "href", "content", "name",

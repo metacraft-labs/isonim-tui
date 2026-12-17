@@ -702,7 +702,7 @@ proc questionDetailJson*(c: AskCore; q: Question): JsonNode =
               "page_key": q.pageKey, "reloads": q.reloads,
               "referenced_files": q.referencedFilesJson,
               "referenced_files_rejected": q.rejectedFilesJson,
-              "comments": q.commentsJson}
+              "comments": q.commentsJson, "choice_fields": %q.choiceFields}
   c.addPriority(result, q)
   if c.held.hasKey(q.id):
     result["draft"] = %*{"values": c.held[q.id].values, "comment": c.held[q.id].comment}

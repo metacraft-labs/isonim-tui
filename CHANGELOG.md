@@ -6,6 +6,10 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` honours `data-ah-choice`: a page of any type marks the
+  controls of its choice, and an answer whose marked controls and comment are
+  all empty is refused (`400` `empty_choice`); the question JSON lists them as
+  `choice_fields`, and the attribute is in the portable subset.
 - `fasthtml-ask` keeps every answer's form values in `answers/<id>.json`
   (`values`, beside the mapped `response`), and refuses an `options` answer
   with nothing chosen and no comment on both surfaces (`400` `empty_choice` on

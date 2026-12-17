@@ -185,13 +185,31 @@ proc mapResponse*(q: Question; values: JsonNode): JsonNode =
 const EmptyChoiceMessage* =
   "nothing chosen: pick an option, write another answer or add a comment"
 
+proc choiceFields*(q: Question): seq[string] =
+  ## The names of the controls the page marks as its choice with
+  ## `data-ah-choice` (spec §4.4, the choice marker), in document order.
+  for c in q.form.controls:
+    if c.choice and c.name.len > 0 and c.kind != fcSubmit and c.name notin result:
+      result.add c.name
+
 proc emptyChoice*(q: Question; values: JsonNode; comment: string): bool =
-  ## Whether an `options` answer says nothing (spec §4.4): every typed value
-  ## empty — the page's own `comment` field included — and the comment
-  ## strip blank. An empty choice with a comment is a valid answer.
-  if q.qtype != "options": return false
+  ## Whether an answer says nothing (spec §4.4). A page that marks its choice
+  ## with `data-ah-choice`, of any type: every marked value empty, and the
+  ## comment (the strip and a page field named `comment`) blank. Otherwise an
+  ## `options` question: every typed value empty — the page's own `comment`
+  ## field included — and the comment strip blank. An empty choice with a
+  ## comment is a valid answer.
   if comment.strip.len > 0: return false
-  if values == nil or values.kind != JObject: return true
+  let obj = values != nil and values.kind == JObject
+  let marked = q.choiceFields
+  if marked.len > 0:
+    if obj:
+      if not isEmptyValue(values.getOrDefault("comment")): return false
+      for name in marked:
+        if not isEmptyValue(values.getOrDefault(name)): return false
+    return true
+  if q.qtype != "options": return false
+  if not obj: return true
   for _, v in values:
     if not isEmptyValue(v): return false
   true

@@ -31,7 +31,9 @@ numbers for `number`/`range`, `true`/`false` for a lone checkbox, an array
 for a multi-select or a name used more than once, the chosen value of a
 radio group (`null` when none), strings otherwise. A named submit button adds
 its own `value` (use two of them for Approve / Reject). `data-ah-required`
-blocks submit until the field is filled.
+blocks submit until the field is filled. `data-ah-choice` on the controls of
+the answer's choice (or on a `fieldset` around them) refuses an answer whose
+marked controls and comment are all empty.
 
 **Layout classes.** `ah-stack` (column), `ah-row` (row), `ah-grid` (card
 grid), `ah-card`, `ah-compare` (2–3 options side by side), `ah-callout`,
@@ -45,7 +47,7 @@ strong em code pre blockquote ul ol li dl dt dd hr br details summary figure
 figcaption table thead tbody tr th td img a form label fieldset legend input
 select option textarea button`. Input types: `text number range checkbox
 radio email url date`. Attributes: `name value type min max step checked
-selected multiple placeholder required data-ah-required data-ah-submit
+selected multiple placeholder required data-ah-required data-ah-choice data-ah-submit
 data-ah-chart id for class alt src href colspan rowspan open style`. CSS
 (in `<style>` or `style=`): display (`block inline flex grid none`), flex and
 grid layout, `gap`, margins, paddings, borders, sizes, `color`,

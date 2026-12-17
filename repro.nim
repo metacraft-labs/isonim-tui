@@ -591,6 +591,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # FHA-M10: answers keep their values; an empty choice refused. Serves on a
   # loopback port.
   spec("test_fasthtml_ask_empty_choice"),
+  # FHA-M11: the data-ah-choice marker refuses an empty choice on any type.
+  # Serves on a loopback port.
+  spec("test_fasthtml_ask_choice_marker"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

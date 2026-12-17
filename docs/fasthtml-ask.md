@@ -401,6 +401,14 @@ more than once, the chosen value of a radio group, strings otherwise. A named
 `data-ah-submit` button adds its own value. `data-ah-required` blocks the send
 until the field is filled; the server checks it too.
 
+`data-ah-choice` marks the controls that make up the page's answer, on the
+controls or on an element containing them (a `fieldset`, a `div`). An answer
+whose marked controls are all empty, with no comment (the comment strip, or a
+page field named `comment`), says nothing and is refused, for every question
+type: "nothing chosen: pick an option, write another answer or add a comment"
+(`400` with `"reason": "empty_choice"` on the web). Unmarked fields do not
+count. The question's JSON lists the marked names as `choice_fields`.
+
 The portable subset is the elements, attributes and CSS that render without a
 browser:
 
@@ -410,7 +418,7 @@ browser:
   textarea button`.
 - **Input types:** `text number range checkbox radio email url date`.
 - **Attributes:** `name value type min max step checked selected multiple
-  placeholder required data-ah-required data-ah-submit data-ah-chart id for
+  placeholder required data-ah-required data-ah-choice data-ah-submit data-ah-chart id for
   class alt src href colspan rowspan open style`.
 - **CSS:** `display` (`block inline flex grid none`), flex and grid layout,
   `gap`, margins, paddings, borders, sizes, `color`, `background-color`,

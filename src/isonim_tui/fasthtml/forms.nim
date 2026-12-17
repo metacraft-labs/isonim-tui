@@ -41,6 +41,7 @@ type
     checked*: bool         ## initial checked state (checkbox/radio)
     multiple*: bool        ## select multiple
     required*: bool        ## `required` or `data-ah-required`
+    choice*: bool          ## part of the page's choice: `data-ah-choice` on it or an ancestor
     placeholder*: string
     min*, max*, step*: string
     options*: seq[FhOption]
@@ -75,9 +76,11 @@ proc extractForm*(doc: FhDocument): FhForm =
   ## kept (a terminal still shows them) but contribute no value.
   let labels = labelIndex(doc.root)
   # A label that wraps a control names it (`labelText` threads it down).
-  proc visit(n: FhNode; labelText: string; f: var FhForm) =
+  # `data-ah-choice` on an element marks every control inside it (`inChoice`).
+  proc visit(n: FhNode; labelText: string; inChoice: bool; f: var FhForm) =
     if n.kind != fhElement and n.kind != fhDocument: return
     var lt = labelText
+    let marked = inChoice or (n.kind == fhElement and n.hasAttr("data-ah-choice"))
     if n.isElement("label"):
       lt = n.textContent.collapseWs
     var c = FhControl(node: n)
@@ -125,6 +128,7 @@ proc extractForm*(doc: FhDocument): FhForm =
     if isControl:
       c.name = n.attr("name")
       c.required = n.hasAttr("required") or n.hasAttr("data-ah-required")
+      c.choice = marked
       if c.kind != fcSubmit:
         let id = n.attr("id")
         c.label =
@@ -138,8 +142,8 @@ proc extractForm*(doc: FhDocument): FhForm =
         f.nameCounts[c.name] = f.nameCounts.getOrDefault(c.name) + 1
       if n.tag in ["select", "textarea"]: return
     for ch in n.children:
-      visit(ch, lt, f)
-  visit(doc.root, "", result)
+      visit(ch, lt, marked, f)
+  visit(doc.root, "", false, result)
 
 proc initialState*(f: FhForm): FormState =
   ## The state the page declares: values, `checked`, `selected` (a single
