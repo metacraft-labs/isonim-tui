@@ -588,6 +588,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_fasthtml_ask_no_undo_button"),
   spec("test_fasthtml_ask_errors"),
   spec("test_fasthtml_ask_author_form"),
+  # FHA-M10: answers keep their values; an empty choice refused. Serves on a
+  # loopback port.
+  spec("test_fasthtml_ask_empty_choice"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

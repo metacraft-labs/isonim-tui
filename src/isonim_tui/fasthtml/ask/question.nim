@@ -111,8 +111,10 @@ proc synthesizedForm*(req: Request): string =
         body.add choiceGroup("q:" & header, optionSpecs(q.getOrDefault("options")),
                              boolField(q, "multiSelect", "multi_select"), false)
     else:
+      # Not `data-ah-required`: an empty choice with a comment is a valid
+      # answer, and `emptyChoice` refuses one without (spec §4.4).
       body.add choiceGroup("selectedOptions", optionSpecs(raw.getOrDefault("options")),
-                           boolField(raw, "multi_select", "multiSelect"), true)
+                           boolField(raw, "multi_select", "multiSelect"), false)
     body.add "<div class=\"ah-actions\"><button data-ah-submit>Send</button></div>\n"
   of "confirmation":
     body.add "<div class=\"ah-actions\">" &
@@ -179,6 +181,20 @@ proc mapResponse*(q: Question; values: JsonNode): JsonNode =
     %*{"acknowledged": true}
   else:
     values
+
+const EmptyChoiceMessage* =
+  "nothing chosen: pick an option, write another answer or add a comment"
+
+proc emptyChoice*(q: Question; values: JsonNode; comment: string): bool =
+  ## Whether an `options` answer says nothing (spec §4.4): every typed value
+  ## empty — the page's own `comment` field included — and the comment
+  ## strip blank. An empty choice with a comment is a valid answer.
+  if q.qtype != "options": return false
+  if comment.strip.len > 0: return false
+  if values == nil or values.kind != JObject: return true
+  for _, v in values:
+    if not isEmptyValue(v): return false
+  true
 
 proc composePage(authorHtml, form, title: string): string =
   ## The author's page with the synthesized form placed before `</body>`

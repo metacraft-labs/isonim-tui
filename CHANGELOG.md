@@ -6,6 +6,11 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` keeps every answer's form values in `answers/<id>.json`
+  (`values`, beside the mapped `response`), and refuses an `options` answer
+  with nothing chosen and no comment on both surfaces (`400` `empty_choice` on
+  the web, the reason on the terminal); an empty choice with a comment is
+  still accepted.
 - `fasthtml-ask` gives every question a URL (`<URL>?q=<id>`, and
   `<URL>question/<id>` redirecting to it; the token bootstrap keeps `q`) and
   lets each browser tab show its own question: Prev / Next / Send / Cancel send

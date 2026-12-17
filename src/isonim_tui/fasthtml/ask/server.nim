@@ -325,6 +325,8 @@ proc answer(s: AskServer; req: Request; id: string) {.async.} =
     await req.sendJson(Http422, %*{"error": r.message, "missing": r.missing})
   of ssBadValues:
     await req.sendJson(Http400, %*{"error": r.message})
+  of ssEmptyChoice:
+    await req.sendJson(Http400, %*{"error": r.message, "reason": "empty_choice"})
 
 proc undoRoute(s: AskServer; req: Request; id: string) {.async.} =
   # From a browser tab the draft is restored without moving the terminal.
