@@ -12,13 +12,19 @@
 ## (https://html.spec.whatwg.org/multipage/server-sent-events.html):
 ## `GET /t/<token>/api/events` streams `event: state` whenever the core's
 ## `version` changes.
+##
+## **Question URLs and tabs** (spec §5.1, §5.2, §8 Tabs): `?q=<id>` names
+## a browser tab's question and `/question/<id>` redirects to it. A tab
+## keeps its own Next / Prev state and sends it with `"tab": true`; the
+## server runs the core's own `navNext` / `navPrev` / `navAfterSubmit` over
+## that copy, so the terminal's `current` is never moved by a tab.
 
 import std/[asyncdispatch, asynchttpserver, asyncnet, json, os, strutils, uri,
-            mimetypes, sysrand, options, nativesockets, tables, posix]
+            mimetypes, sysrand, options, nativesockets, tables, posix, sets]
 
 import ../portable
 import ./core, ./question
-from ./store import containedFile
+from ./store import containedFile, isValidId
 
 const
   KitCss* = staticRead("kit/feedback-kit.css")
@@ -243,18 +249,74 @@ proc parseBody(req: Request): JsonNode =
     result = nil
   if result != nil and result.kind != JObject: result = nil
 
+const MaxTabSeen = 4096
+
+proc isTab(body: JsonNode): bool =
+  body != nil and body.hasKey("tab") and body["tab"].kind == JBool and body["tab"].bval
+
+proc strList(body: JsonNode; key: string; limit: int; ok: var bool): seq[string] =
+  ## `body[key]` as a list of strings (missing: empty); `ok` false when it
+  ## is anything else. Only the last `limit` entries are kept.
+  if not body.hasKey(key) or body[key].kind == JNull: return
+  if body[key].kind != JArray:
+    ok = false
+    return
+  for e in body[key]:
+    if e.kind != JString:
+      ok = false
+      return
+    result.add e.str
+  if result.len > limit: result = result[result.len - limit .. ^1]
+
+proc tabNav(body: JsonNode; ok: var bool): NavState =
+  ## A tab's `{"current", "seen", "history"}`.
+  ok = true
+  if body.hasKey("current"):
+    case body["current"].kind
+    of JString: result.current = body["current"].str
+    of JNull: discard
+    else: ok = false
+  for id in strList(body, "seen", MaxTabSeen, ok): result.swept.incl id
+  result.history = strList(body, "history", MaxHistory, ok)
+
+proc tabNavJson(s: AskServer; n: NavState): JsonNode =
+  ## The tab's state as it goes back: `seen` in rank order, pending ones
+  ## only (a question that left the queue can no longer be picked).
+  var seen = newJArray()
+  for q in s.core.questions:
+    if q.id in n.swept: seen.add %q.id
+  %*{"seen": seen, "history": n.history}
+
 proc answer(s: AskServer; req: Request; id: string) {.async.} =
   let body = parseBody(req)
   if body == nil or not body.hasKey("response"):
     await req.sendJson(Http400, %*{"error": "body must be {\"response\": {...}, \"comment\": \"...\"}"})
     return
+  let tab = isTab(body)
+  var n: NavState
+  if tab:
+    var ok = true
+    n = tabNav(body, ok)
+    if not ok:
+      await req.sendJson(Http400, %*{"error": "seen and history must be lists of question ids"})
+      return
   let comment = if body.hasKey("comment") and body["comment"].kind == JString: body["comment"].str else: ""
   let r = s.core.submit(id, body["response"], comment, sfWeb)
   case r.status
   of ssHeld, ssCommitted:
-    await req.sendJson(Http202, %*{"status": (if r.status == ssHeld: "held" else: "committed"),
-                                   "undo_window_secs": s.core.undoWindow,
-                                   "state": s.core.stateJson})
+    let res = %*{"status": (if r.status == ssHeld: "held" else: "committed"),
+                 "undo_window_secs": s.core.undoWindow,
+                 "state": s.shellState}
+    if tab:
+      # The tab's own move after the Send (spec §8 Tabs): the same rule as
+      # the terminal's, over the tab's copy.
+      n.current = id
+      n.swept.incl id
+      discard s.core.navAfterSubmit(n)
+      if s.core.find(n.current) == nil: n.current = s.core.topUnheld()
+      res["next_id"] = %n.current
+      for k, v in s.tabNavJson(n): res[k] = v
+    await req.sendJson(Http202, res)
   of ssUnknownQuestion:
     await req.sendJson(Http404, %*{"error": r.message})
   of ssAlreadyHeld:
@@ -265,7 +327,8 @@ proc answer(s: AskServer; req: Request; id: string) {.async.} =
     await req.sendJson(Http400, %*{"error": r.message})
 
 proc undoRoute(s: AskServer; req: Request; id: string) {.async.} =
-  let h = s.core.undo(id)
+  # From a browser tab the draft is restored without moving the terminal.
+  let h = s.core.undo(id, selectInCore = not isTab(parseBody(req)))
   if h.isNone:
     await req.sendJson(Http409, %*{"error": "no answer is being sent" &
                                    (if id.len > 0: " for " & id else: "")})
@@ -309,16 +372,42 @@ proc priorityRoute(s: AskServer; req: Request) {.async.} =
   of psNoSession: await req.sendJson(Http409, %*{"error": r.message})
   of psWriteFailed: await req.sendJson(Http500, %*{"error": r.message})
 
-proc questionJson(s: AskServer; id: string): JsonNode =
+proc questionRoute(s: AskServer; req: Request; id: string) {.async.} =
+  ## `GET /api/questions/<id>`: the question as the state's `current`
+  ## carries it; 404 with why when it is not pending.
   let q = s.core.find(id)
-  if q == nil: return nil
-  result = %*{"id": q.id, "title": q.title, "type": q.qtype, "portable": q.portable,
-     "revision": q.request.revision, "updated_at": q.request.updatedAt,
-     "held": s.core.isHeld(q.id), "page_key": q.id & ":" & $q.reloads,
-     "referenced_files": q.referencedFilesJson,
-     "referenced_files_rejected": q.rejectedFilesJson,
-     "comments": q.commentsJson}
-  s.core.addPriority(result, q)
+  if q != nil:
+    await req.sendJson(Http200, s.core.questionDetailJson(q))
+    return
+  let j = s.core.questionStatusJson(id)
+  j["error"] = %"no such pending question"
+  await req.sendJson(Http404, j)
+
+proc navRoute(s: AskServer; req: Request; forward: bool) {.async.} =
+  ## `POST /api/next|prev`. `{}`: the terminal's Next / Prev (spec §8).
+  ## `{"tab": true, "current", "seen", "history"}`: the same rules over the
+  ## tab's copy, `current` untouched.
+  let body = parseBody(req)
+  if not isTab(body):
+    if forward: s.core.next() else: s.core.prev()
+    await req.sendJson(Http200, s.core.stateJson)
+    return
+  var ok = true
+  var n = tabNav(body, ok)
+  if not ok:
+    await req.sendJson(Http400, %*{"error": "seen and history must be lists of question ids"})
+    return
+  discard (if forward: s.core.navNext(n) else: s.core.navPrev(n))
+  if s.core.find(n.current) == nil and s.core.questions.len > 0:
+    # A tab on a question that left the queue with nothing else to pick.
+    n.current = s.core.topUnheld()
+    if n.current.len == 0: n.current = s.core.questions[0].id
+  let q = s.core.find(n.current)
+  let res = %*{"id": (if q != nil: %q.id else: newJNull()),
+               "question": (if q != nil: s.core.questionDetailJson(q) else: newJNull()),
+               "state": s.shellState}
+  for k, v in s.tabNavJson(n): res[k] = v
+  await req.sendJson(Http200, res)
 
 proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
   {.cast(gcsafe).}:
@@ -333,12 +422,24 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
         await req.sendText(Http404, "not found")
       return
     # Token.
+    # `?q=<id>` survives the bootstrap redirects (spec §5.1 Question URLs).
+    var qParam = ""
+    var hasQ = false
+    if req.url.query.len > 0:
+      for (k, v) in decodeQuery(req.url.query):
+        if k == "q" and not hasQ:
+          hasQ = true
+          qParam = v
+    if hasQ and not isValidId(qParam):
+      await req.sendText(Http404, "not a question id")
+      return
+    let qSuffix = if hasQ: "?q=" & encodeUrl(qParam, usePlus = false) else: ""
     if s.token.len > 0:
       if path == "/" and req.url.query.len > 0:
         for (k, v) in decodeQuery(req.url.query):
           if k == "t":
             if constantTimeEq(v, s.token):
-              await req.respond(Http303, "", securityHeaders({"Location": "/t/" & s.token & "/"}))
+              await req.respond(Http303, "", securityHeaders({"Location": "/t/" & s.token & "/" & qSuffix}))
             else:
               await req.sendText(Http403, "wrong token")
             return
@@ -352,7 +453,7 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
         await req.sendText(Http403, "wrong token")
         return
       if slash < 0:
-        await req.respond(Http301, "", securityHeaders({"Location": "/t/" & s.token & "/"}))
+        await req.respond(Http301, "", securityHeaders({"Location": "/t/" & s.token & "/" & qSuffix}))
         return
       path = rest[slash .. ^1]
     else:
@@ -382,6 +483,16 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
       let kit = kitFile(path["/api/v1/".len .. ^1])
       if kit.isSome: await req.sendText(Http200, kit.get[0], kit.get[1])
       else: await req.sendText(Http404, "not found")
+    elif path.startsWith("/question/") and meth == HttpGet:
+      # A link that cannot carry a query (a terminal's click-to-open): to
+      # the shell on that question.
+      let id = path["/question/".len .. ^1].strip(leading = false, chars = {'/'})
+      if not isValidId(id):
+        await req.sendText(Http404, "not a question id")
+      else:
+        let base = if s.token.len > 0: "/t/" & s.token & "/" else: "/"
+        await req.respond(Http302, "", securityHeaders({
+          "Location": base & "?q=" & encodeUrl(id, usePlus = false)}))
     elif path == "/api/state" and meth == HttpGet:
       await req.sendJson(Http200, s.shellState)
     elif path == "/api/events" and meth == HttpGet:
@@ -398,14 +509,11 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
       await s.priorityRoute(req)
     elif (path == "/api/next" or path == "/api/prev") and meth == HttpPost:
       # The core's Next / Prev (§8): priority order and the visit history
-      # live there, so both surfaces move the same way.
-      if path == "/api/next": s.core.next() else: s.core.prev()
-      await req.sendJson(Http200, s.core.stateJson)
+      # live there, so the terminal and every tab move by the same rules.
+      await s.navRoute(req, forward = path == "/api/next")
     elif path.startsWith("/api/questions/") and meth == HttpGet and
          '/' notin path["/api/questions/".len .. ^1]:
-      let j = s.questionJson(path["/api/questions/".len .. ^1])
-      if j == nil: await req.sendJson(Http404, %*{"error": "no such pending question"})
-      else: await req.sendJson(Http200, j)
+      await s.questionRoute(req, path["/api/questions/".len .. ^1])
     elif path == "/api/undo" and meth == HttpPost:
       await s.undoRoute(req, "")
     elif path.startsWith("/api/questions/") and meth == HttpPost:

@@ -580,6 +580,14 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # Prev; rewrites session-priorities.json, runs the priority hook through
   # /bin/sh and serves on a loopback port.
   spec("test_fasthtml_ask_priority"),
+  # FHA-M12: question URLs and tab-scoped Next / Prev / Send / Undo over a
+  # loopback port; no Undo button; errors on every surface (an answers/
+  # directory made read-only, a failing hook through /bin/sh); the author's
+  # own form on a structured type.
+  spec("test_fasthtml_ask_multitab"),
+  spec("test_fasthtml_ask_no_undo_button"),
+  spec("test_fasthtml_ask_errors"),
+  spec("test_fasthtml_ask_author_form"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

@@ -226,14 +226,14 @@ suite "FastHTML Ask: the web surface":
                $(%*{"response": {"budget": 4, "alert": true, "why": ""}})).code == 202
     check view.needsPaint
     view.paint()
-    check "1 pending" in view.screenText[0]
-    check view.screenText.anyIt("Sending “Retry budget” in 15 s" in it)
+    check "1 pending · 1 sending" in view.screenText[0]
+    check not view.screenText.anyIt("Undo" in it)     # no button for it (FHA-AREQ14)
     check "Cache size" in view.screenText[1]
     # Undo from the web: the terminal shows the question again, unheld.
     check call(t & "/api/undo", HttpPost, "{}").code == 200
     view.paint()
     check "Retry budget" in view.screenText[1]
-    check not view.screenText.anyIt("Sending “" in it)
+    check "sending" notin view.screenText[0]
 
   test "a question cannot replace the kit's client with its own script":
     let f = start("kit-wins")

@@ -6,6 +6,28 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` gives every question a URL (`<URL>?q=<id>`, and
+  `<URL>question/<id>` redirecting to it; the token bootstrap keeps `q`) and
+  lets each browser tab show its own question: Prev / Next / Send / Cancel send
+  / messages / priority act on the tab's question, the address bar and title
+  follow it, and neither the terminal nor other tabs replace it
+  (`POST /api/select` moves the terminal only). `POST /api/next|prev` and the
+  answer and undo routes take `"tab": true`; `GET /api/questions/<id>` returns
+  the same JSON as `current`, and 404 with `answered` / `withdrawn` /
+  `unknown` for a question that is not pending, which the page shows with a
+  **Next pending question** button. A Send from a tab no longer moves the
+  terminal off its question.
+- `fasthtml-ask` has no Undo button any more: the top bar counts held sends
+  (`· 1 sending`), and Prev to a held question shows its live countdown with
+  Cancel send; `Ctrl+Z` still undoes the latest send.
+- `fasthtml-ask` shows every error (unwritable answers or events, failed
+  hooks, unreadable queue entries or priorities) on the terminal's row 2 and on
+  every browser tab in red until dismissed (`Ctrl+E` / **Dismiss**), whichever
+  question it concerns; the state JSON carries it as `error`.
+- `fasthtml-ask` keeps the values of a page that answers a structured type
+  with its own form (an `options` question without an options list, or a
+  `confirmation` / `question` page whose fields are not the synthesized ones)
+  instead of mapping them to an empty response.
 - `fasthtml-ask` (`tools/fasthtml_ask`, `just build-fasthtml-ask`): one
   process that answers a queue of FastHTML questions in the terminal and in
   a browser. It renders each question's page with the isonim-tui widgets,

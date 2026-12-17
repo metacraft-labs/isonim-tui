@@ -60,6 +60,14 @@ proc optionSpecs(j: JsonNode): seq[OptionSpec] =
       if label.len > 0: result.add OptionSpec(label: label, description: desc, value: value)
     else: discard
 
+proc hasOptionList(raw: JsonNode): bool =
+  ## Whether request.json lists the choices itself (`options` or
+  ## `questions`). Without a list the author's page is the form: nothing is
+  ## synthesized and the response is the page's values (spec §3.1, §4.3).
+  for k in ["options", "questions"]:
+    if raw.kind == JObject and raw.hasKey(k) and raw[k].kind == JArray and raw[k].len > 0:
+      return true
+
 proc boolField(j: JsonNode; keys: varargs[string]): bool =
   for k in keys:
     if j.kind == JObject and j.hasKey(k) and j[k].kind == JBool: return j[k].bval
@@ -91,6 +99,8 @@ proc synthesizedForm*(req: Request): string =
       "<textarea id=\"ah-text\" name=\"text\" data-ah-required></textarea>\n" &
       "<div class=\"ah-actions\"><button data-ah-submit>Send</button></div>\n"
   of "options":
+    if not hasOptionList(raw):
+      return ""
     if raw.hasKey("questions") and raw["questions"].kind == JArray:
       for q in raw["questions"]:
         if q.kind != JObject: continue
@@ -115,13 +125,26 @@ proc synthesizedForm*(req: Request): string =
     return ""
   "<form class=\"ah-stack ah-structured\">\n" & body & "</form>\n"
 
+proc authorFormValues(values: JsonNode; key: string): bool =
+  ## The author's own form answered instead of the synthesized one: values
+  ## without the synthesized field `key`, but not empty. They are the
+  ## answer as they are; mapping them would drop every one.
+  values != nil and values.kind == JObject and values.len > 0 and not values.hasKey(key)
+
 proc mapResponse*(q: Question; values: JsonNode): JsonNode =
   ## The response a question's type defines, from its typed form values.
   let raw = q.request.raw
   case q.qtype
   of "question":
+    if authorFormValues(values, "text"): return values.copy
     %*{"text": (if values.hasKey("text") and values["text"].kind == JString: values["text"].str else: "")}
   of "options":
+    if not hasOptionList(raw):
+      # The page is its own form (the dotfiles' `fleet-ask quick` names its
+      # choice `answer`, its free answer `answer_other`, its note `comment`):
+      # its values are the answer. Mapping them through `selectedOptions`
+      # lost every pick (spec §3.1, FHA-REQ13).
+      return values.copy
     proc labelsOf(v: JsonNode; opts: seq[OptionSpec]): JsonNode =
       result = newJArray()
       proc labelFor(value: string): string =
@@ -149,6 +172,7 @@ proc mapResponse*(q: Question; values: JsonNode): JsonNode =
       %*{"selectedOptions": labelsOf(values.getOrDefault("selectedOptions"),
                                      optionSpecs(raw.getOrDefault("options")))}
   of "confirmation":
+    if authorFormValues(values, "confirmed"): return values.copy
     let v = values.getOrDefault("confirmed")
     %*{"confirmed": v != nil and v.kind == JString and v.str == "approve"}
   of "information":

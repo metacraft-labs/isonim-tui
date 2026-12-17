@@ -24,6 +24,11 @@
 ## operator actually visited, so Prev after a Send lands on the held
 ## question and its Cancel send.
 ##
+## **Tabs**: every browser tab keeps its own question, Next sweep and
+## visit history (a `NavState`) and the server runs the same `navNext` /
+## `navPrev` / `navAfterSubmit` over the tab's copy, so a tab never moves
+## `current` (the terminal's question) and the terminal never moves a tab.
+##
 ## Time is injected (`clock` for deadlines, monotonic seconds; `wallClock`
 ## for the timestamps written), so tests drive the window without sleeping.
 
@@ -71,6 +76,9 @@ type
     drafts*: Table[string, Draft]      ## restored by Undo, consumed by surfaces
     invalid*: seq[(string, string)]    ## queue entries that failed to load
     notice*: string                    ## the latest status-line message
+    errorId*: int                      ## errors so far; the latest is `errorMessage` (FHA-AREQ15)
+    errorMessage*: string
+    errorAt*: string                   ## RFC 3339, when it happened
     version*: int                      ## bumped on every visible change
     notify*: NotifyRunner
     commentNotify*: NotifyRunner       ## `--on-comment-cmd`
@@ -83,6 +91,16 @@ type
     swept*: HashSet[string]            ## seen in the current Next sweep
     nextOrder: int
     lastScan: float
+
+  NavState* = object
+    ## Where one viewer is: its question, its visit history and its Next
+    ## sweep. The core's own is `current` / `history` / `swept`; a browser
+    ## tab sends its copy with each Prev / Next (spec §8 Tabs).
+    current*: string
+    history*: seq[string]
+    swept*: HashSet[string]
+
+const MaxHistory* = 256
 
 proc monoSeconds*(): float =
   float(getMonoTime().ticks) / 1e9
@@ -103,6 +121,16 @@ proc changed(c: AskCore) {.inline.} = inc c.version
 
 proc say*(c: AskCore; msg: string) =
   c.notice = msg
+  c.changed()
+
+proc sayError*(c: AskCore; msg: string) =
+  ## A failure (spec §8 `error`, FHA-AREQ15): on the status line like any
+  ## notice, and kept as the latest error — with a new id, so every surface
+  ## shows it until dismissed there — whatever question each one shows.
+  c.notice = msg
+  inc c.errorId
+  c.errorMessage = msg
+  c.errorAt = rfc3339Utc(c.wallClock())
   c.changed()
 
 proc indexOf*(c: AskCore; id: string): int =
@@ -150,22 +178,37 @@ proc sortQuestions(c: AskCore): bool =
   for i, q in c.questions:
     if before[i] != q.id: return true
 
-proc topUnheld(c: AskCore; exclude = ""): string =
+proc topUnheld*(c: AskCore; exclude = ""): string =
   ## The highest-ranked question that is not held (and not `exclude`).
   for q in c.questions:
     if q.id != exclude and not c.held.hasKey(q.id): return q.id
   ""
 
-proc moveTo(c: AskCore; id: string; remember: bool) =
-  ## Put `id` on screen. `remember` pushes the question it replaces onto the
-  ## visit history (what Prev walks back through).
-  if id.len == 0 or id == c.current: return
-  if remember and c.current.len > 0 and c.find(c.current) != nil:
-    c.history.add c.current
-    if c.history.len > 256: c.history.delete(0)
-  c.current = id
-  c.swept.incl id
+proc navMove*(c: AskCore; n: var NavState; id: string; remember: bool): bool =
+  ## Put `id` on `n`'s screen; true when it moved. `remember` pushes the
+  ## question it replaces onto the visit history (what Prev walks back
+  ## through).
+  if id.len == 0 or id == n.current: return false
+  if remember and n.current.len > 0 and c.find(n.current) != nil:
+    n.history.add n.current
+    if n.history.len > MaxHistory: n.history.delete(0)
+  n.current = id
+  n.swept.incl id
+  true
+
+proc nav*(c: AskCore): NavState =
+  ## The terminal's own `NavState`.
+  NavState(current: c.current, history: c.history, swept: c.swept)
+
+proc setNav(c: AskCore; n: NavState) =
+  c.current = n.current
+  c.history = n.history
+  c.swept = n.swept
   c.changed()
+
+proc moveTo(c: AskCore; id: string; remember: bool) =
+  var n = c.nav
+  if c.navMove(n, id, remember): c.setNav(n)
 
 proc ensureCurrent(c: AskCore) =
   ## Keep `current` naming a question in the list. Only when it left the
@@ -191,10 +234,10 @@ proc loadOverrides(c: AskCore): bool =
   c.overridesStamp = stamp
   let r = c.store.readOverrides()
   if not r.ok:
-    c.say("Ignored session-priorities.json (" & r.error & "); keeping the previous priorities")
+    c.sayError("Ignored session-priorities.json (" & r.error & "); keeping the previous priorities")
     return false
   if r.ignored.len > 0:
-    c.say("session-priorities.json: ignored " & r.ignored.join(", ") &
+    c.sayError("session-priorities.json: ignored " & r.ignored.join(", ") &
           " (the level must be urgent, high, normal or low)")
   result = r.overrides.bySession != c.overrides.bySession or
            r.overrides.byAsker != c.overrides.byAsker
@@ -202,7 +245,7 @@ proc loadOverrides(c: AskCore): bool =
 
 proc warnPriority(c: AskCore; q: Question) =
   if q.request.priorityProblems.len > 0:
-    c.say("queue/" & q.id & "/request.json: ignored " & q.request.priorityProblems.join("; "))
+    c.sayError("queue/" & q.id & "/request.json: ignored " & q.request.priorityProblems.join("; "))
 
 # ----------------------------------------------------------------------------
 # The queue
@@ -238,7 +281,7 @@ proc rescan*(c: AskCore) =
           # A half-written or broken edit: keep showing the last good
           # version, and try again on the next scan.
           kept.add q
-          c.say("queue/" & q.id & " was edited but cannot be loaded; showing the previous version")
+          c.sayError("queue/" & q.id & " was edited but cannot be loaded; showing the previous version")
           # Retried when the files change again, not on every scan.
           q.pageStamp = pageStampOf(q.qd.dir, q.request)
       elif commentsStampOf(q.qd.dir) != q.commentsStamp:
@@ -271,7 +314,7 @@ proc rescan*(c: AskCore) =
     c.invalid = scan.invalid
     if scan.invalid.len > 0:
       let (name, why) = scan.invalid[0]
-      c.say("Skipped queue/" & name & ": " & why &
+      c.sayError("Skipped queue/" & name & ": " & why &
             (if scan.invalid.len > 1: " (+" & $(scan.invalid.len - 1) & " more)" else: ""))
   c.ensureCurrent()
 
@@ -289,44 +332,57 @@ proc select*(c: AskCore; id: string): bool =
   c.moveTo(id, remember = true)
   true
 
-proc step(c: AskCore; delta: int): string =
+proc step(c: AskCore; current: string; delta: int): string =
   ## The question `delta` places from `current` in the ranked list, wrapping.
   if c.questions.len == 0: return ""
-  let i = c.indexOf(c.current)
+  let i = c.indexOf(current)
   let n = c.questions.len
   let j = if i < 0: 0 else: (i + delta + n) mod n
   c.questions[j].id
 
-proc next*(c: AskCore) =
+proc navNext*(c: AskCore; n: var NavState): bool =
   ## The highest-ranked question that is not held and not yet seen in this
   ## sweep. When every one has been seen, a new sweep starts from the top.
   ## From a held question with none unseen, and when every other question
   ## is held, Next steps through the ranked list (so it cycles through the
   ## held ones instead of bouncing back to the one it came from).
-  if c.questions.len == 0: return
+  if c.questions.len == 0: return false
   var pick = ""
   for q in c.questions:
-    if q.id != c.current and not c.held.hasKey(q.id) and q.id notin c.swept:
+    if q.id != n.current and not c.held.hasKey(q.id) and q.id notin n.swept:
       pick = q.id
       break
-  if pick.len == 0 and not c.held.hasKey(c.current):
-    pick = c.topUnheld(exclude = c.current)
+  if pick.len == 0 and not c.held.hasKey(n.current):
+    pick = c.topUnheld(exclude = n.current)
     if pick.len > 0:
-      c.swept.clear()
-      c.swept.incl c.current
-  if pick.len == 0: pick = c.step(1)
-  c.moveTo(pick, remember = true)
+      n.swept.clear()
+      n.swept.incl n.current
+  if pick.len == 0: pick = c.step(n.current, 1)
+  c.navMove(n, pick, remember = true)
 
-proc prev*(c: AskCore) =
+proc navPrev*(c: AskCore; n: var NavState): bool =
   ## Back to the question visited before this one (a held one included, so
   ## Prev after a Send reaches its Cancel send). With no history left, the
   ## question before this one in the ranked list.
-  while c.history.len > 0:
-    let id = c.history.pop()
-    if id != c.current and c.find(id) != nil:
-      c.moveTo(id, remember = false)
-      return
-  c.moveTo(c.step(-1), remember = false)
+  while n.history.len > 0:
+    let id = n.history.pop()
+    if id != n.current and c.find(id) != nil:
+      return c.navMove(n, id, remember = false)
+  c.navMove(n, c.step(n.current, -1), remember = false)
+
+proc navAfterSubmit*(c: AskCore; n: var NavState): bool =
+  ## The move after a Send from `n.current`: the highest-ranked question
+  ## still waiting for an answer; the held one goes onto the history, so
+  ## Prev comes back to it.
+  c.navMove(n, c.topUnheld(), remember = true)
+
+proc next*(c: AskCore) =
+  var n = c.nav
+  if c.navNext(n): c.setNav(n)
+
+proc prev*(c: AskCore) =
+  var n = c.nav
+  if c.navPrev(n): c.setNav(n)
 
 proc position*(c: AskCore): int =
   ## 1-based position of the current question (0 when none).
@@ -354,7 +410,7 @@ proc commit(c: AskCore; h: HeldSend) =
     inc again.retries
     again.deadline = c.clock() + min(30.0, 2.0 * float(again.retries))
     c.held[h.id] = again
-    c.say("Could not write the answer to \"" & q.title & "\" (" &
+    c.sayError("Could not write the answer to \"" & q.title & "\" (" &
           getCurrentExceptionMsg() & "); retrying")
     return
   c.held.del h.id
@@ -373,9 +429,9 @@ proc commit(c: AskCore; h: HeldSend) =
     else:
       c.store.appendEvent(makeEvent("answer.conflict", req, path,
         "an answer already existed; this one was not written", c.wallClock()))
-      c.say("\"" & q.title & "\" was already answered; this answer was not written")
+      c.sayError("\"" & q.title & "\" was already answered; this answer was not written")
   except StoreError, OSError, IOError:
-    c.say("The answer to \"" & q.title & "\" is written, but events.jsonl could not be appended: " &
+    c.sayError("The answer to \"" & q.title & "\" is written, but events.jsonl could not be appended: " &
           getCurrentExceptionMsg())
   let i = c.indexOf(h.id)
   if i >= 0:
@@ -412,7 +468,7 @@ proc recordNotify(c: AskCore; outcomes: seq[NotifyOutcome]; kind = hkAnswer) =
                  of hkAnswer: "Notification for "
                  of hkComment: "Message notification for "
                  of hkPriority: "Priority sync for "
-      c.say(what & o.id & " failed: " & o.detail)
+      c.sayError(what & o.id & " failed: " & o.detail)
 
 proc pollNotify*(c: AskCore) =
   if c.notify != nil: c.recordNotify(c.notify.poll())
@@ -461,16 +517,20 @@ proc submit*(c: AskCore; id: string; values: JsonNode; comment = "";
     if c.held.hasKey(id):        # the write failed; it is retried
       return SubmitResult(status: ssHeld, message: c.notice)
     return SubmitResult(status: ssCommitted)
-  # Move on to the highest-ranked question still waiting for an answer;
-  # the held one goes onto the history, so Prev comes back to it.
-  c.moveTo(c.topUnheld(), remember = true)
+  # The terminal moves on only when it was showing this question: a Send
+  # from a browser tab on another question leaves `current` where it is
+  # (FHA-AREQ13; the tab moves itself, `navAfterSubmit`).
+  if c.current == id:
+    var n = c.nav
+    if c.navAfterSubmit(n): c.setNav(n)
   c.say("Sending the answer to \"" & q.title & "\" in " & $int(c.undoWindow) & " s")
   SubmitResult(status: ssHeld)
 
-proc undo*(c: AskCore; id = ""): Option[HeldSend] =
+proc undo*(c: AskCore; id = ""; selectInCore = true): Option[HeldSend] =
   ## Cancel a held send — `id`'s, or the most recent one — before it is
-  ## written. Its draft is restored and the question is put on screen.
-  ## Nothing is written or sent.
+  ## written. Its draft is restored and, with `selectInCore`, the question
+  ## is put on the terminal's screen (a browser tab passes false: it shows
+  ## the question itself). Nothing is written or sent.
   var target = id
   if target.len == 0:
     let l = c.latestHeld()
@@ -480,7 +540,7 @@ proc undo*(c: AskCore; id = ""): Option[HeldSend] =
   let h = c.held[target]
   c.held.del target
   c.drafts[target] = Draft(values: h.values, comment: h.comment, epoch: c.version + 1)
-  discard c.select(target)
+  if selectInCore: discard c.select(target)
   let q = c.find(target)
   c.say("Cancelled sending the answer to \"" & (if q != nil: q.title else: target) & "\"")
   c.changed()
@@ -518,12 +578,14 @@ proc comment*(c: AskCore; id, text: string; surface = sfTui): CommentResult =
   try:
     c.store.appendComment(id, entry)
   except StoreError, OSError, IOError:
-    return CommentResult(message: "could not write the message: " & getCurrentExceptionMsg())
+    let msg = "could not write the message: " & getCurrentExceptionMsg()
+    c.sayError("Message about \"" & q.title & "\": " & msg)
+    return CommentResult(message: msg)
   let path = c.store.commentsPath(id)
   try:
     c.store.appendEvent(makeEvent("question.commented", q.request, path, cid, now))
   except StoreError, OSError, IOError:
-    c.say("The message is written, but events.jsonl could not be appended: " & getCurrentExceptionMsg())
+    c.sayError("The message is written, but events.jsonl could not be appended: " & getCurrentExceptionMsg())
   if c.commentNotify.enabled:
     c.commentNotify.enqueue NotifyJob(id: id, args: @[cid], env: @[
       ("FASTHTML_ASK_ID", id), ("FASTHTML_ASK_COMMENT_ID", cid),
@@ -569,7 +631,7 @@ proc setSessionPriority*(c: AskCore; id, level: string; surface = sfTui): Priori
     c.store.writeOverridesAtomically(o)
   except StoreError, OSError, IOError:
     let msg = "could not write session-priorities.json: " & getCurrentExceptionMsg()
-    c.say(msg)
+    c.sayError(msg)
     return PriorityResult(status: psWriteFailed, message: msg)
   c.overrides = o
   c.overridesStamp = statStamp(c.store.sessionPrioritiesPath)
@@ -579,7 +641,7 @@ proc setSessionPriority*(c: AskCore; id, level: string; surface = sfTui): Priori
     c.store.appendEvent(makeEvent("priority.changed", req, c.store.sessionPrioritiesPath,
                                   $fromLevel & " -> " & $p.get, now))
   except StoreError, OSError, IOError:
-    c.say("The priority is set, but events.jsonl could not be appended: " & getCurrentExceptionMsg())
+    c.sayError("The priority is set, but events.jsonl could not be appended: " & getCurrentExceptionMsg())
   if c.priorityNotify.enabled:
     c.priorityNotify.enqueue NotifyJob(id: id, args: @[$p.get], omitId: true, env: @[
       ("FASTHTML_ASK_ID", id), ("FASTHTML_ASK_DIR", c.store.root),
@@ -623,6 +685,68 @@ proc addPriority*(c: AskCore; j: JsonNode; q: Question) =
   j["boosted"] = %p.boosted
   j["priority_explanation"] = %p.explanation
 
+proc pageKey(q: Question): string = q.id & ":" & $q.reloads
+
+proc questionDetailJson*(c: AskCore; q: Question): JsonNode =
+  ## One question as a surface shows it: the state's `current` and
+  ## `GET /api/questions/<id>` (spec §5.2, §8). `draft` is the held answer
+  ## while held, else the draft an Undo restored.
+  result = %*{"id": q.id, "title": q.title, "type": q.qtype, "portable": q.portable,
+              "held": c.held.hasKey(q.id), "revision": q.request.revision,
+              "updated_at": q.request.updatedAt,
+              "page_key": q.pageKey, "reloads": q.reloads,
+              "referenced_files": q.referencedFilesJson,
+              "referenced_files_rejected": q.rejectedFilesJson,
+              "comments": q.commentsJson}
+  c.addPriority(result, q)
+  if c.held.hasKey(q.id):
+    result["draft"] = %*{"values": c.held[q.id].values, "comment": c.held[q.id].comment}
+  elif c.drafts.hasKey(q.id):
+    result["draft"] = %*{"values": c.drafts[q.id].values, "comment": c.drafts[q.id].comment,
+                         "epoch": c.drafts[q.id].epoch}
+
+proc commentsKey(q: Question): string =
+  ## Changes whenever the thread does: its length and last message id.
+  $q.comments.len & ":" &
+    (if q.comments.len > 0 and q.comments[^1].kind == JObject: q.comments[^1]{"id"}.getStr else: "")
+
+type
+  QuestionStatus* = enum
+    qsPending = "pending", qsAnswered = "answered", qsWithdrawn = "withdrawn",
+    qsUnknown = "unknown"
+
+proc questionStatusJson*(c: AskCore; id: string): JsonNode =
+  ## Why `id` is not pending (spec §5.2): answered (with `answered_at`),
+  ## withdrawn, or unknown; with its title when its request is still on
+  ## disk. Only an id of §3's pattern touches the filesystem.
+  result = %*{"id": id}
+  if c.find(id) != nil:
+    result["status"] = %($qsPending)
+    return
+  if not isValidId(id):
+    result["status"] = %($qsUnknown)
+    return
+  var status = qsUnknown
+  if c.store.isAnswered(id):
+    status = qsAnswered
+    let a = c.store.readAnswer(id)
+    if a.isSome and a.get.kind == JObject and a.get.hasKey("answered_at"):
+      result["answered_at"] = a.get["answered_at"]
+  elif c.store.isWithdrawn(id):
+    status = qsWithdrawn
+  result["status"] = %($status)
+  for dir in [c.store.questionDir(id), c.store.withdrawnDir / id]:
+    let p = dir / "request.json"
+    if fileExists(p):
+      try:
+        if getFileSize(p) <= MaxRequestBytes:
+          let r = parseRequest(readFile(p), id)
+          if r.title.len > 0:
+            result["title"] = %r.title
+            break
+      except CatchableError:
+        discard
+
 proc stateJson*(c: AskCore): JsonNode =
   ## The model both surfaces draw, as the web shell receives it.
   var qs = newJArray()
@@ -631,7 +755,10 @@ proc stateJson*(c: AskCore): JsonNode =
               "created_at": q.request.createdAt, "asker": q.request.asker,
               "manager": q.request.manager, "portable": q.portable,
               "held": c.held.hasKey(q.id), "revision": q.request.revision,
-              "files": q.files.len, "comments": q.comments.len}
+              "files": q.files.len, "comments": q.comments.len,
+              "page_key": q.pageKey, "reloads": q.reloads,
+              "comments_key": q.commentsKey,
+              "draft_epoch": (if c.drafts.hasKey(q.id): c.drafts[q.id].epoch else: 0)}
     c.addPriority(e, q)
     qs.add e
   var held = newJArray()
@@ -644,20 +771,9 @@ proc stateJson*(c: AskCore): JsonNode =
                 "remaining_ms": int(c.remaining(h.id) * 1000), "surface": $h.surface}
   var cur: JsonNode = newJNull()
   let q = c.currentQuestion
-  if q != nil:
-    cur = %*{"id": q.id, "title": q.title, "type": q.qtype, "portable": q.portable,
-             "held": c.held.hasKey(q.id), "revision": q.request.revision,
-             "updated_at": q.request.updatedAt,
-             "page_key": q.id & ":" & $q.reloads, "reloads": q.reloads,
-             "referenced_files": q.referencedFilesJson,
-             "referenced_files_rejected": q.rejectedFilesJson,
-             "comments": q.commentsJson}
-    c.addPriority(cur, q)
-    if c.held.hasKey(q.id):
-      cur["draft"] = %*{"values": c.held[q.id].values, "comment": c.held[q.id].comment}
-    elif c.drafts.hasKey(q.id):
-      cur["draft"] = %*{"values": c.drafts[q.id].values, "comment": c.drafts[q.id].comment,
-                        "epoch": c.drafts[q.id].epoch}
+  if q != nil: cur = c.questionDetailJson(q)
   %*{"version": c.version, "current": cur, "position": c.position,
      "total": c.questions.len, "pending": c.pendingCount, "questions": qs,
-     "held": held, "undo_window_secs": c.undoWindow, "notice": c.notice}
+     "held": held, "undo_window_secs": c.undoWindow, "notice": c.notice,
+     "error": (if c.errorId > 0: %*{"id": c.errorId, "message": c.errorMessage, "at": c.errorAt}
+               else: newJNull())}

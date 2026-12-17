@@ -28,7 +28,7 @@ import std/[json, os, posix, strutils, times, algorithm, options, tables]
 const
   IdChars = {'A'..'Z', 'a'..'z', '0'..'9', '.', '_', '-'}
   MaxIdLen = 128
-  MaxRequestBytes = 1024 * 1024
+  MaxRequestBytes* = 1024 * 1024
   QuestionTypes* = ["custom_form", "options", "question", "confirmation",
                     "information"]
 

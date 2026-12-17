@@ -5,10 +5,10 @@
 ## headless in tests and behind the PosixDriver in the app):
 ##
 ## ```
-## row 0      the URL, ◀ Prev  n/N  Next ▶, the pending count, [Files (N)]
+## row 0      the URL, ◀ Prev  n/N  Next ▶, the pending count (`· N sending`
+##            while answers are held), [Files (N)]
 ## row 1      the question's title rule: its priority tag (`[URGENT]`,
 ##            `[HIGH+]`, …), title, boost reason, type, asker, id
-## row 2      the Undo Send banner, while answers are held
 ## body       the question laid out by `fasthtml/layout`, scrolled, its
 ##            message thread, the comment field, [ Send Message (^O) ] —
 ##            or, while open (Ctrl+F), the referenced-files viewer
@@ -24,7 +24,13 @@
 ## fields, and reverse-video buttons. Every drawn row is recorded with what
 ## it shows (which field, which option, which text column), so a mouse
 ## click is resolved against exactly what is on the screen — the same map,
-## at any scroll offset, with or without the Undo banner.
+## at any scroll offset, with or without a held question's Cancel send line.
+##
+## **Undo Send** has no button or banner while another question is shown
+## (spec FHA-AREQ14): row 0 counts the held sends, and a held question —
+## reached with Prev — leads its body with "This answer is being sent in
+## N s — [ Cancel send: u ]", repainted every second while anything is
+## held. `Ctrl+Z` still cancels the most recent held send.
 ##
 ## **Focus** is per field: `Tab` / `Shift+Tab` move between fields (a
 ## radio group or a multi-select is one stop), `↑` / `↓` move between
@@ -120,7 +126,7 @@ type
     fieldKind*: FieldKind
     sub*: int
 
-  HitAction = enum haPrev, haNext, haUndo, haCancelSend, haFiles, haFilePrev, haFileNext,
+  HitAction = enum haPrev, haNext, haCancelSend, haDismissError, haFiles, haFilePrev, haFileNext,
                    haFileClose
 
   Hit = object
@@ -138,6 +144,7 @@ type
     bodyTop*, bodyHeight*: int
     quitRequested*: bool
     paintedVersion: int
+    dismissedError*: int         ## the last `core.errorId` dismissed here (Ctrl+E)
     message: string              ## a local, transient message (validation)
     pendingOutput*: string       ## bytes to write before the next paint
     filesOpen*: bool             ## the referenced-files viewer is shown
@@ -748,6 +755,30 @@ proc priorityStyle(p: PriorityInfo): TextStyle =
   of prNormal: TextStyle(fg: Accent, bold: true)
   of prLow: TextStyle(fg: Muted)
 
+const DismissButton = "[ Dismiss ^E ]"
+const ErrorBg = "#a3283a"
+
+proc showsError*(t: AskTui): bool =
+  ## An error newer than the last one dismissed here (FHA-AREQ15).
+  t.core.errorId > t.dismissedError
+
+proc dismissError*(t: AskTui) =
+  t.dismissedError = t.core.errorId
+  t.paintedVersion = -1
+
+proc errorLine(t: AskTui; row: int): Line =
+  ## Row 2 while an error is shown, whatever question is on screen.
+  let st = TextStyle(bg: ErrorBg, fg: "bright_white", bold: true)
+  let w = t.h.cols
+  let room = max(4, w - displayWidth(DismissButton) - 4)
+  let text = clip(" ⚠ " & t.core.errorMessage, room)
+  let pad = max(1, w - displayWidth(text) - displayWidth(DismissButton) - 1)
+  let col = displayWidth(text) + pad
+  t.hits.add Hit(row: row, col0: col, col1: col + displayWidth(DismissButton), action: haDismissError)
+  @[Seg(text: text, style: st), Seg(text: spaces(pad), style: st),
+    Seg(text: DismissButton, style: TextStyle(bg: ErrorBg, fg: "bright_yellow", bold: true, underline: true)),
+    Seg(text: " ", style: st)]
+
 proc titleLine(t: AskTui): Line =
   let q = t.core.currentQuestion
   let w = t.h.cols
@@ -775,29 +806,6 @@ proc titleLine(t: AskTui): Line =
               Seg(text: right, style: TextStyle(fg: Muted)),
               Seg(text: "─", style: TextStyle(fg: Muted))]
 
-const UndoButton = "[ Undo ^Z ]"
-
-proc bannerLine(t: AskTui; row: int): Line =
-  let l = t.core.latestHeld
-  if l.isNone: return @[]
-  let h = l.get
-  let q = t.core.find(h.id)
-  let title = if q != nil: q.title else: h.id
-  let st = TextStyle(bg: BannerBg, fg: "bright_white")
-  var line: Line = @[Seg(text: " ⟲ Sending “", style: st),
-                     Seg(text: title, style: TextStyle(bg: BannerBg, fg: "bright_white", bold: true)),
-                     Seg(text: "” in " & fmtSecs(t.core.remaining(h.id)) & " s", style: st)]
-  if t.core.held.len > 1:
-    line.add Seg(text: " (+" & $(t.core.held.len - 1) & " more)", style: st)
-  line.add Seg(text: "   ", style: st)
-  var col = 0
-  for s in line: col += displayWidth(s.text)
-  line.add Seg(text: UndoButton, style: TextStyle(bg: BannerBg, fg: "bright_yellow", bold: true))
-  t.hits.add Hit(row: row, col0: col, col1: col + displayWidth(UndoButton), action: haUndo)
-  col += displayWidth(UndoButton)
-  line.add Seg(text: spaces(max(0, t.h.cols - col)), style: st)
-  line
-
 proc keyHelp(pairs: openArray[(string, string)]): Line =
   ## ` key what · key what …` with the keys bright and the words muted.
   result.add Seg(text: " ")
@@ -821,7 +829,7 @@ proc helpLine(t: AskTui): Line =
   let q = t.core.currentQuestion
   let v = t.currentView
   if v != nil and v.shownHeld:
-    return keyHelp([("u", "cancel send"), ("^P/^N", "prev/next"), ("^Z", "undo"), ("^Q", "quit")])
+    return keyHelp([("u", "cancel send"), ("^P/^N", "prev/next"), ("^Q", "quit")])
   var pairs: seq[(string, string)] = @[]
   let f = t.focusedField
   if f != nil:
@@ -840,7 +848,6 @@ proc helpLine(t: AskTui): Line =
   pairs.add [("Tab", "next"), ("^S", "send"), ("^O", "msg")]
   if q != nil and q.files.len > 0: pairs.add ("^F", "files")
   pairs.add ("^P/^N", "prev/next")
-  if t.core.held.len > 0: pairs.add ("^Z", "undo")
   pairs.add ("^Q", "quit")
   pairs.add ("M-1..4", "priority")     # last: cut first on a narrow screen
   keyHelp(pairs)
@@ -1172,9 +1179,11 @@ proc paint*(t: AskTui) =
   t.hits.setLen(0)
   r.appendChild(root, rowNode(r, t.headerLine, w))
   r.appendChild(root, rowNode(r, t.titleLine, w))
+  # No Undo banner (a held send shows on its own question); an error the
+  # operator has not dismissed takes row 2, whatever question is shown.
   var top = 2
-  if t.core.held.len > 0:
-    r.appendChild(root, rowNode(r, t.bannerLine(top), w))
+  if t.showsError:
+    r.appendChild(root, rowNode(r, t.errorLine(top), w))
     inc top
   t.bodyTop = top
   t.bodyHeight = max(1, t.h.rows - top - 1)
@@ -1471,8 +1480,8 @@ proc doHit(t: AskTui; a: HitAction) =
   case a
   of haPrev: t.core.prev()
   of haNext: t.core.next()
-  of haUndo: t.undoAction(false)
   of haCancelSend: t.undoAction(true)
+  of haDismissError: t.dismissError()
   of haFiles: t.toggleFiles()
   of haFilePrev: t.stepFile(-1)
   of haFileNext: t.stepFile(1)
@@ -1665,6 +1674,8 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
     let digitLevel = ev.priorityLevel({})
     if ev.isKey("q", {modCtrl}) or ev.isKey("c", {modCtrl}):
       t.quitRequested = true
+    elif ev.isKey("e", {modCtrl}):
+      t.dismissError()
     elif altLevel.len > 0:
       discard t.setPriority(altLevel)
     elif digitLevel.len > 0 and not t.textFocused:

@@ -66,6 +66,23 @@
 // falsifying_mutation: in shell.html drop the IFRAME/INPUT/TEXTAREA guard
 //   of the 1–4 keys — the comment-box digit changes the priority.
 
+// FHA-M12 (a fourth app, two and then three tabs at once): each tab shows the
+// question its ?q= names, with its title in the document title; Next and Send
+// in one tab move that tab and its URL only, never the other tab or the
+// terminal's question (POST /api/select moves no tab); no Undo button on any
+// tab, the held send counted, Prev to it showing a live countdown and Cancel
+// send restoring the draft; an on-disk edit reloading only the tab showing
+// it; a failed notify hook shown in the error colour on every tab, dismissed
+// per tab, a newer error showing again; /question/<answered> landing on the
+// already-answered banner, whose button goes to the top pending question.
+// falsifying_mutation: in shell.html make reconcile() adopt
+//   state.current.id whenever it differs from tabId — "POST /api/select moves
+//   no tab" fails (tab 2 jumps to Charlie).
+// falsifying_mutation: in shell.html drop history.replaceState from syncUrl
+//   — "Next in one tab moves that tab and its ?q=" fails.
+// falsifying_mutation: in shell.html drop drawError() from draw() — the
+//   error case times out.
+
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -162,7 +179,9 @@ const profile = join(root, "profile");
 // it is off unless FASTHTML_ASK_BROWSER_SANDBOX=1.
 const sandboxArgs = process.env.FASTHTML_ASK_BROWSER_SANDBOX === "1" ? [] : ["--no-sandbox"];
 const browser = spawn(chromium, [...sandboxArgs, "--headless=new", "--remote-debugging-port=0", "--no-first-run",
-  "--no-default-browser-check", `--user-data-dir=${profile}`, "--disable-gpu", "about:blank"],
+  "--no-default-browser-check", `--user-data-dir=${profile}`, "--disable-gpu",
+  "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+  "--disable-backgrounding-occluded-windows", "about:blank"],
   { stdio: ["ignore", "ignore", "pipe"] });
 children.push(browser);
 const wsUrl = await firstLine(browser.stderr, /DevTools listening on (ws:\/\/\S+)/, 20000);
@@ -190,16 +209,16 @@ const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: t
 await send("Page.enable", {}, sessionId);
 await send("Runtime.enable", {}, sessionId);
 
-async function evaluate(expr) {
-  const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }, sessionId);
+async function evaluate(expr, sid = sessionId) {
+  const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }, sid);
   if (r.exceptionDetails) throw new Error("evaluate failed: " + expr + "\n" + JSON.stringify(r.exceptionDetails));
   return r.result.value;
 }
-async function waitFor(expr, what, timeoutMs = 8000) {
+async function waitFor(expr, what, timeoutMs = 8000, sid = sessionId) {
   const stop = Date.now() + timeoutMs;
   let last;
   while (Date.now() < stop) {
-    try { last = await evaluate(expr); if (last) return last; } catch (e) { last = e.message; }
+    try { last = await evaluate(expr, sid); if (last) return last; } catch (e) { last = e.message; }
     await sleep(50);
   }
   throw new Error("timed out: " + what + " (last: " + JSON.stringify(last) + ")");
@@ -227,30 +246,27 @@ try {
   // Edit and Send.
   await evaluate(`(() => { const d = ${FD}; d.querySelector('[name=budget]').value = '11';
     d.querySelector('[name=alert]').checked = false; d.querySelector('[data-ah-submit]').click(); return true; })()`);
-  await waitFor(`!document.getElementById('undo').hidden`, "the Undo chip");
-  const chip = await evaluate(`(() => { const u = document.getElementById('undo'), p = document.getElementById('pending'),
-      bar = document.getElementById('bar').getBoundingClientRect(), ur = u.getBoundingClientRect(),
-      pr = p.getBoundingClientRect();
-    return { text: u.textContent, title: u.title, parent: u.parentElement.id,
-             prev: u.previousElementSibling && u.previousElementSibling.id,
-             rightOfPending: ur.left >= pr.right, inRightHalf: ur.left > bar.left + bar.width / 2,
-             sameRow: Math.abs((ur.top + ur.bottom) / 2 - (pr.top + pr.bottom) / 2) < 8,
-             chipHeight: ur.height, prevHeight: document.getElementById('prev').getBoundingClientRect().height,
-             banner: !!document.getElementById('banner') }; })()`);
-  assert.match(chip.text, /^Undo \([12]s\)$/);
-  assert.match(chip.title, /Sending “Every control” in [12] s/);
-  assert.equal(chip.parent, "right");                    // the top bar's right cluster
-  assert.equal(chip.prev, "pending");                    // right beside "N pending"
-  assert.ok(chip.rightOfPending && chip.inRightHalf && chip.sameRow, JSON.stringify(chip));
-  assert.ok(chip.chipHeight < chip.prevHeight, "the chip is smaller than a regular button");
-  assert.equal(chip.banner, false);                      // no heavy banner any more
+  await waitFor(`/· 1 sending$/.test(document.getElementById('pending').textContent)`, "the sending count");
+  const chip = await evaluate(`(() => { const p = document.getElementById('pending');
+    return { text: p.textContent, title: p.title, parent: p.parentElement.id, tag: p.tagName,
+             undo: !!document.getElementById('undo'),
+             undoButtons: Array.from(document.querySelectorAll('button')).filter(b => /undo/i.test(b.textContent) &&
+               b.offsetParent !== null).length }; })()`);
+  assert.equal(chip.text, "3 pending · 1 sending");      // plain text in the right cluster
+  assert.match(chip.title, /“Every control” in [12] s/);
+  assert.equal(chip.parent, "right");
+  assert.equal(chip.tag, "SPAN");
+  assert.equal(chip.undo, false);                        // no Undo chip (FHA-AREQ14)
+  assert.equal(chip.undoButtons, 0);
   assert.equal(existsSync(join(state, "answers", "q-001.json")), false);
   await waitFor(`document.getElementById('title').textContent === 'Second'`, "moved on to the next question");
-  ok("Send holds the answer behind a compact Undo chip beside the pending count; nothing is written");
+  ok("Send holds the answer with no Undo button, counted beside the pending count; nothing is written");
 
-  // Undo: back on q-001 with the draft restored in the page.
-  await evaluate(`document.getElementById('undo').click(), true`);
-  await waitFor(`document.getElementById('title').textContent === 'Every control' && document.getElementById('undo').hidden`, "undo");
+  // Ctrl+Z (no button for it): back on q-001 with the draft restored in the page.
+  await evaluate(`document.activeElement && document.activeElement.blur(), true`);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90 }, sessionId);
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90 }, sessionId);
+  await waitFor(`document.getElementById('title').textContent === 'Every control' && !/sending/.test(document.getElementById('pending').textContent)`, "undo");
   await waitFor(`${FD}.querySelector('[name=budget]') && ${FD}.querySelector('[name=budget]').value === '11' && ${FD}.querySelector('[name=alert]').checked === false`,
                 "draft restored into the page");
   await sleep(2600);
@@ -265,13 +281,13 @@ try {
   await waitFor(`document.getElementById('title').textContent === 'With files'`, "Next");
   await evaluate(`document.getElementById('prev').click(), true`);
   await waitFor(`document.getElementById('title').textContent === 'Every control'`, "Prev");
-  ok("Prev and Next move the shared current question");
+  ok("Prev and Next move this tab's question");
 
   // Send again and let it expire.
   await waitFor(`${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`, "page reloaded");
   await evaluate(`(() => { const d = ${FD}; d.querySelector('[name=budget]').value = '12';
     d.querySelector('[data-ah-submit]').click(); return true; })()`);
-  await waitFor(`!document.getElementById('undo').hidden`, "Undo chip again");
+  await waitFor(`/1 sending/.test(document.getElementById('pending').textContent)`, "held again");
   const stop = Date.now() + 8000;
   while (!existsSync(marker) && Date.now() < stop) await sleep(100);
   const answer = JSON.parse(readFileSync(join(state, "answers", "q-001.json"), "utf8"));
@@ -281,14 +297,17 @@ try {
   const events = readFileSync(join(state, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.ok(events.some((e) => e.event === "question.answered" && e.id === "q-001"));
   assert.equal(readFileSync(marker, "utf8"), "q-001");
-  await waitFor(`document.getElementById('undo').hidden && document.getElementById('pos').textContent.endsWith('/3')`,
+  await waitFor(`!/sending/.test(document.getElementById('pending').textContent) && document.getElementById('pos').textContent.endsWith('/3')`,
                 "the shell drops the answered question");
   ok("after the window the answer is written, logged and the hook runs");
 
   // --- FHA-M4: the Referenced Files drawer -------------------------------
+  // `api/select` moves the terminal only (FHA-AREQ13); a tab goes to a
+  // question by its URL.
   const select = (id) => evaluate(`fetch('api/select', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id: ${JSON.stringify(id)} }) }).then(r => r.status)`);
-  assert.equal(await select("q-003"), 200);
+  const open = async (base, id, sid = sessionId) => { await send("Page.navigate", { url: base + "?q=" + id }, sid); };
+  await open(url, "q-003");
   await waitFor(`document.getElementById('title').textContent === 'With files' && ${FD} && ${FD}.querySelector('[name=note]') && ${F}.AhFeedback`,
                 "the question with files");
   assert.equal(await evaluate(`document.getElementById('files-toggle').hidden`), false);
@@ -344,7 +363,7 @@ try {
   ok("the drawer lists the files, colours a diff and collapses, the draft untouched");
 
   // --- FHA-M5: messages and in-place edits --------------------------------
-  assert.equal(await select("q-004"), 200);
+  await open(url, "q-004");
   await waitFor(`document.getElementById('title').textContent === 'Cache' && ${FD} && ${FD}.querySelector('[name=size]') && ${F}.AhFeedback`,
                 "the cache question");
   assert.equal(await evaluate(`document.getElementById('files-toggle').hidden`), true);   // no files: no toggle
@@ -359,7 +378,7 @@ try {
   assert.equal(c4[0].surface, "web");
   assert.equal(existsSync(join(state, "answers", "q-004.json")), false);
   assert.equal(await evaluate(`document.getElementById('comment').value`), "");
-  assert.equal(await evaluate(`document.getElementById('undo').hidden`), true);          // no undo window
+  assert.ok(!/sending/.test(await evaluate(`document.getElementById('pending').textContent`)));   // no undo window
   assert.equal(await evaluate(`${FD}.querySelector('[name=size]').value`), "99");
   const evs = readFileSync(join(state, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.ok(evs.some((e) => e.event === "question.commented" && e.id === "q-004"));
@@ -447,10 +466,10 @@ try {
   await waitFor(`document.getElementById('title').textContent === 'Second plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`,
                 "on to the second plan");
   await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`);
-  await waitFor(`/^Undo \\(\\d+s · \\+1\\)$/.test(document.getElementById('undo').textContent)`, "Undo (Ns · +1)");
+  await waitFor(`/· 2 sending$/.test(document.getElementById('pending').textContent)`, "2 sending");
   await waitFor(`document.getElementById('title').textContent === 'Third plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`,
                 "on to the third plan");
-  ok("two held sends read Undo (Ns · +1)");
+  ok("two held sends read 2 sending");
 
   // Move about so the old server's state version is well above what a fresh
   // one starts at; ends on the third plan.
@@ -475,7 +494,7 @@ try {
 
   // Vacuity for the resync below: the tab still shows the old server's view.
   assert.equal(await evaluate(`document.getElementById('pos').textContent`), "3/3");
-  assert.equal(await evaluate(`document.getElementById('undo').hidden`), false);
+  assert.match(await evaluate(`document.getElementById('pending').textContent`), /2 sending/);
   // The same directory and port again: the same URL; the tab recovers.
   a2 = await startApp2();
   assert.equal(a2.url, url2);
@@ -485,10 +504,10 @@ try {
                  /Connected/.test(document.getElementById('conn').textContent)`, "the banner cleared", 10000);
   // Only the restarted server's state has these: its two answers were
   // committed at quit (1 question left, nothing held); the old one had 3 and 2.
-  await waitFor(`document.getElementById('pos').textContent === '1/1' && document.getElementById('undo').hidden &&
+  await waitFor(`document.getElementById('pos').textContent === '1/1' && !/sending/.test(document.getElementById('pending').textContent) &&
                  document.getElementById('title').textContent === 'Third plan'`, "the restarted server's state is shown");
   await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`);
-  await waitFor(`/^Undo \\(\\d+s\\)$/.test(document.getElementById('undo').textContent) && !document.getElementById('undo').hidden`,
+  await waitFor(`/· 1 sending$/.test(document.getElementById('pending').textContent)`,
                 "Send works again in the same tab (one held send)");
   ok("restarted on the same directory and port: same URL, banner gone, state resynchronised, Send works");
   await stopApp(a2.proc);
@@ -536,11 +555,11 @@ try {
 
   // Send it: the shell moves to the top unheld question; Prev comes back to the held one.
   await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`);
-  await waitFor(`!document.getElementById('undo').hidden && ${T("Normal one")}`, "auto-advance after Send");
+  await waitFor(`/1 sending/.test(document.getElementById('pending').textContent) && ${T("Normal one")}`, "auto-advance after Send");
   await evaluate(`document.getElementById('prev').click(), true`);
   await waitFor(`${T("Hot fix")} && document.getElementById('held').classList.contains('on')`, "Prev back to the held question");
   await evaluate(`document.getElementById('cancel-send').click(), true`);
-  await waitFor(`document.getElementById('undo').hidden && !document.getElementById('held').classList.contains('on') && ${T("Hot fix")}`,
+  await waitFor(`!/sending/.test(document.getElementById('pending').textContent) && !document.getElementById('held').classList.contains('on') && ${T("Hot fix")}`,
                 "the send cancelled");
   assert.equal(existsSync(join(state3, "answers", "q-303.json")), false);
   ok("Prev after a Send lands on the held question, where Cancel send works");
@@ -584,6 +603,175 @@ try {
   assert.deepEqual(ev3.filter((e) => e.event === "priority.changed").map((e) => e.detail), ["normal -> urgent", "urgent -> low"]);
   ok("key 4 (outside text fields) sets low and keeps the question; --on-priority-cmd gets the level");
   await stopApp(a3);
+
+  // --- FHA-M12: question URLs, independent tabs, no Undo button, errors -----
+  const state4 = join(root, "state4");
+  const q4 = (id, title, at, extra = "") => {
+    const dir = join(state4, "queue", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "custom_form", created_at: at,
+      asker: "host-t:" + id, ah_session_id: "s-" + id, html_entry: "index.html" }));
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>" + title + "</h1>" + extra +
+      "<form class=ah-stack><label for=note>Note</label><input id=note type=text name=note value=''>" +
+      "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  };
+  q4("q-400", "Old one", "2026-12-16T14:00:00Z");
+  mkdirSync(join(state4, "answers"), { recursive: true });
+  writeFileSync(join(state4, "answers", "q-400.json"), JSON.stringify({ id: "q-400",
+    answered_at: "2026-12-16T14:05:00Z", surface: "web", response: {}, comment: "", revision: 1 }));
+  q4("q-401", "Alpha", "2026-12-16T14:01:00Z");
+  q4("q-402", "Bravo", "2026-12-16T14:02:00Z");
+  q4("q-403", "Charlie", "2026-12-16T14:03:00Z");
+  q4("q-404", "Delta", "2026-12-16T14:04:00Z", "<p id=ver>Version one</p>");
+  // A notify hook that fails: its error must reach every tab (FHA-AREQ15).
+  const a4 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state4,
+    "--undo-window-secs", "6", "--on-answer-cmd", "exit 3"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a4);
+  const url4 = await firstLine(a4.stdout, /(http:\/\/\S+)/, 10000);
+  const newTab = async () => {
+    const { targetId: tid } = await send("Target.createTarget", { url: "about:blank" });
+    const { sessionId: sid } = await send("Target.attachToTarget", { targetId: tid, flatten: true });
+    await send("Page.enable", {}, sid);
+    await send("Runtime.enable", {}, sid);
+    return sid;
+  };
+  const tab1 = await newTab(), tab2 = await newTab();
+  const shows = (title, sid) => waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title)} &&
+    ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback && ${FD}.querySelector('h1').textContent === ${JSON.stringify(title)}`,
+    "tab shows " + title, 8000, sid);
+  const tabView = (sid) => evaluate(`({ title: document.getElementById('title').textContent, search: location.search,
+    doc: document.title, pos: document.getElementById('pos').textContent,
+    pending: document.getElementById('pending').textContent })`, sid);
+  await open(url4, "q-404", tab1);
+  await open(url4, "q-401", tab2);
+  await shows("Delta", tab1);
+  await shows("Alpha", tab2);
+  let v1 = await tabView(tab1), v2 = await tabView(tab2);
+  assert.deepEqual(v1, { title: "Delta", search: "?q=q-404", doc: "Delta — FastHTML Ask", pos: "4/4", pending: "4 pending" });
+  assert.deepEqual(v2, { title: "Alpha", search: "?q=q-401", doc: "Alpha — FastHTML Ask", pos: "1/4", pending: "4 pending" });
+  ok("two tabs at once, each on the question its ?q= names, with its title in the document title");
+
+  // The terminal's selection (api/select, what a tmux click does) moves no tab.
+  const stateOf = () => fetch(url4 + "api/state").then((r) => r.json());
+  assert.equal((await stateOf()).current.id, "q-401");
+  assert.equal(await evaluate(`fetch('api/select', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'q-403' }) }).then(r => r.status)`, tab2), 200);
+  assert.equal((await stateOf()).current.id, "q-403");
+  await sleep(600);
+  assert.equal((await tabView(tab1)).title, "Delta");
+  assert.equal((await tabView(tab2)).title, "Alpha");
+  ok("POST /api/select moves the terminal's question and no tab");
+
+  // Next in tab 2 moves tab 2 (and its URL) only.
+  await evaluate(`document.getElementById('next').click(), true`, tab2);
+  await shows("Bravo", tab2);
+  v2 = await tabView(tab2);
+  assert.equal(v2.search, "?q=q-402");
+  assert.equal(v2.doc, "Bravo — FastHTML Ask");
+  assert.equal(v2.pos, "2/4");
+  assert.deepEqual(await tabView(tab1), v1);
+  assert.equal((await stateOf()).current.id, "q-403");
+  ok("Next in one tab moves that tab and its ?q= only; the other tab and the terminal stay");
+
+  // Send in tab 2: it moves on; tab 1 and the terminal stay, tab 1's counts update live.
+  await evaluate(`(() => { ${FD}.querySelector('[name=note]').value = 'tab2-note';
+    ${FD}.querySelector('[data-ah-submit]').click(); return true; })()`, tab2);
+  await shows("Alpha", tab2);
+  assert.equal((await tabView(tab2)).search, "?q=q-401");
+  await waitFor(`document.getElementById('pending').textContent === '3 pending · 1 sending'`, "tab 1's counts, live", 8000, tab1);
+  assert.equal((await tabView(tab1)).title, "Delta");
+  assert.equal((await stateOf()).current.id, "q-403");
+  const noUndo = (sid) => evaluate(`({ el: !!document.getElementById('undo'),
+    buttons: Array.from(document.querySelectorAll('button')).filter(b => /undo/i.test(b.textContent) && b.offsetParent !== null).length,
+    held: document.getElementById('held').classList.contains('on') })`, sid);
+  assert.deepEqual(await noUndo(tab2), { el: false, buttons: 0, held: false });
+  assert.deepEqual(await noUndo(tab1), { el: false, buttons: 0, held: false });
+  ok("Send in one tab moves it on; the other tab keeps its question and sees the counts live; no Undo button anywhere");
+
+  // Prev in tab 2: the held question, its countdown ticking, Cancel send with the draft.
+  await evaluate(`document.getElementById('prev').click(), true`, tab2);
+  await waitFor(`document.getElementById('title').textContent === 'Bravo' && document.getElementById('held').classList.contains('on')`,
+                "Prev back to the held question", 8000, tab2);
+  const secs = () => evaluate(`(/in (\\d+) s/.exec(document.getElementById('held-text').textContent) || [])[1]`, tab2);
+  const s0 = Number(await secs());
+  await sleep(2100);
+  const s1 = Number(await secs());
+  assert.ok(s0 >= 3 && s1 < s0 && s1 >= 1, `the countdown ticks down live: ${s0} → ${s1}`);
+  await waitFor(`${FD} && ${FD}.querySelector('[name=note]') && ${FD}.querySelector('[name=note]').value === 'tab2-note'`,
+                "the held answer shown", 8000, tab2);
+  await evaluate(`document.getElementById('cancel-send').click(), true`, tab2);
+  await waitFor(`!document.getElementById('held').classList.contains('on') && !/sending/.test(document.getElementById('pending').textContent)`,
+                "cancelled", 8000, tab2);
+  await waitFor(`${FD}.querySelector('[name=note]').value === 'tab2-note' && !${FD}.querySelector('[name=note]').readOnly`,
+                "the draft restored, editable", 8000, tab2);
+  assert.equal(existsSync(join(state4, "answers", "q-402.json")), false);
+  assert.equal((await stateOf()).current.id, "q-403");
+  ok("Prev lands on the held question with its countdown ticking live; Cancel send restores the draft");
+
+  // An in-place edit of Delta reloads tab 1 only.
+  writeFileSync(join(state4, "queue", "q-404", "index.html"), kitHead + "<h1>Delta</h1><p id=ver>Version two</p>" +
+    "<form class=ah-stack><label for=note>Note</label><input id=note type=text name=note value=''>" +
+    "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  const rq = join(state4, "queue", "q-404", "request.json");
+  writeFileSync(rq, JSON.stringify({ ...JSON.parse(readFileSync(rq, "utf8")), revision: 2 }));
+  await waitFor(`${FD} && ${FD}.getElementById('ver') && ${FD}.getElementById('ver').textContent === 'Version two' &&
+                 document.getElementById('updated').textContent === 'Updated (rev 2)'`, "tab 1 reloaded in place", 10000, tab1);
+  assert.equal(await evaluate(`document.getElementById('updated').hidden`, tab2), true);
+  assert.equal((await tabView(tab2)).title, "Bravo");
+  ok("an on-disk edit reloads the tab showing that question; the other tab is undisturbed");
+
+  // FHA-AREQ15: Bravo sent from tab 2; its notify hook fails after the window;
+  // both tabs — on Delta and on Alpha — show the error.
+  await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`, tab2);
+  await shows("Alpha", tab2);
+  const errOn = (sid) => evaluate(`(() => { const e = document.getElementById('srv-error');
+    return e.classList.contains('on') ? { text: document.getElementById('srv-error-text').textContent,
+      bg: getComputedStyle(e).backgroundColor, color: getComputedStyle(e).color } : null; })()`, sid);
+  await waitFor(`document.getElementById('srv-error').classList.contains('on')`, "the error on tab 1", 15000, tab1);
+  await waitFor(`document.getElementById('srv-error').classList.contains('on')`, "the error on tab 2", 8000, tab2);
+  const e1 = await errOn(tab1), e2 = await errOn(tab2);
+  assert.match(e1.text, /^⚠ Notification for q-402 failed/);
+  assert.equal(e2.text, e1.text);
+  const okBg = await evaluate(`getComputedStyle(document.getElementById('bar')).backgroundColor`, tab1);
+  assert.notEqual(e1.bg, okBg);
+  assert.equal(e1.bg, await evaluate(`getComputedStyle(document.getElementById('offline')).backgroundColor`, tab1)); // the danger colour
+  assert.equal((await tabView(tab1)).title, "Delta");
+  assert.equal((await tabView(tab2)).title, "Alpha");
+  assert.ok(existsSync(join(state4, "answers", "q-402.json")));
+  // Dismiss in tab 2 only; a newer error shows again there.
+  await evaluate(`document.getElementById('srv-error-dismiss').click(), true`, tab2);
+  assert.equal(await errOn(tab2), null);
+  await sleep(1200);
+  assert.equal(await errOn(tab2), null);
+  assert.notEqual(await errOn(tab1), null);
+  writeFileSync(join(state4, "session-priorities.json"), "{not json");
+  await waitFor(`document.getElementById('srv-error').classList.contains('on') &&
+                 /session-priorities\.json/.test(document.getElementById('srv-error-text').textContent)`, "a newer error, tab 2", 8000, tab2);
+  await waitFor(`/session-priorities\.json/.test(document.getElementById('srv-error-text').textContent)`, "a newer error, tab 1", 8000, tab1);
+  ok("a failed hook for a question answered in one tab shows in the error colour on both tabs; Dismiss is per tab; a newer error shows again");
+
+  // A third tab from a terminal link to an answered question.
+  const tab3 = await newTab();
+  await send("Page.navigate", { url: url4 + "question/q-400" }, tab3);
+  await waitFor(`document.getElementById('missing').classList.contains('on')`, "the already-answered banner", 8000, tab3);
+  const m = await evaluate(`({ search: location.search, text: document.getElementById('missing-text').textContent,
+    t: document.getElementById('missing-title').textContent, title: document.getElementById('title').textContent,
+    pos: document.getElementById('pos').textContent, frame: document.getElementById('frame').style.display,
+    doc: document.title })`, tab3);
+  assert.equal(m.search, "?q=q-400");
+  assert.match(m.text, /^This question was answered at .+\.$/);
+  assert.equal(m.t, "“Old one” · q-400");
+  assert.equal(m.title, "Old one");
+  assert.equal(m.doc, "Old one — FastHTML Ask");
+  assert.match(m.pos, /^—\/\d$/);
+  assert.equal(m.frame, "none");
+  await sleep(500);
+  assert.equal(await evaluate(`location.search`, tab3), "?q=q-400");   // it did not jump away by itself
+  await evaluate(`document.getElementById('missing-next').click(), true`, tab3);
+  await shows("Alpha", tab3);
+  assert.equal(await evaluate(`location.search`, tab3), "?q=q-401");
+  ok("/question/<answered> redirects to ?q=, says it was answered and when, and Next pending question goes to the top one");
+  await stopApp(a4);
 
   console.log(`${passed} passed`);
 } catch (e) {

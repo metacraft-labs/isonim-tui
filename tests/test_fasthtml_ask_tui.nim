@@ -73,14 +73,20 @@ suite "FastHTML Ask: the terminal surface":
     t.press("s", {modCtrl})
     check core.isHeld("q-001")
     check core.current == "q-002"
-    check t.anyRow("Sending “Retry budget” in 3 s")
+    # No Undo button or banner on the next question (FHA-AREQ14): row 0
+    # counts the held send, and the body starts on row 2.
+    check "1 sending" in t.screenText[0]
+    check not t.anyRow("Undo")
+    check not t.anyRow("Sending “")
+    check t.bodyTop == 2
     check "Cache size" in t.screenText[1]
     check not fileExists(dir / "answers" / "q-001.json")
     check eventsNamed(dir, "question.answered").len == 0
     clock.advance(2)
     core.tick()
-    t.paint()
-    check t.anyRow("in 1 s")
+    t.press("p", {modCtrl})              # Prev: the held question, its countdown
+    check core.current == "q-001"
+    check t.anyRow("This answer is being sent in 1 s")
     check not fileExists(dir / "answers" / "q-001.json")
 
   test "Prev back to the held question and cancel restores the draft":

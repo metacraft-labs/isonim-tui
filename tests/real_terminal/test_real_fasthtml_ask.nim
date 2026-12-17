@@ -109,7 +109,7 @@ suite "real terminal: fasthtml-ask":
       sess.sendKey("backspace")
       sess.send("6")
       sess.sendControl('s')
-      sess.waitForText("Sending “Retry budget”", initDuration(seconds = 5))
+      sess.waitForText("Sending the answer to", initDuration(seconds = 5))
       sess.waitForText("Cache size", initDuration(seconds = 5))
       check not fileExists(state / "answers" / "q-001.json")
       # Prev, cancel the send: the draft (6) is back, nothing written.
@@ -123,7 +123,7 @@ suite "real terminal: fasthtml-ask":
       check sess.screenContents().contains("│6 ")
       # Send again and let the window expire.
       sess.sendControl('s')
-      sess.waitForText("Sending “Retry budget”", initDuration(seconds = 5))
+      sess.waitForText("Sending the answer to", initDuration(seconds = 5))
       var waited = 0
       while not fileExists(marker) and waited < 8000:
         sleep(100)
@@ -200,7 +200,7 @@ suite "real terminal: fasthtml-ask":
       sess.waitForText("│eu-1Z", initDuration(seconds = 5))
       # Send from anywhere; the answer has what the mouse and keys set.
       sess.sendControl('s')
-      sess.waitForText("Sending “Deploy plan”", initDuration(seconds = 5))
+      sess.waitForText("Sending the answer to", initDuration(seconds = 5))
       var waited = 0
       while not fileExists(state / "answers" / "q-001.json") and waited < 8000:
         sleep(100)

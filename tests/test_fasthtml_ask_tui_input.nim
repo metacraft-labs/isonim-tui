@@ -12,13 +12,13 @@
 ## column where the test FINDS the control's text on the screen. A click
 ## that resolved against anything but what is drawn there (an off-by-one
 ## row, a stale map after scrolling, a body that did not move down under
-## the Undo banner) selects a neighbour and fails the exact-value checks.
+## the error row) selects a neighbour and fails the exact-value checks.
 ##
 ## falsifying_mutation: in `AskTui.paint`, record each body row one screen
 ##   row lower (`t.shown.add (top + used + 1, …)`) — every click check fails
 ##   (the click lands on the row above's control).
-## falsifying_mutation: in `AskTui.paint`, keep `top = 2` when the banner is
-##   drawn — "with the Undo banner" fails.
+## falsifying_mutation: in `AskTui.paint`, keep `top = 2` when the error row is
+##   drawn — "with the error row visible" fails.
 ## falsifying_mutation: in `clickBody`, select `vr.sub + 1` for a radio —
 ##   the three radio cases fail.
 ## falsifying_mutation: make `isBackTab` ignore "shift+tab" (the old
@@ -166,13 +166,16 @@ suite "FHA-M7: mouse clicks hit the control drawn under them":
     # clicks, and the first row of the page is off screen.
     check not t.anyRow("The release train leaves")
 
-  test "radio options with the Undo banner visible (the body starts on row 3)":
+  test "radio options with the error row visible (the body starts on row 3)":
     let (_, core, t, _) = setup("click-radio-banner", rows = 30, second = true)
     t.press("s", {modCtrl})                               # hold q-000, move to q-001
     check core.isHeld("q-000")
     check core.current == "q-001"
+    check t.bodyTop == 2                                  # no Undo banner (FHA-AREQ14)
+    core.sayError("a background failure")                 # the error row (FHA-AREQ15)
+    t.paint()
     check t.bodyTop == 3
-    check "Sending “Retry budget”" in t.screenText[2]
+    check "a background failure" in t.screenText[2]
     t.pickEachRadio()
     t.wheel(down = true)
     check t.scrollTop > 0
@@ -271,10 +274,19 @@ suite "FHA-M7: mouse clicks hit the control drawn under them":
     check core.current == "q-000"
     t.press("s", {modCtrl})
     check core.isHeld("q-000")
-    let undo = t.colOf(2, "[ Undo ^Z ]")
-    check undo > 0
-    t.click(2, undo + 3)
+    check not t.anyRow("Undo")                            # no Undo button (FHA-AREQ14)
+    t.press("z", {modCtrl})                               # the quiet shortcut
     check not core.isHeld("q-000")
+    check t.bodyTop == 2
+    # The error row's Dismiss, at its own cells only.
+    core.sayError("hook failed")
+    t.paint()
+    let dismiss = t.colOf(2, "[ Dismiss ^E ]")
+    check dismiss > 0
+    t.click(2, dismiss - 2)                               # beside it: nothing
+    check t.bodyTop == 3
+    t.click(2, dismiss + 3)
+    t.paint()
     check t.bodyTop == 2
     # Cancel send on the held question's own screen.
     t.press("s", {modCtrl})

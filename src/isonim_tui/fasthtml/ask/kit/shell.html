@@ -17,7 +17,6 @@
     border: 1px solid var(--ah-border); color: var(--ah-fg-muted); font-weight: 400; }
   .chip:hover { color: var(--ah-fg); border-color: var(--ah-fg-muted); }
   .chip[hidden] { display: none; }
-  #undo { color: var(--ah-accent); border-color: var(--ah-accent); }
   #files-toggle[aria-pressed="true"] { color: var(--ah-fg); background: var(--ah-surface-2); }
   #updated { color: var(--ah-ok); font-size: .85em; }
   #main { flex: 1; display: flex; min-height: 0; }
@@ -43,6 +42,11 @@
   #commit.on { display: flex; }
   #commit pre { margin: 0; max-height: 8em; overflow: auto; flex: 1; }
   #empty { display: none; padding: 40px; color: var(--ah-fg-muted); text-align: center; }
+  /* A tab whose question is not pending (FHA-AREQ13). */
+  #missing { display: none; padding: 32px 16px; text-align: center; }
+  #missing.on { display: block; }
+  #missing-text { font-weight: 600; margin-bottom: 6px; }
+  #missing-title { color: var(--ah-fg-muted); margin-bottom: 14px; overflow-wrap: anywhere; }
   #notice { flex-basis: 100%; }
   kbd { font-family: var(--ah-mono); font-size: .85em; border: 1px solid var(--ah-border);
     border-radius: 4px; padding: 0 4px; }
@@ -85,6 +89,13 @@
     font-weight: 600; border-bottom: 1px solid var(--ah-border); }
   #offline.on { display: block; }
   #offline .detail { font-weight: 400; opacity: .9; margin-left: 8px; }
+  /* Errors from anywhere (FHA-AREQ15): on every tab until dismissed. */
+  #srv-error { display: none; padding: 8px 16px; background: var(--ah-danger); color: #fff;
+    font-weight: 600; border-bottom: 1px solid var(--ah-border); gap: 12px; align-items: center; }
+  #srv-error.on { display: flex; }
+  #srv-error-text { flex: 1; overflow-wrap: anywhere; }
+  #srv-error-at { font-weight: 400; opacity: .9; white-space: nowrap; }
+  #srv-error-dismiss { background: transparent; color: #fff; border: 1px solid #fff; font-size: .85em; padding: 2px 10px; }
   #notice.error { color: var(--ah-danger); font-weight: 600; font-size: .95em; }
   /* Session priority (FHA-AREQ12): a compact selector, a +boost pill, the why. */
   #priority { font-size: .85em; padding: 2px 8px; border-radius: 999px; width: auto;
@@ -113,17 +124,20 @@
     <span id="updated" hidden></span>
     <button id="files-toggle" class="chip" hidden aria-pressed="false" title="Referenced files">Files (0)</button>
     <span id="pending" class="muted"></span>
-    <button id="undo" class="chip" hidden title="Undo the most recent send (Ctrl+Z)">Undo</button>
     <span id="conn" class="wait" role="status" aria-live="polite">● Connecting…</span>
   </span>
   <span id="notice" class="muted" role="status" aria-live="polite"></span>
 </div>
 <div id="offline" role="alert"><span id="offline-title">Disconnected from Questions server — reconnecting…</span>
   <span id="offline-hint"></span><span id="offline-detail" class="detail"></span></div>
+<div id="srv-error" class="error" role="alert"><span id="srv-error-text"></span>
+  <span id="srv-error-at"></span><button id="srv-error-dismiss" title="Dismiss this error">Dismiss</button></div>
 <div id="main">
   <div id="content">
     <div id="held"><span id="held-text"></span><button id="cancel-send">Cancel send</button></div>
     <div id="empty">No pending questions. New ones appear here as they arrive.</div>
+    <div id="missing" role="status"><div id="missing-text"></div><div id="missing-title"></div>
+      <button id="missing-next">Next pending question</button></div>
     <iframe id="frame" title="Question"></iframe>
     <div id="commit"><span>The page proposes this answer:</span><pre id="proposal"></pre>
       <button id="commit-send" data-ah-submit>Send</button><button id="commit-discard">Discard</button></div>
@@ -145,6 +159,18 @@
   "use strict";
   var PROTOCOL = "ah.feedback.v1";
   var state = null, shownId = null, shownKey = null, appliedEpoch = {}, pendingProposal = null;
+  /* --- this tab's own question (FHA-AREQ13) -----------------------------
+     The server's `current` is the terminal's question; a tab keeps its own:
+     the one its ?q= names, its Next sweep (`tabSeen`) and its visit history
+     (`tabHistory`), sent with every Prev / Next / Send. A pushed state never
+     replaces `tabId`; it only tells the tab when to refetch its question. */
+  var tabId = null, tabDetail = null, tabSeen = [], tabHistory = [], missing = null;
+  var detailKey = null, inflightKey = null, fetchSeq = 0, sentByTab = {};
+  (function () {
+    var q = null;
+    try { q = new URLSearchParams(location.search).get("q"); } catch (e) { q = null; }
+    if (q) { tabId = q; tabSeen = [q]; }
+  })();
   var carry = null;              // edits kept across an in-place reload of the page
   var frameLoading = false;      // the frame's page has not said ready yet
   var filesOpen = false, fileSel = null, fileCache = {}, threadKey = "";
@@ -220,13 +246,92 @@
     return function (e) { showNotice(what + " failed: " + (e && e.message || e), true); };
   }
 
+  function tab() { return missing ? null : tabDetail; }
+  function entryOf(id) {
+    if (!state || !id) return null;
+    for (var i = 0; i < state.questions.length; i++) if (state.questions[i].id === id) return state.questions[i];
+    return null;
+  }
+  function summaryKey(e) {
+    // What, in a questions[] entry, means the tab's question must be fetched again.
+    return e ? JSON.stringify([e.page_key, e.comments_key, e.held, e.draft_epoch, e.revision, e.files,
+      e.session_priority, e.effective_priority, e.boosted, e.priority_explanation]) : null;
+  }
+  function addSeen(id) { if (id && tabSeen.indexOf(id) < 0) tabSeen.push(id); }
+  function topUnheld() {
+    if (!state) return null;
+    for (var i = 0; i < state.questions.length; i++) if (!state.questions[i].held) return state.questions[i].id;
+    return state.questions.length ? state.questions[0].id : null;
+  }
+  function adopt(id, detail) {
+    // Put `id` on this tab; `detail` when already known, else fetched.
+    tabId = id; missing = null;
+    if (id) addSeen(id);
+    if (detail && detail.id === id) { tabDetail = detail; detailKey = summaryKey(entryOf(id)); inflightKey = null; fetchSeq++; }
+    else { tabDetail = null; detailKey = null; inflightKey = null; if (id) refreshDetail(id); }
+    draw();
+  }
+  function refreshDetail(id) {
+    var e = entryOf(id), key = summaryKey(e);
+    var my = ++fetchSeq;
+    if (e && state.current && state.current.id === id) { gotDetail(id, state.current, key); return; }
+    inflightKey = key;
+    api("questions/" + encodeURIComponent(id)).then(function (j) {
+      if (my !== fetchSeq || id !== tabId) return;
+      inflightKey = null;
+      if (j._status === 200) { delete j._status; gotDetail(id, j, key); }
+      else if (j._status === 404) gone(id, j);
+      else showNotice("Loading the question failed: " + (j.error || ("error " + j._status)), true);
+    }, function (e) { if (my === fetchSeq) inflightKey = null; failed("Loading the question")(e); });
+  }
+  function gotDetail(id, d, key) {
+    if (id !== tabId) return;
+    tabDetail = d; detailKey = key; missing = null;
+    draw();
+  }
+  function gone(id, status) {
+    // The tab's question is not pending. One this tab sent was written: move
+    // on as after a Send. Anything else stays, saying why (FHA-AREQ13).
+    if (id !== tabId) return;
+    if (sentByTab[id]) { delete sentByTab[id]; adopt(topUnheld(), null); return; }
+    missing = status || { id: id, status: "unknown" };
+    tabDetail = null; detailKey = null;
+    draw();
+  }
+  function reconcile() {
+    // A new state: decide whether this tab's question must be (re)fetched.
+    if (!state) return;
+    if (!tabId) { if (state.questions.length) adopt(state.current ? state.current.id : topUnheld(), state.current); return; }
+    var e = entryOf(tabId);
+    if (e) {
+      var key = summaryKey(e);
+      if ((missing || key !== detailKey) && key !== inflightKey) refreshDetail(tabId);
+    } else if (!missing && inflightKey !== "gone") {
+      inflightKey = "gone";
+      var id = tabId, my = ++fetchSeq;
+      api("questions/" + encodeURIComponent(id)).then(function (j) {
+        if (my !== fetchSeq || id !== tabId) return;
+        inflightKey = null;
+        if (j._status === 200) { delete j._status; gotDetail(id, j, summaryKey(entryOf(id))); }
+        else gone(id, j);
+      }, function (e) { if (my === fetchSeq) inflightKey = null; failed("Loading the question")(e); });
+    }
+  }
+  function tabBody(extra) {
+    var b = { tab: true, current: tabId, seen: tabSeen, history: tabHistory };
+    for (var k in extra) b[k] = extra[k];
+    return b;
+  }
   function go(delta) {
-    // The server's Next / Prev: Next prefers the highest-priority question not
-    // yet seen, Prev walks back through the questions visited (§8).
+    // The server's Next / Prev over this tab's own sweep and history: Next
+    // prefers the highest-priority question not yet seen, Prev walks back
+    // through the questions this tab visited (§8 Tabs). Nothing else moves.
     if (!state || !state.questions.length) return;
-    api(delta < 0 ? "prev" : "next", {}).then(function (j) {
+    api(delta < 0 ? "prev" : "next", tabBody({})).then(function (j) {
       if (j._status >= 400) { showNotice(j.error || ("error " + j._status), true); return; }
-      render(j);
+      tabSeen = j.seen || []; tabHistory = j.history || [];
+      applyState(j.state);
+      adopt(j.id, j.question);
     }, failed(delta < 0 ? "Prev" : "Next"));
   }
   /* --- session priority (FHA-AREQ12) ------------------------------------ */
@@ -248,23 +353,31 @@
     why.title = text;
   }
   function setPriority(level) {
-    var cur = state && state.current;
+    var cur = tab();
     if (!cur) { showNotice("Priority failed: there is no question on screen", true); return; }
     api("priority", { id: cur.id, priority: level }).then(function (j) {
       if (j._status >= 400) {
         showNotice("Priority failed: " + (j.error || ("error " + j._status)), true);
-        renderPriority(state && state.current);       // back to what the server has
+        renderPriority(tab());                        // back to what the server has
         return;
       }
       showNotice("");
       render(j);
-    }, function (e) { renderPriority(state && state.current); failed("Priority")(e); });
+    }, function (e) { renderPriority(tab()); failed("Priority")(e); });
   }
   function undo(id) {
-    api(id ? "questions/" + encodeURIComponent(id) + "/undo" : "undo", {}).then(function (j) {
+    // Cancel send (this tab's held question) or Ctrl+Z (the latest held send,
+    // maybe another question: the tab goes to it, as the terminal would).
+    api(id ? "questions/" + encodeURIComponent(id) + "/undo" : "undo", { tab: true }).then(function (j) {
       if (j._status >= 400) { showNotice(j.error || ("error " + j._status), true); return; }
       showNotice("");
-      if (j.state) render(j.state);
+      delete sentByTab[j.id];
+      delete appliedEpoch[j.id];
+      if (j.state) applyState(j.state);
+      if (j.id !== tabId) {
+        if (tabId && entryOf(tabId)) { tabHistory.push(tabId); if (tabHistory.length > 256) tabHistory.shift(); }
+        adopt(j.id, null);
+      } else { reconcile(); draw(); }
     }, failed(id ? "Cancel send" : "Undo"));
   }
 
@@ -294,9 +407,9 @@
     // loading keeps the edits collected for the first.
     if (frameLoading) { loadFrame(cur); }
     else collectFromFrame(500).then(function (p) {
-      if (!state || !state.current || state.current.id !== cur.id) return;
+      if (!tab() || tab().id !== cur.id) return;
       carry = p && p.changed ? p.changed : null;
-      loadFrame(state.current);
+      loadFrame(tab());
     });
     var u = $("updated");
     u.textContent = "Updated (rev " + cur.revision + ")";
@@ -305,35 +418,81 @@
     reloadInPlace.timer = setTimeout(function () { u.hidden = true; }, 8000);
   }
 
-  function render(s) {
+  function applyState(s) {
+    // Take a server state (whatever its source); false when it is older.
     if (s && s.state) s = s.state;
-    if (!s || typeof s.version !== "number") return;
+    if (!s || typeof s.version !== "number") return false;
     // A restarted server counts its version from 0 again: after a lost
     // connection the next state is taken whatever its version.
-    if (state && s.version < state.version && !resync) return;
+    if (state && s.version < state.version && !resync) return false;
     resync = false;
     if (s.reconnect_hint) { hint = s.reconnect_hint; drawConn(); }
     state = s;
-    var cur = s.current;
-    $("pos").textContent = (s.position || 0) + "/" + s.total;
-    $("pending").textContent = s.pending + " pending";
-    $("title").textContent = cur ? cur.title : "No questions";
+    return true;
+  }
+  function render(s) {
+    // A pushed or fetched state: the list and counts change; the tab's
+    // question stays and is refetched only when it changed.
+    if (!applyState(s)) return;
+    reconcile();
+    draw();
+  }
+  var MISSING = { answered: "This question was answered", withdrawn: "This question was withdrawn",
+                  unknown: "This question is not in the queue" };
+  function syncUrl(title) {
+    // The address bar names this tab's question; no new history entry.
+    var want = tabId ? "?q=" + encodeURIComponent(tabId) : "";
+    if (location.search !== want) {
+      try { history.replaceState(null, "", want || location.pathname); } catch (e) { /* keep the URL */ }
+    }
+    var t = title ? title + " — FastHTML Ask" : "FastHTML Ask";
+    if (document.title !== t) document.title = t;
+  }
+  var dismissedError = "";
+  function errorKey(e) { return e ? e.id + "|" + e.at + "|" + e.message : ""; }
+  function drawError() {
+    // The server's latest error, whatever question this tab shows; a newer
+    // one shows again after Dismiss (FHA-AREQ15).
+    var e = state && state.error, key = errorKey(e);
+    var on = !!e && key !== dismissedError;
+    $("srv-error").classList.toggle("on", on);
+    if (on) {
+      $("srv-error-text").textContent = "⚠ " + e.message;
+      $("srv-error-at").textContent = clock(e.at);
+    }
+  }
+  function draw() {
+    if (!state) return;
+    var s = state;
+    drawError();
+    var cur = tab();
+    var idx = -1;
+    for (var i = 0; i < s.questions.length; i++) if (s.questions[i].id === tabId) idx = i;
+    $("pos").textContent = (idx >= 0 ? idx + 1 : (tabId ? "—" : 0)) + "/" + s.total;
+    // Held sends are counted, not offered as a button (FHA-AREQ14): the
+    // control is Cancel send on the held question itself.
+    var pend = $("pending");
+    pend.textContent = s.pending + " pending" + (s.held.length ? " · " + s.held.length + " sending" : "");
+    pend.title = s.held.length ? "Being sent: " + s.held.map(function (h) {
+      return "“" + h.title + "” in " + Math.ceil(h.remaining_ms / 1000) + " s"; }).join(", ") +
+      " — Prev to a held question to cancel it" : "";
+    var mt = missing ? (missing.title || missing.id || tabId) : null;
+    $("title").textContent = cur ? cur.title : (missing ? mt : (tabId ? "Loading…" : "No questions"));
+    syncUrl(cur ? cur.title : (missing ? mt : null));
     drawNotice();
     renderPriority(cur);
-    $("empty").style.display = cur ? "none" : "block";
-    frame.style.display = cur ? "block" : "none";
-    // Undo Send: a small chip beside the pending count while a send is held.
-    var undoBtn = $("undo");
-    if (s.held.length) {
-      var h = s.held[0];
-      var secs = Math.ceil(h.remaining_ms / 1000);
-      undoBtn.hidden = false;
-      undoBtn.textContent = "Undo (" + secs + "s" + (s.held.length > 1 ? " · +" + (s.held.length - 1) : "") + ")";
-      undoBtn.title = "Sending “" + h.title + "” in " + secs + " s" +
-        (s.held.length > 1 ? " (+" + (s.held.length - 1) + " more)" : "") + " — click to cancel (Ctrl+Z)";
-    } else {
-      undoBtn.hidden = true;
+    var mb = $("missing");
+    mb.classList.toggle("on", !!missing);
+    if (missing) {
+      var when = missing.answered_at ? " at " + new Date(missing.answered_at).toLocaleString() : "";
+      $("missing-text").textContent = (MISSING[missing.status] || MISSING.unknown) +
+        (missing.status === "answered" ? when : "") + ".";
+      $("missing-title").textContent = (missing.title ? "“" + missing.title + "” · " : "") + (missing.id || tabId);
+      $("missing-next").disabled = !s.questions.length;
     }
+    if (tabId && !cur && !missing) return;          // the tab's question is on its way
+    $("empty").style.display = cur || missing ? "none" : "block";
+    frame.style.display = cur ? "block" : "none";
     var held = cur && cur.held;
     $("held").classList.toggle("on", !!held);
     if (held) {
@@ -365,7 +524,7 @@
       { protocol: PROTOCOL, type: type, feedbackId: shownId, payload: payload || {} }, "*");
   }
   function sendDraft() {
-    var cur = state && state.current;
+    var cur = tab();
     if (!cur) return;
     toFrame("ah.fasthtml.readonly", { readOnly: !!cur.held });
     if (cur.draft) {
@@ -381,21 +540,27 @@
   }
 
   function send(response) {
-    var cur = state && state.current;
+    var cur = tab();
     if (!cur) { showNotice("Send failed: there is no question on screen", true); return; }
     showNotice("Sending…");
     api("questions/" + encodeURIComponent(cur.id) + "/answer",
-        { response: response, comment: $("comment").value }).then(function (j) {
+        tabBody({ response: response, comment: $("comment").value })).then(function (j) {
       if (j._status >= 400) { showNotice("Send failed: " + (j.error || ("error " + j._status)), true); return; }
       showNotice("");
       delete appliedEpoch[cur.id];
-      render(j.state);
+      sentByTab[cur.id] = true;
+      // This tab moves on (`next_id`, its Prev back to the held one); the
+      // terminal and the other tabs stay where they are.
+      tabSeen = j.seen || tabSeen; tabHistory = j.history || tabHistory;
+      applyState(j.state);
+      if (j.next_id && j.next_id !== tabId) adopt(j.next_id, null);
+      else { reconcile(); draw(); }
     }, failed("Send"));
   }
 
   /* --- messages to the asker (no answer) -------------------------------- */
   function sendMessage() {
-    var cur = state && state.current;
+    var cur = tab();
     var text = $("comment").value;
     if (!cur || !text.trim()) { $("comment").focus(); return; }
     var btn = $("send-message");
@@ -476,7 +641,7 @@
     else { fileSel = null; $("file-meta").textContent = ""; $("file-view").textContent = ""; }
   }
   function openFile(src, range, keepOpen) {
-    var cur = state && state.current;
+    var cur = tab();
     var f = refs(cur).filter(function (x) { return x.src === src; })[0];
     if (!keepOpen) filesOpen = true;
     renderFiles(cur);
@@ -604,7 +769,7 @@
       openHref(String((m.payload || {}).href || ""));
     } else if (m.type === "ah.feedback.submit") {
       var resp = (m.payload || {}).response;
-      if (state && state.current && state.current.portable) send(resp);
+      if (tab() && tab().portable) send(resp);
       else {
         // A non-portable page runs its own script: its proposal is confirmed here,
         // outside the page, before it is held.
@@ -619,21 +784,22 @@
 
   $("prev").onclick = function () { go(-1); };
   $("next").onclick = function () { go(1); };
-  $("undo").onclick = function () { undo(""); };
-  $("cancel-send").onclick = function () { if (state && state.current) undo(state.current.id); };
+  $("cancel-send").onclick = function () { if (tab()) undo(tab().id); };
+  $("srv-error-dismiss").onclick = function () { dismissedError = errorKey(state && state.error); drawError(); };
+  $("missing-next").onclick = function () { var top = topUnheld(); if (top) adopt(top, null); };
   $("commit-send").onclick = function () { if (pendingProposal) { send(pendingProposal); pendingProposal = null; $("commit").classList.remove("on"); } };
   $("commit-discard").onclick = function () { pendingProposal = null; $("commit").classList.remove("on"); };
   $("send-message").onclick = sendMessage;
   $("priority").onchange = function () { setPriority($("priority").value); };
   $("files-toggle").onclick = function () {
     filesOpen = !filesOpen;
-    renderFiles(state && state.current);
+    renderFiles(tab());
     if (filesOpen && !fileSel) {
-      var first = refs(state && state.current).filter(function (f) { return f.available; })[0];
+      var first = refs(tab()).filter(function (f) { return f.available; })[0];
       if (first) openFile(first.src, null);
     }
   };
-  $("files-close").onclick = function () { filesOpen = false; renderFiles(state && state.current); };
+  $("files-close").onclick = function () { filesOpen = false; renderFiles(tab()); };
   $("comment").addEventListener("keydown", function (ev) {
     if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") { sendMessage(); ev.preventDefault(); }
   });
@@ -641,7 +807,9 @@
     if (ev.altKey && ev.key === "ArrowLeft") { go(-1); ev.preventDefault(); }
     else if (ev.altKey && ev.key === "ArrowRight") { go(1); ev.preventDefault(); }
     else if ((ev.ctrlKey || ev.metaKey) && ev.key === "z" && document.activeElement.tagName !== "TEXTAREA") {
-      undo(""); ev.preventDefault();
+      // No button for it (FHA-AREQ14): the latest held send, by keyboard only.
+      if (state && state.held.length) undo("");
+      ev.preventDefault();
     }
     else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && /^[1-4]$/.test(ev.key) &&
              !/^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(document.activeElement.tagName) &&
@@ -681,7 +849,7 @@
   setInterval(function () {
     if (!state || !state.held.length) return;
     state.held.forEach(function (h) { h.remaining_ms = Math.max(0, h.remaining_ms - 250); });
-    render(Object.assign({}, state));
+    draw();
   }, 250);
   drawConn();
   api("state").then(render, failed("Loading the questions"));

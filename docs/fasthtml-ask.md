@@ -64,7 +64,8 @@ the keys that act on the focused control.
 | `Ctrl+P` / `Alt+←` | Previous question |
 | `Ctrl+N` / `Alt+→` | Next question |
 | `Ctrl+S` | Send the answer, from any field (it is held for the undo window) |
-| `Ctrl+Z` | Undo the most recent send |
+| `Ctrl+Z` | Undo the most recent send (no button shows it) |
+| `Ctrl+E` | Dismiss the error shown on row 2 |
 | `Ctrl+O` | Send the comment field as a message, without answering |
 | `Ctrl+F` | Open or close the referenced-files viewer |
 | `u` | On a question whose answer is being sent: cancel that send |
@@ -83,7 +84,7 @@ The buttons show their keys: `[ Send Answer (^S) ]` and
 `[ Send Message (^O) ]`.
 
 The mouse works on everything drawn: `◀ Prev`, `Next ▶`, `[Files (N)]`,
-`[ Undo ^Z ]`, `[ Cancel send: u ]`, each radio and multi-select option, the
+`[ Dismiss ^E ]`, `[ Cancel send: u ]`, each radio and multi-select option, the
 checkbox, a select (a click opens it, a click on an option picks it), the
 text fields (a click puts the caret where it lands), the buttons, and the
 `↑ more above` / `↓ more below` rows (a page up or down). The wheel scrolls
@@ -110,11 +111,25 @@ lines.
 ### Undo Send
 
 Sending an answer writes nothing at first. The answer is held for the undo
-window and the next question is shown, with a banner counting down. Until the
-window ends you can press Undo, or go back to the question with Prev and
-cancel its send. The answer is then dropped, nothing is written or announced,
-and the form shows what you had entered. When the window ends the answer is
-written, logged and announced. Quitting sends the held answers at once.
+window and the next question is shown; the top row counts it (`3 pending ·
+1 sending`). There is no Undo button: go back to the question with Prev and
+it shows "This answer is being sent in N s — [ Cancel send: u ]", counting
+down every second. Cancel send (`u`, `Esc`, a click, or **Cancel send** in the
+browser) drops the answer, nothing is written or announced, and the form shows
+what you had entered. `Ctrl+Z` cancels the most recent held send from
+anywhere. When the window ends the answer is written, logged and announced.
+Quitting sends the held answers at once.
+
+### Errors
+
+Any error — an answer or `events.jsonl` that cannot be written, a notify,
+message or priority hook that fails, a queue entry or `session-priorities.json`
+that cannot be read, an edit that cannot be loaded — is shown on whatever you
+are looking at, whichever question it is about: row 2 of the terminal turns
+red with "⚠ <message>  [ Dismiss ^E ]", and every open browser tab shows a red
+strip with the message, its time and **Dismiss**. It stays until dismissed
+(each tab and the terminal for itself); a newer error shows again. `/api/state`
+carries it as `error: {"id", "message", "at"}`.
 
 ### Priority
 
@@ -410,29 +425,44 @@ form controls are isonim-tui widgets, stacked one under the other.
 
 Every URL except the static kit carries the token (kept across restarts) in its path
 (`/t/<token>/…`). A request without it gets 401 and one with a wrong token
-gets 403. The page shows Prev / Next and the question in an iframe. While an
-answer is held, a small **Undo (12s)** chip counts down beside the pending
-count on the right of the top bar. The page follows the terminal over
-Server-Sent Events, so moving or answering on one surface shows on the other
-at once.
+gets 403. The page shows Prev / Next and the question in an iframe. Held
+answers are counted beside the pending count (`· 1 sending`); see
+[Undo Send](#undo-send). Every change reaches the page over Server-Sent
+Events.
+
+### Question URLs and tabs
+
+`<URL>?q=<id>` (the printed URL plus `?q=`) opens the page on that question,
+and `<URL>question/<id>` redirects there, for links that cannot carry a query.
+Each browser tab keeps its own question: Prev, Next, Send, Cancel send,
+messages and the priority act on the question that tab shows, and the address
+bar and the tab's title follow it (`<title> — FastHTML Ask`). Nothing done in
+another tab or in the terminal replaces it; a tab opened without `?q=` starts
+on the terminal's question. A tab whose question was answered or withdrawn
+elsewhere, or a URL naming one, says so (with when it was answered) and offers
+**Next pending question**; a question the same tab sent moves it on by itself.
 
 | Route (under `/t/<token>/`) | Meaning |
 | --- | --- |
-| `GET /` | The page with the queue |
+| `GET /` | The page with the queue; `?q=<id>` names this tab's question |
+| `GET /question/<id>` | 302 to `?q=<id>` |
 | `GET /api/state` | The shared state as JSON |
 | `GET /api/events` | Server-Sent Events: `state` on every change |
 | `GET /q/<id>/` and `/q/<id>/<file>` | A question's page and its files |
 | `GET /q/<id>/files/<name>` | A referenced file, as nosniff plain text |
-| `GET /api/questions/<id>` | The question, its files and messages |
+| `GET /api/questions/<id>` | The question as `current` carries it; 404 with `status` `answered` (and `answered_at`), `withdrawn` or `unknown` when it is not pending |
 | `POST /api/comment` | `{"id", "text"}`: message the asker |
 | `POST /api/questions/<id>/answer` | Hold an answer (202), see below |
-| `POST /api/questions/<id>/undo` | Cancel that question's held answer |
-| `POST /api/undo` | Cancel the most recent held answer |
-| `POST /api/select` | `{"id": "…"}`: show that question on both surfaces |
-| `POST /api/next`, `POST /api/prev` | Next / Prev as described under [Priority](#priority) |
+| `POST /api/questions/<id>/undo` | Cancel that question's held answer (`{"tab": true}`: without moving the terminal) |
+| `POST /api/undo` | Cancel the most recent held answer (`tab` as above) |
+| `POST /api/select` | `{"id": "…"}`: show that question in the terminal (no browser tab follows) |
+| `POST /api/next`, `POST /api/prev` | Next / Prev as described under [Priority](#priority): `{}` moves the terminal; `{"tab": true, "current", "seen", "history"}` computes a tab's move without moving it and answers `{"id", "question", "seen", "history", "state"}` |
 | `POST /api/priority` | `{"id", "priority"}`: set the priority of that question's session |
 
-An answer's body is `{"response": {…}, "comment": "…"}`. A required field
+An answer's body is `{"response": {…}, "comment": "…"}`; with `"tab": true`
+(and the tab's `seen` and `history`) the 202 also carries `next_id`, the
+question the tab goes to. Sending a question other than the terminal's never
+moves the terminal. A required field
 left empty gets 422, an answer already held 409. A message that is empty gets
 400, one over 64 KiB 413, one for an unknown question 404. A priority that is
 not one of the four levels gets 400, an unknown question 404, and a question
@@ -442,7 +472,9 @@ returned.
 In `/api/state`, `current` carries `revision`, `page_key` (it changes whenever
 the question is reloaded in place), `referenced_files` (each entry as in
 `request.json`, plus `available`, `problem` and `url`),
-`referenced_files_rejected` and `comments`. Every question (in `questions`,
+`referenced_files_rejected` and `comments`, exactly as `/api/questions/<id>`
+returns it; each entry of `questions` also has `page_key`, `reloads`,
+`comments_key` and `draft_epoch`, so a tab sees its own question change. Every question (in `questions`,
 in `current` and in `/api/questions/<id>`) carries `session_priority`,
 `priority_boost`, `boost_reason`, `effective_priority`, `boosted` and
 `priority_explanation`.
@@ -471,7 +503,8 @@ contact; it goes away when the server is back. If the server restarted with a
 new token, the banner says the URL is no longer valid. Every action reports a
 failure in the top bar's notice in red ("Send failed: could not reach the
 server", …); nothing fails silently. **Send** shows "Sending…" at once. With
-several answers held, the chip reads **Undo (12s · +1)**. A required field
+several answers held, the count reads **· 2 sending**. Errors from the server
+show on every tab ([Errors](#errors)). A required field
 left empty is named in the page and in the top bar, scrolled into view and
 focused.
 
@@ -479,7 +512,8 @@ focused.
 
 `just test` runs the parser, validator, form-value, layout, send-queue,
 terminal, terminal mouse-and-keyboard, HTTP, referenced-files,
-messages/edit, restart-handoff and priority suites
+messages/edit, restart-handoff, priority, tabs and question URLs, Undo
+without a button, errors and author-form suites
 (`tests/test_fasthtml_*.nim`). `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty. `just test-fasthtml-ask-browser`
