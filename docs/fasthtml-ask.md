@@ -47,10 +47,53 @@ of pending questions. The question is rendered below it.
 - `--on-priority-cmd CMD`: run `CMD <priority>` after you set a session's
   priority (see [Priority](#priority)); it shares `--on-answer-timeout-secs`.
 - `--no-tui`: run the server only and print the URL on stdout.
+- `--graphics MODE`: draw the page's content as pictures in the terminal
+  (see [Graphics in the terminal](#graphics-in-the-terminal)): `auto` (the
+  default, else `$FASTHTML_ASK_GRAPHICS`), `kitty`, `kitty-direct`, `sixel`,
+  `iterm2`, `unicode` (octants), `sextant`, `halfblock`, or `off`.
 
 `fasthtml-ask validate [--json] PATH` checks a page or a directory against the
 portable subset. With `--json` it prints
 `{"portable": bool, "violations": [{"file", "line", "kind", "name"}]}`.
+
+### Graphics in the terminal
+
+With a graphics mode the question's content — headings, styled text, cards,
+callouts, tables, charts, the page's own PNG images, code — is drawn as
+pictures by the rich HTML renderer (a CSS layout engine and pure-Nim TrueType
+text, from Metacraft Labs' CodeTracer), and the form's controls stay the
+terminal's own widgets between the pictures: Tab / Shift+Tab, the arrows,
+Enter, typing, the mouse, Ctrl+S, Cancel send and the files viewer work as in
+text mode. A file link drawn in a picture opens the file when clicked.
+
+- `kitty`: Kitty graphics with Unicode placeholders (`U+10EEEE` cells, one
+  upload per picture). Works in tmux: the upload goes through tmux's
+  passthrough, the cells are text.
+- `kitty-direct`: Kitty placements, made again when the view scrolls.
+- `sixel`: one Sixel per visible slice (in tmux when tmux has Sixel).
+- `iterm2`: one iTerm2 inline PNG per visible slice.
+- `unicode` (octants), `sextant`, `halfblock`: 24-bit coloured block
+  characters; no escape sequences, so they work anywhere.
+- `off`: the text renderer.
+
+`auto` uses a protocol the terminal is known to speak — Kitty or Ghostty
+(placeholders), iTerm2 or WezTerm (iTerm2 images), foot, mlterm or a `*sixel*`
+`TERM` (Sixel) — and the text renderer otherwise. Under tmux it looks at the
+client terminal (`#{client_termname}`) and turns on `allow-passthrough` for its
+own pane. The Unicode modes are only used when asked for: pictures of text at
+two by four dots per cell are shapes rather than reading matter, and the
+sextant and octant characters need a font that has them.
+
+Pictures are drawn at the terminal's cell size in pixels (from the tty, else
+`$FASTHTML_ASK_CELL_PX` as `WxH`, else 10x20) and kept per question, content,
+width and mode, so typing and scrolling reuse them; a resize draws them again
+at the new width.
+
+Fonts are looked up in `$FASTHTML_FONT_DIR`, the user's and the system's font
+directories (DejaVu, Liberation, Noto or FreeFont on Linux; Arial, Courier New
+and Menlo on macOS), then with fontconfig's `fc-match`. Without a TrueType
+font, or when the renderer fails on a page, that page is shown by the text
+renderer.
 
 ### Keys in the terminal
 
@@ -535,8 +578,9 @@ focused.
 `just test` runs the parser, validator, form-value, layout, send-queue,
 terminal, terminal mouse-and-keyboard, HTTP, referenced-files,
 messages/edit, restart-handoff, priority, tabs and question URLs, Undo
-without a button, errors, author-form and empty-choice suites
-(`tests/test_fasthtml_*.nim`). `just
+without a button, errors, author-form, empty-choice and terminal-graphics
+suites (`tests/test_fasthtml_*.nim`). `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
-which drives the built binary in a real pty. `just test-fasthtml-ask-browser`
+which drives the built binary in a real pty, also with `--graphics=kitty` and
+`--graphics=unicode`. `just test-fasthtml-ask-browser`
 drives the web surface in headless Chromium.

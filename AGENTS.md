@@ -106,7 +106,11 @@ and Undo Send window, `priority` session priority, boost and ranking,
 `tools/fasthtml_ask/fasthtml_ask.nim`; the user documentation is
 `docs/fasthtml-ask.md`. `layout` is the only renderer the app calls: the
 terminal view consumes its `Block`s, so a different FastHTML renderer
-replaces that one module. The kit served to browsers is in
+replaces that one module. In graphics mode (`--graphics`)
+`layout.layoutPageHybrid` hands the content between controls to
+`graphics.nim`, which draws it with the rich HTML renderer in `rich_html/`
+(ported from Metacraft Labs' CodeTracer, MIT here; keep it generic) as
+Kitty placeholders, Kitty placements, Sixel, iTerm2 or Unicode cells. The kit served to browsers is in
 `src/isonim_tui/fasthtml/ask/kit/`; `feedback-client.js` implements the
 same value typing as `forms.nim`, and `tests/fasthtml_fixtures/parity.html`
 is checked against both. Keep everything here generic: the repository is

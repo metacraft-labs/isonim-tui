@@ -1,0 +1,423 @@
+## test_fasthtml_ask_tui_graphics — FHA-M6: a FastHTML question's content
+## drawn as pictures in the terminal, its form controls kept as interactive
+## text widgets (docs/fasthtml-ask.md, "Graphics in the terminal").
+##
+## The real stack: the real rich HTML renderer (layout engine, pure-Nim
+## TrueType text from a font found on this machine, RGBA raster), the real
+## isonim-tui harness and compositor, the real state directory and send
+## queue. Only the clock is the `FakeClock`. A machine without a TrueType
+## font fails the suite (set FASTHTML_FONT_DIR) rather than skipping it.
+##
+## falsifying_mutation: make `rasterizeFragment` return a blank picture (the
+##   display list's background only) — "a rich page rasterizes" fails (no
+##   variance, no image / SVG colours).
+## falsifying_mutation: make `chooseTier` ignore `gmOff` (fall through to
+##   detection, forced to Kitty here by the environment) — "off" fails.
+## falsifying_mutation: drop the Kitty upload in `AskTui.paint` — "Kitty
+##   placeholders" fails (no `ESC _ G a=T,U=1`).
+## falsifying_mutation: in `layoutPageHybrid`, serialize a subtree that holds
+##   controls into the picture instead of descending into it — the form's
+##   widgets disappear and "the form under the pictures" fails.
+## falsifying_mutation: leave the pixel width out of `rasterKey` — "resize"
+##   fails (the old picture is reused at the new width).
+## vacuity_guard: every escape check first asserts the picture exists and
+##   is on screen; every "none" check is preceded by the same scanner
+##   finding the sequence in a stream known to carry one.
+## negative_control: an empty fragment draws nothing (nil); `--graphics=off`
+##   paints the semantic text renderer's rows and no escape at all.
+
+import std/[unittest, json, os, strutils, sequtils, options, times, sets]
+from std/unicode import runes
+import isonim_tui
+import isonim_tui/events
+import isonim_tui/text/width
+import isonim_tui/fasthtml/[graphics, layout, dom, forms]
+import isonim_tui/fasthtml/rich_html/[png, raster]
+import isonim_tui/fasthtml/ask/[store, core, tui]
+import ./fasthtml_ask_fixtures
+
+const RichPage = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Rollout</title>
+<link rel="stylesheet" href="feedback-kit.css"><script src="feedback-client.js"></script>
+<style>.lead { color: #f59e0b; font-weight: 700; }</style></head>
+<body>
+<h1>Rollout plan</h1>
+<p class="lead">The release train leaves on Thursday.</p>
+<div class="ah-card"><p>Canary sends <strong>5%</strong> of traffic first; see
+<a class="ah-file-ref" href="files/f-01-notes#L2-L3">the notes</a>.</p></div>
+<table><tr><th>Strategy</th><th>Risk</th></tr>
+<tr><td>Rolling</td><td>low</td></tr><tr><td>Canary</td><td>lowest</td></tr></table>
+<figure class="ah-chart" data-ah-chart='{"type":"bar","x":["mon","tue","wed"],"series":[{"name":"errors","values":[3,7,5]}]}'><figcaption>Errors per day</figcaption></figure>
+<p><img src="swatch.png" alt="swatch"></p>
+<form class="ah-stack">
+  <p>Pick a strategy and a region.</p>
+  <fieldset><legend>Strategy</legend>
+    <label><input type="radio" name="strategy" value="rolling" checked> Rolling</label>
+    <label><input type="radio" name="strategy" value="canary"> Canary</label>
+  </fieldset>
+  <label for="region">Region</label>
+  <input id="region" type="text" name="region" value="eu-1">
+  <div class="ah-actions"><button data-ah-submit>Send</button></div>
+</form>
+</body></html>
+"""
+
+const PlainPage = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Cache</title>
+<link rel="stylesheet" href="feedback-kit.css"><script src="feedback-client.js"></script></head>
+<body>
+<h1>Cache size</h1>
+<div class="ah-card"><p>The importer keeps <strong>256</strong> entries.</p></div>
+<form class="ah-stack">
+  <label for="region">Region</label>
+  <input id="region" type="text" name="region" value="eu-1">
+  <div class="ah-actions"><button data-ah-submit>Send</button></div>
+</form>
+</body></html>
+"""
+  ## No chart: its HTML does not depend on the width, so only the raster
+  ## key's pixel width can tell two widths apart.
+
+let fonts = loadDefaultFontPack()
+doAssert fonts.hasTrueType, "no TrueType font found: set FASTHTML_FONT_DIR to a directory with DejaVuSans.ttf"
+
+proc cfgFor(tier: GraphicsTier; tmux = false): GraphicsConfig =
+  GraphicsConfig(tier: tier, tmux: tmux, cellW: DefaultCellW, cellH: DefaultCellH,
+                 theme: rtkDark, fonts: fonts)
+
+proc swatchPng(): string =
+  ## 24x12 pixels of magenta: a colour nothing else on the page uses.
+  var px = newSeq[uint8](24 * 12 * 4)
+  for i in 0 ..< 24 * 12:
+    px[i * 4] = 255; px[i * 4 + 1] = 0; px[i * 4 + 2] = 255; px[i * 4 + 3] = 255
+  encodePng(24, 12, px)
+
+proc setup(name: string; tier: GraphicsTier; rows = 40; cols = 100; tmux = false;
+           html = RichPage): (string, AskCore, AskTui, FakeClock) =
+  let dir = freshDir(name)
+  let qdir = addQuestion(dir, "q-001", "Rollout plan", html = html,
+                         createdAt = "2026-12-16T10:00:00Z",
+                         extra = %*{"referenced_files": [
+                           {"id": "f-01-notes", "label": "notes.md", "origin": "host-x:~/notes.md",
+                            "rev": "abc1234", "kind": "file", "src": "files/f-01-notes", "size": 30,
+                            "truncated": false, "lines": [2, 3]}]})
+  writeFile(qdir / "swatch.png", swatchPng())
+  createDir(qdir / "files")
+  writeFile(qdir / "files" / "f-01-notes", "line one\nline two\nline three\nline four\n")
+  let clock = newFakeClock()
+  let core = newAskCore(initStore(dir), 3, nil, clock.fn)
+  core.rescan()
+  let t = newAskTui(newTerminalTestHarness(cols, rows), core, "http://example.test/t/abc/", dir,
+                    cfgFor(tier, tmux))
+  t.paint()
+  (dir, core, t, clock)
+
+proc rowOf(t: AskTui; needle: string): int =
+  for i, r in t.screenText:
+    if needle in r: return i
+  -1
+
+proc colOf(t: AskTui; row: int; needle: string): int =
+  let s = t.screenText[row]
+  let b = s.find(needle)
+  if b < 0: return -1
+  displayWidth(s[0 ..< b])
+
+proc anyRow(t: AskTui; needle: string): bool = t.screenText.anyIt(needle in it)
+
+proc press(t: AskTui; name: string; mods: set[Modifier] = {}) =
+  t.handleEvent(keyEvent(name, mods))
+  t.paint()
+
+proc click(t: AskTui; row, col: int) =
+  t.handleEvent(newMouseTerminalEvent("mousedown", newMouseEvent(mbLeft, row, col)))
+  t.paint()
+
+proc clickText(t: AskTui; needle: string; offset = 0) =
+  let r = t.rowOf(needle)
+  doAssert r >= 0, "not on screen: " & needle & "\n" & t.screenText.join("\n")
+  t.click(r, t.colOf(r, needle) + offset)
+
+proc graphicRows(t: AskTui): seq[ScreenRow] =
+  for sr in t.screenRows:
+    if sr.kind == vrGraphic: result.add sr
+
+proc hasColour(img: RgbaImage; r, g, b: int; tol = 24): bool =
+  for i in 0 ..< img.width * img.height:
+    if abs(int(img.pixels[i * 4]) - r) <= tol and abs(int(img.pixels[i * 4 + 1]) - g) <= tol and
+       abs(int(img.pixels[i * 4 + 2]) - b) <= tol:
+      return true
+  false
+
+proc distinctColours(img: RgbaImage): int =
+  var seen = initHashSet[int]()
+  for i in 0 ..< img.width * img.height:
+    seen.incl (int(img.pixels[i * 4]) shl 16) or (int(img.pixels[i * 4 + 1]) shl 8) or
+              int(img.pixels[i * 4 + 2])
+  seen.len
+
+template answerAfterSend(core: AskCore; clock: FakeClock; dir: string): JsonNode =
+  clock.advance(3.5)
+  core.tick()
+  parseFile(dir / "answers" / "q-001.json")
+
+suite "FHA-M6: choosing the tier":
+  test "explicit modes, auto detection, tmux's client terminal, and no font":
+    let plain = GraphicsEnv(term: "xterm-256color")
+    check chooseTier(gmOff, GraphicsEnv(kittyWindowId: "1", term: "xterm-kitty"))[0] == gtAsciiFallback
+    check chooseTier(gmKitty, plain)[0] == gtKittyPlaceholder
+    check chooseTier(gmKittyDirect, plain)[0] == gtKittyDirect
+    check chooseTier(gmSixel, plain)[0] == gtSixelNative
+    check chooseTier(gmITerm2, plain)[0] == gtITerm2Direct
+    check chooseTier(gmUnicode, plain)[0] == gtUnicodeOctant
+    check chooseTier(gmSextant, plain)[0] == gtUnicodeSextant
+    check chooseTier(gmHalfBlock, plain)[0] == gtHalfBlock
+    check chooseTier(gmAuto, plain)[0] == gtAsciiFallback
+    check chooseTier(gmAuto, GraphicsEnv(term: "dumb"))[0] == gtAsciiFallback
+    check chooseTier(gmAuto, GraphicsEnv(term: "xterm-kitty", kittyWindowId: "3"))[0] == gtKittyPlaceholder
+    check chooseTier(gmAuto, GraphicsEnv(term: "xterm-ghostty", termProgram: "ghostty"))[0] ==
+          gtKittyPlaceholder
+    check chooseTier(gmAuto, GraphicsEnv(term: "xterm-256color", termProgram: "iTerm.app"))[0] ==
+          gtITerm2Direct
+    check chooseTier(gmAuto, GraphicsEnv(term: "foot"))[0] == gtSixelNative
+    # Inside tmux TERM is tmux's; the client terminal decides.
+    check chooseTier(gmAuto, GraphicsEnv(term: "tmux-256color", termProgram: "tmux",
+                                         tmux: "/tmp/tmux-1/default,1,0",
+                                         outerTerm: "xterm-kitty"))[0] == gtKittyPlaceholder
+    check chooseTier(gmAuto, GraphicsEnv(term: "tmux-256color", termProgram: "tmux",
+                                         tmux: "/tmp/tmux-1/default,1,0",
+                                         outerTerm: "xterm-256color"))[0] == gtAsciiFallback
+    for s in ["auto", "kitty", "kitty-direct", "sixel", "iterm2", "unicode", "octant", "sextant",
+              "halfblock", "off"]:
+      check parseGraphicsMode(s)[0]
+    check not parseGraphicsMode("bogus")[0]
+    # No TrueType font anywhere: every mode is text, and says why.
+    let none = loadFontPack(["/nonexistent-font-dir"])
+    check not none.hasTrueType
+    let c = resolveGraphics(gmKitty, plain, none)
+    check c.tier == gtAsciiFallback
+    check "font" in c.reason
+    check resolveGraphics(gmKitty, plain, fonts).tier == gtKittyPlaceholder
+
+suite "FHA-M6: the page as pictures":
+  test "a rich page rasterizes: typography, card, table, chart and the page's image":
+    let (_, _, t, _) = setup("gfx-raster", gtKittyPlaceholder)
+    let pics = t.pictures
+    check pics.len >= 1                          # the content before the radios (form text included)
+    let g = pics[0]
+    check g.img.width == (100 - 1) * DefaultCellW
+    check g.img.height == g.rows * DefaultCellH
+    check g.rows >= 8
+    check pixelVariance(g.img) > 200.0           # not a blank rectangle
+    check distinctColours(g.img) > 64            # anti-aliased text, not two flat colours
+    check g.img.hasColour(0x5e, 0xc4, 0xe8, tol = 4)   # the chart's bars (an SVG chart)
+    check g.img.hasColour(255, 0, 255, tol = 4)        # the page's own PNG (swatch.png)
+    check g.img.hasColour(0xf5, 0x9e, 0x0b, tol = 40)  # the page's CSS (.lead)
+    # Negative control: an empty fragment draws nothing.
+    check rasterizeFragment(cfgFor(gtKittyPlaceholder), "<p></p>", "", 40) == nil
+
+  test "the hybrid split: pictures between native controls, in document order":
+    let doc = parseHtml(RichPage)
+    let form = extractForm(doc)
+    let blocks = layoutPageHybrid(doc, form, 990)
+    var kinds: seq[BlockKind] = @[]
+    for b in blocks: kinds.add b.kind
+    check kinds[0] == bkGraphic
+    check bkRadioGroup in kinds
+    check bkControl in kinds
+    check kinds[^1] == bkSubmit
+    check kinds.find(bkGraphic) < kinds.find(bkRadioGroup)
+    check "<h1>Rollout plan</h1>" in blocks[0].html
+    check "rh-card" in blocks[0].html
+    check blocks[0].refs == @[("ah-ref-0", "files/f-01-notes#L2-L3")]
+    for b in blocks:
+      if b.kind == bkGraphic:
+        check "<input" notin b.html and "<button" notin b.html
+    # The legend and the paragraph inside the form are drawn too.
+    check blocks.anyIt(it.kind == bkGraphic and "Pick a strategy" in it.html)
+    # A <label for> is printed with its control, never in a picture.
+    check not blocks.anyIt(it.kind == bkGraphic and "Region" in it.html)
+
+suite "FHA-M6: tiers on the wire":
+  test "Kitty placeholders: one upload, U+10EEEE cells, and the form still answers":
+    let (dir, core, t, clock) = setup("gfx-kitty", gtKittyPlaceholder, rows = 70)
+    let bytes = t.h.bytesEmitted
+    check t.graphicRows.len > 0
+    check "\x1b_Ga=T,U=1," in bytes             # the virtual-placement upload
+    check "f=100" in bytes and "q=2" in bytes
+    check PlaceholderRune in bytes               # the cells that show it
+    let first = t.pictures[0]
+    check idColour(first.imageIds[0]) == first.lines[0][0].style.fg
+    # Row 0 of the picture carries row diacritic 0, column 0..n column diacritics.
+    let r0 = t.graphicRows[0].row
+    check t.screenText[r0].startsWith(PlaceholderRune & diacritic(0) & diacritic(0))
+    # Uploaded once: a repaint after a keypress sends no second upload.
+    t.h.clearBytesEmitted()
+    t.press("down")
+    check "\x1b_Ga=T" notin t.h.bytesEmitted
+    # The controls are native text widgets below the pictures.
+    check t.anyRow("( ) Canary")
+    check t.rowOf("( ) Canary") > r0
+    t.clickText("( ) Canary", offset = 1)
+    check t.fieldValue("strategy") == "Canary"
+    t.clickText("│eu-1", offset = 5)
+    check t.focusedLabel == "Region"
+    t.press("end")
+    t.handleEvent(keyEvent("backspace"))
+    t.typeText("west-2")
+    t.paint()
+    check t.fieldValue("Region") == "eu-west-2"
+    t.press("s", {modCtrl})
+    check core.isHeld("q-001")
+    let ans = answerAfterSend(core, clock, dir)
+    check ans["response"]["strategy"].getStr == "canary"
+    check ans["response"]["region"].getStr == "eu-west-2"
+
+  test "Kitty under tmux: each upload wrapped in the DCS passthrough":
+    let (_, _, t, _) = setup("gfx-kitty-tmux", gtKittyPlaceholder, tmux = true)
+    let bytes = t.h.bytesEmitted
+    check "\x1bPtmux;\x1b\x1b_Ga=T,U=1," in bytes
+    check "\x1b_Ga=T" notin bytes.replace("\x1b\x1b_G", "")   # never bare
+    check PlaceholderRune in bytes                            # cells stay plain text
+
+  test "a file link drawn inside a picture opens the file at its range":
+    let (_, _, t, _) = setup("gfx-ref", gtKittyPlaceholder)
+    let g = t.pictures[0]
+    check g.refs.len >= 1
+    let rf = g.refs[0]
+    var screenRow = -1
+    for sr in t.screenRows:
+      if sr.kind == vrGraphic and sr.sub == rf.row: screenRow = sr.row
+    check screenRow > 0
+    t.click(screenRow, max(0, rf.col0 - 2))             # beside the link: nothing
+    check not t.filesOpen
+    t.click(screenRow, rf.col0 + 1)
+    check t.filesOpen
+    check t.anyRow("line two")
+
+  test "Kitty direct placements, Sixel and iTerm2: overlays at the picture's rows":
+    for tier in [gtKittyDirect, gtSixelNative, gtITerm2Direct]:
+      let (_, _, t, _) = setup("gfx-pixel-" & $tier, tier)
+      check t.graphicRows.len > 0
+      let bytes = t.h.bytesEmitted
+      check PlaceholderRune notin bytes
+      case tier
+      of gtKittyDirect:
+        check "\x1b_Ga=t,f=100" in bytes and "\x1b_Ga=p,i=" in bytes
+      of gtSixelNative:
+        check "\x1bPq" in bytes and hasSixel(bytes)
+      else:
+        check "\x1b]1337;File=" in bytes and hasITerm2(bytes)
+      # The first overlay is placed at the first picture row on screen.
+      let r0 = t.graphicRows[0].row
+      check ("\x1b7\x1b[" & $(r0 + 1) & ";1H") in t.lastOverlay
+
+  test "Unicode octants, sextants and half blocks: cells only, no escape":
+    for (tier, probe) in [(gtUnicodeOctant, 0x1CD00), (gtUnicodeSextant, 0x1FB00), (gtHalfBlock, 0x2580)]:
+      let (_, _, t, _) = setup("gfx-cells-" & $tier, tier)
+      check t.graphicRows.len > 0
+      let bytes = t.h.bytesEmitted
+      check not hasGraphicsEscape(bytes)
+      check PlaceholderRune notin bytes
+      var blockGlyphs = 0
+      for sr in t.graphicRows:
+        for ch in t.screenText[sr.row].runes:
+          let c = int(ch)
+          if (tier == gtUnicodeOctant and c in 0x1CD00 .. 0x1CDE5) or
+             (tier == gtUnicodeSextant and c in 0x1FB00 .. 0x1FB3B) or
+             (c in 0x2580 .. 0x259F):
+            inc blockGlyphs
+      check blockGlyphs > 50
+      check "\x1b[38;2;" in bytes                # 24-bit colour per cell
+      discard probe
+
+  test "off: the semantic renderer, and no graphics escape at all":
+    # Positive control for the scanner first: a stream known to carry one.
+    let (_, _, k, _) = setup("gfx-off-control", gtKittyPlaceholder)
+    check hasGraphicsEscape(k.h.bytesEmitted)
+    let (dir, core, t, clock) = setup("gfx-off", gtAsciiFallback)
+    let bytes = t.h.bytesEmitted
+    check not hasGraphicsEscape(bytes)
+    check PlaceholderRune notin bytes
+    check t.graphicRows.len == 0
+    check t.pictures.len == 0
+    check t.anyRow("Rollout plan")
+    check t.anyRow("━━━")                         # the text renderer's h1 rule
+    check t.anyRow("Canary sends 5% of traffic")
+    t.clickText("( ) Canary", offset = 1)
+    t.press("s", {modCtrl})
+    check answerAfterSend(core, clock, dir)["response"]["strategy"].getStr == "canary"
+
+  test "a renderer failure falls back to the text renderer":
+    # A picture tier asked for with no font to draw text with: the renderer
+    # refuses, and the page is the text renderer's, still answerable.
+    let dir = freshDir("gfx-fallback")
+    discard addQuestion(dir, "q-001", "Rollout plan", html = RichPage)
+    let clock = newFakeClock()
+    let core = newAskCore(initStore(dir), 3, nil, clock.fn)
+    core.rescan()
+    let t = newAskTui(newTerminalTestHarness(100, 40), core, "http://example.test/t/abc/", dir,
+                      GraphicsConfig(tier: gtKittyPlaceholder, cellW: DefaultCellW,
+                                     cellH: DefaultCellH, fonts: nil))
+    t.paint()
+    check t.rasterFailed
+    check t.pictures.len == 0
+    check not hasGraphicsEscape(t.h.bytesEmitted)
+    check t.anyRow("Canary sends 5% of traffic")
+    t.clickText("( ) Canary", offset = 1)
+    t.press("s", {modCtrl})
+    check answerAfterSend(core, clock, dir)["response"]["strategy"].getStr == "canary"
+
+suite "FHA-M6: scrolling, resizing and the cache":
+  test "scrolled pictures stay inside the body, header and help rows intact":
+    for tier in [gtKittyPlaceholder, gtSixelNative, gtUnicodeOctant]:
+      let (_, _, t, _) = setup("gfx-scroll-" & $tier, tier, rows = 16)
+      let header = t.screenText[0]
+      check "http://example.test" in header
+      for step in 0 ..< 6:
+        t.press("pagedown")
+        check t.screenText[0] == header
+        check "http://example.test" in t.screenText[0]
+        let help = t.screenText[^1]
+        check "^Q" in help or "quit" in help or help.len > 0
+        for sr in t.graphicRows:
+          check sr.row >= t.bodyTop
+          check sr.row < t.bodyTop + t.bodyHeight
+        if tier == gtKittyPlaceholder and t.graphicRows.len > 0:
+          # The row on screen shows the picture row it claims (its diacritic).
+          let sr = t.graphicRows[0]
+          check t.screenText[sr.row].startsWith(PlaceholderRune & diacritic(sr.sub mod KittyChunkRows))
+        if tier == gtSixelNative and t.lastOverlay.len > 0:
+          # Every Sixel was positioned inside the body.
+          var i = 0
+          while true:
+            let a = t.lastOverlay.find("\x1b7\x1b[", i)
+            if a < 0: break
+            let semi = t.lastOverlay.find(';', a)
+            let row = parseInt(t.lastOverlay[a + 4 ..< semi]) - 1
+            check row >= t.bodyTop and row < t.bodyTop + t.bodyHeight
+            i = semi
+      check t.scrollTop > 0                      # it did scroll
+
+  test "resizing draws the pictures again at the new width; typing does not":
+    let (_, _, t, _) = setup("gfx-resize", gtKittyPlaceholder, cols = 100, rows = 70,
+                             html = PlainPage)
+    let n0 = t.rasterCount
+    check n0 >= 1
+    check t.pictures[0].img.width == 99 * DefaultCellW
+    # Typing, moving and repainting reuse the cached pictures, fast.
+    t.clickText("│eu-1", offset = 5)
+    let start = epochTime()
+    for ch in "abcdefghijklmnopqrst":
+      t.handleEvent(keyEvent($ch))
+      t.paint()
+    let perKey = (epochTime() - start) / 20.0
+    check t.rasterCount == n0
+    check perKey < 0.05
+    echo "    paint per keypress (cached pictures): ", formatFloat(perKey * 1000, ffDecimal, 2), " ms"
+    discard t.resizeTo(72, 70)
+    t.paint()
+    check t.rasterCount > n0
+    check t.pictures[0].img.width == 71 * DefaultCellW
+    check t.pictures[0].cols == 71
+    check t.fieldValue("Region") == "eu-1abcdefghijklmnopqrst"   # the draft survived

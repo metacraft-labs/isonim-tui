@@ -6,6 +6,17 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask --graphics=auto|kitty|kitty-direct|sixel|iterm2|unicode|sextant|halfblock|off`
+  (and `$FASTHTML_ASK_GRAPHICS`) draws a question's content as pictures in the
+  terminal while its form controls stay interactive widgets between them. The
+  rich HTML renderer (`isonim_tui/fasthtml/rich_html/`: CSS layout engine,
+  pure-Nim TrueType, RGBA raster, PNG, cell tiers and protocol emitters) is
+  ported from Metacraft Labs' CodeTracer and relicensed under MIT;
+  `layout.layoutPageHybrid` splits a page into pictures and controls, and
+  `fasthtml/graphics.nim` draws them as Kitty Unicode placeholders (tmux-safe),
+  Kitty placements, Sixel, iTerm2 images or Unicode octant / sextant /
+  half-block cells, cached per question, content, width and mode, falling back
+  to the text renderer without a font or on a renderer failure.
 - `fasthtml-ask`'s browser drawer of referenced files opens by itself on a
   question that lists files, at the first file that can be loaded; closed with
   **×** or the Files chip it stays closed until the tab moves to another

@@ -18,11 +18,13 @@
 ## terminal is restored and `<dir>/url` is removed.
 
 import std/[asyncdispatch, os, posix, strutils]
+from std/termios import IOctl_WinSize, TIOCGWINSZ, ioctl
 import ../../drivers/posix_driver
 import ../../events
 import ../../testing/harness
 from nim_termctl/posix_backend import terminalSize
 import ./store, ./core, ./notify, ./server, ./tui, ./handoff
+import ../graphics
 
 type
   AppOptions* = object
@@ -39,6 +41,7 @@ type
     onCommentCmd*: string
     onPriorityCmd*: string       ## `<cmd> <priority>` after the operator sets a session's priority
     noTui*: bool
+    graphics*: GraphicsMode      ## `--graphics`, default `$FASTHTML_ASK_GRAPHICS`, else auto
 
   AppError* = object of CatchableError
 
@@ -58,9 +61,39 @@ proc installQuitHandlers() =
 
 proc defaultOptions*(): AppOptions =
   let stateHome = getEnv("XDG_STATE_HOME", getHomeDir() / ".local" / "state")
+  let (_, gmode) = parseGraphicsMode(getEnv("FASTHTML_ASK_GRAPHICS", "auto"))
   AppOptions(dir: getEnv("FASTHTML_ASK_DIR", stateHome / "fasthtml-ask"),
              host: "0.0.0.0", port: 0, undoWindowSecs: 15,
-             onAnswerTimeoutSecs: 60)
+             onAnswerTimeoutSecs: 60, graphics: gmode)
+
+proc cellPixels(): (int, int) =
+  ## The terminal's cell size in pixels: `$FASTHTML_ASK_CELL_PX` (`WxH`),
+  ## else the window size the tty reports, else 10x20.
+  let env = getEnv("FASTHTML_ASK_CELL_PX")
+  if 'x' in env:
+    try:
+      let parts = env.split('x')
+      return (parseInt(parts[0]), parseInt(parts[1]))
+    except ValueError: discard
+  var ws: IOctl_WinSize
+  if ioctl(1, TIOCGWINSZ, addr ws) == 0 and ws.ws_col > 0 and ws.ws_row > 0 and
+     ws.ws_xpixel > 0 and ws.ws_ypixel > 0:
+    let w = int(ws.ws_xpixel) div int(ws.ws_col)
+    let h = int(ws.ws_ypixel) div int(ws.ws_row)
+    if w >= 4 and h >= 8: return (w, h)
+  (DefaultCellW, DefaultCellH)
+
+proc graphicsFor*(mode: GraphicsMode): GraphicsConfig =
+  ## The terminal's graphics configuration for `--graphics mode`: the tier
+  ## from the mode and the environment, fonts loaded only when a picture
+  ## tier is wanted (no font: text).
+  let env = graphicsEnvFromProcess()
+  let (tier, _) = chooseTier(mode, env)
+  let fonts = if tier != gtAsciiFallback: loadDefaultFontPack() else: nil
+  let (cw, ch) = cellPixels()
+  result = resolveGraphics(mode, env, fonts, cw, ch)
+  if result.tmux and result.tier in {gtKittyPlaceholder, gtKittyDirect, gtITerm2Direct}:
+    enableTmuxPassthrough()
 
 proc pollOnce(ms: int) =
   try:
@@ -117,7 +150,7 @@ proc runApp*(opts: AppOptions) =
   let drv = newPosixDriver(size.cols, size.rows)
   drv.start()
   installQuitHandlers()
-  let view = newAskTui(h, core, url, opts.dir)
+  let view = newAskTui(h, core, url, opts.dir, graphicsFor(opts.graphics))
   var lastPaint = 0.0
   var dirty = true
   try:

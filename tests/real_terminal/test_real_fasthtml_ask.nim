@@ -24,9 +24,21 @@
 ##   option below it and "(•) Canary" never appears.
 ## falsifying_mutation: make `isBackTab` ignore "shift+tab" — the typed "Z"
 ##   never reaches Region.
+##
+## test_real_fasthtml_ask_graphics_kitty / _unicode (FHA-M6) run the binary
+## with `--graphics=kitty` (TMUX set to a socket that does not exist, so the
+## uploads go through tmux's DCS passthrough and no tmux server is touched)
+## and `--graphics=unicode`, with a byte transcript: the page is drawn as
+## Kitty placeholders after one wrapped upload, or as octant cells with no
+## graphics escape at all; the form under it is answered with real clicks and
+## keys, and the app quits cleanly.
+## falsifying_mutation: drop the Kitty upload in `AskTui.paint` — no
+##   `ESC _ G a=T,U=1` in the transcript.
+## falsifying_mutation: in `layoutPageHybrid`, serialize the form into the
+##   picture — "( ) Canary" is never drawn as text and the wait times out.
 
 import std/[unittest, times, os, osproc, json, strutils, httpclient, options]
-from std/unicode import runeLen
+from std/unicode import runeLen, runes
 import term_assert
 import ./test_helpers
 import ./diagnostics
@@ -212,6 +224,88 @@ suite "real terminal: fasthtml-ask":
       check answer["response"]["notify"].getBool == true
       sess.sendControl('q')
       check sess.waitExit(initDuration(seconds = 5)).isSome
+    except CatchableError as e:
+      writeFailureBundle(sess, name, e.msg)
+      sess.terminate()
+      sess.close()
+      raise
+    sess.close()
+
+proc graphicsSession(bin, state, mode: string; tmuxEnv: bool): TuiTestSession =
+  var b = newTuiTest(bin, @["--dir", state, "--host", "127.0.0.1", "--undo-window-secs", "1",
+                            "--graphics=" & mode])
+          .width(100).height(32).transcript()
+          .envRemove("TMUX", "TMUX_PANE", "KITTY_WINDOW_ID", "TERM_PROGRAM", "FASTHTML_ASK_GRAPHICS")
+  if tmuxEnv: b = b.envSet("TMUX", "/nonexistent/fasthtml-ask-test-socket,1,0")
+  b.spawn()
+
+proc answerByMouseAndKeys(sess: var TuiTestSession; state: string) =
+  sess.waitForText("( ) Canary", initDuration(seconds = 15))
+  let (cr, cc) = sess.findText("( ) Canary")
+  check cr > 2
+  sess.sendMouseClick(cr, cc + 4)
+  sess.waitForText("(•) Canary", initDuration(seconds = 5))
+  let (rr, rc) = sess.findText("│eu-1")
+  check rr > 0
+  sess.sendMouseClick(rr, rc + 6)
+  sess.send("Z")
+  sess.waitForText("│eu-1Z", initDuration(seconds = 5))
+  sess.sendControl('s')
+  var waited = 0
+  while not fileExists(state / "answers" / "q-001.json") and waited < 8000:
+    sleep(100)
+    waited += 100
+    discard sess.drainOutput(5)
+  let answer = parseFile(state / "answers" / "q-001.json")
+  check answer["response"]["strategy"].getStr == "canary"
+  check answer["response"]["region"].getStr == "eu-1Z"
+  sess.sendControl('q')
+  let code = sess.waitExit(initDuration(seconds = 5))
+  check code.isSome
+  check code.get == 0
+
+suite "real terminal: fasthtml-ask graphics (FHA-M6)":
+  test "test_real_fasthtml_ask_graphics_kitty":
+    let bin = buildAskBinary()
+    let root = getTempDir() / ("fasthtml-ask-pty-gfx-kitty-" & $getCurrentProcessId())
+    removeDir(root)
+    let state = root / "state"
+    writeDeployQuestion(state, "q-001")
+    var sess = graphicsSession(bin, state, "kitty", tmuxEnv = true)
+    let name = "test_real_fasthtml_ask_graphics_kitty"
+    try:
+      sess.waitForText("( ) Canary", initDuration(seconds = 15))
+      let tr = sess.transcriptBytes
+      check sess.transcriptDroppedBytes == 0
+      check "\x1bPtmux;\x1b\x1b_Ga=T,U=1," in tr        # the upload, through tmux
+      check "\u{10EEEE}" in tr                            # the placeholder cells
+      check "Pick how the build rolls out." notin sess.screenContents()   # drawn, not typed
+      sess.answerByMouseAndKeys(state)
+    except CatchableError as e:
+      writeFailureBundle(sess, name, e.msg)
+      sess.terminate()
+      sess.close()
+      raise
+    sess.close()
+
+  test "test_real_fasthtml_ask_graphics_unicode":
+    let bin = buildAskBinary()
+    let root = getTempDir() / ("fasthtml-ask-pty-gfx-unicode-" & $getCurrentProcessId())
+    removeDir(root)
+    let state = root / "state"
+    writeDeployQuestion(state, "q-001")
+    var sess = graphicsSession(bin, state, "unicode", tmuxEnv = false)
+    let name = "test_real_fasthtml_ask_graphics_unicode"
+    try:
+      sess.waitForText("( ) Canary", initDuration(seconds = 15))
+      let tr = sess.transcriptBytes
+      check sess.transcriptDroppedBytes == 0
+      check "\x1b_G" notin tr and "\x1bPq" notin tr and "\x1b]1337" notin tr
+      var octants = 0
+      for ch in tr.runes:
+        if int(ch) in 0x1CD00 .. 0x1CDE5: inc octants
+      check octants > 20
+      sess.answerByMouseAndKeys(state)
     except CatchableError as e:
       writeFailureBundle(sess, name, e.msg)
       sess.terminate()

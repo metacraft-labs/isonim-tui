@@ -165,6 +165,10 @@
                 pkgs.valgrind
                 (withMesaGl pkgs.xvfb-run "xvfb-run")
               ];
+            # FHA-M6: the rich HTML renderer draws text with a TrueType font
+            # it finds on disk; the graphics suites use this one, so they do
+            # not depend on what the host has installed.
+            FASTHTML_FONT_DIR = "${pkgs.dejavu_fonts}/share/fonts/truetype";
             shellHook = ''
               ${ownRepoOnly installGitHooks}
               echo "isonim-tui dev shell - nim $(nim --version 2>&1 | head -1)"

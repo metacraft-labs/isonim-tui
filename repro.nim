@@ -594,6 +594,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # FHA-M11: the data-ah-choice marker refuses an empty choice on any type.
   # Serves on a loopback port.
   spec("test_fasthtml_ask_choice_marker"),
+  # FHA-M6: page content drawn as pictures (the rich HTML renderer, a
+  # TrueType font found on the machine or in FASTHTML_FONT_DIR), the form's
+  # controls native between them; every graphics tier's bytes.
+  spec("test_fasthtml_ask_tui_graphics"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

@@ -45,15 +45,16 @@
 ## question and back keeps what was typed; Undo rebuilds them from the
 ## restored draft.
 
-import std/[strutils, tables, options, json]
+import std/[strutils, tables, options, json, base64, sets, os]
 from std/unicode import runes, `$`, runeLen, runeAt, validateUtf8
 import ../../renderer, ../../events
 import ../../testing/harness
 from ../../compositor import nil
+from ../../drivers/headless_driver import writeRaw
 import ../../widgets/[input, textarea, checkbox, radio_set, radio_button, select, button, borders]
 import ../../text/width
 from ../../css/properties import bsRound
-import ../forms, ../layout, ../portable
+import ../forms, ../layout, ../portable, ../graphics
 import ./core, ./question, ./store
 
 type
@@ -78,12 +79,14 @@ type
     open: bool                   ## a select's option list is shown
     hscroll: int                 ## first cell of an input shown
 
-  PartKind = enum pkLine, pkLabel, pkField
+  PartKind = enum pkLine, pkLabel, pkField, pkGraphic
 
   Part = object
     kind: PartKind
     line: Line
     field: int                   ## index into QuestionView.fields
+    graphic: PageGraphic         ## pkGraphic: the picture
+    grow: int                    ## pkGraphic: its row
 
   QuestionView = ref object
     q: Question
@@ -109,14 +112,16 @@ type
     vrOption,                    ## a radio, a multi-select checkbox, an open select's option
     vrSelect,                    ## a select's closed face
     vrButton,                    ## a button
-    vrMoreAbove, vrMoreBelow     ## the scroll indicators
+    vrMoreAbove, vrMoreBelow,    ## the scroll indicators
+    vrGraphic                    ## a row of a picture of the page (graphics mode)
 
   VRow = object
     kind: RowKind
     line: Line
     field: int                   ## -1 for page text
-    sub: int                     ## option index (vrOption), text row (vrAreaText)
+    sub: int                     ## option index (vrOption), text row (vrAreaText), picture row (vrGraphic)
     textCol: int                 ## screen column of the first text cell (vrInputText, vrAreaText)
+    graphic: PageGraphic         ## vrGraphic: the picture
 
   ScreenRow* = object
     ## What one body row of the screen shows (tests, diagnostics, clicks).
@@ -156,6 +161,14 @@ type
     fileCache: Table[string, seq[string]]
     listRows: seq[(int, int)]    ## (screen row, file index) of the viewer's list
     listCols: int                ## the list's width (clicks right of it are not on the list)
+    gfx*: GraphicsConfig         ## the graphics tier (gtAsciiFallback: the text renderer)
+    rasterCache: Table[string, PageGraphic]  ## pictures by `rasterKey`
+    rasterCount*: int            ## pictures drawn (cache misses), for tests and diagnostics
+    rasterFailed*: bool          ## the last build fell back to text after a raster failure
+    kittySent: HashSet[uint32]   ## Kitty images uploaded to this terminal
+    overlayKey: string           ## the pixel-overlay slices at the last paint
+    kittyPlaced: seq[uint32]     ## Kitty images placed at the last overlay
+    lastOverlay*: string         ## the pixel-overlay bytes of the last paint that wrote one
 
 const
   HeaderBg = "#2e3440"
@@ -274,6 +287,38 @@ proc threadLines(q: Question; width: int): seq[Line] =
 proc isGenericSend(label: string): bool =
   label.strip.toLowerAscii in ["", "send", "submit", "send answer", "ok"]
 
+const MaxRasterCache = 96
+
+proc imageResolver(q: Question): ImageResolver =
+  ## A page's `img` source (a PNG of the question's directory) as a data URI.
+  let dir = q.qd.dir
+  result = proc (src: string): string =
+    let p = containedFile(dir, src.split('?')[0].split('#')[0])
+    if p.isNone or not p.get.toLowerAscii.endsWith(".png"): return ""
+    try:
+      if getFileSize(p.get) > 8_000_000: return ""
+      "data:image/png;base64," & base64.encode(readFile(p.get))
+    except CatchableError, OSError:
+      ""
+
+proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
+  ## The page as pictures and control blocks, each picture drawn once per
+  ## (question, content, pixel width, cell size, theme, tier) and cached.
+  ## Raises when the renderer fails (the caller falls back to text).
+  result = layoutPageHybrid(q.doc, q.form, t.gfx.pixelWidth(cols), imageResolver(q))
+  let css = pageCss(q.doc)
+  for b in result:
+    if b.kind != bkGraphic: continue
+    let key = t.gfx.rasterKey(q.id, b.html, css, cols)
+    if t.rasterCache.hasKey(key): continue
+    if t.rasterCache.len >= MaxRasterCache:
+      t.rasterCache.clear()
+      t.kittySent.clear()
+    let g = rasterizeFragment(t.gfx, b.html, css, cols, b.refs, key)
+    inc t.rasterCount
+    if g != nil: g.prepareCells(t.gfx)
+    t.rasterCache[key] = g
+
 proc build(t: AskTui; q: Question; width: int; st: FormState;
            comment: string; readOnly: bool): QuestionView =
   let r = t.h.renderer
@@ -300,7 +345,17 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
                                               style: TextStyle(fg: "bright_blue", underline: true))]
     addLines(lines)
     return v
-  let blocks = layoutPage(q.doc, q.form, max(20, width - 1))
+  let gcols = max(20, width - 1)
+  var blocks: seq[Block] = @[]
+  t.rasterFailed = false
+  if t.gfx.graphical:
+    try:
+      blocks = t.graphicBlocks(q, gcols)
+    except CatchableError:
+      t.rasterFailed = true
+      blocks = @[]
+  if blocks.len == 0 or not t.gfx.graphical:
+    blocks = layoutPage(q.doc, q.form, gcols)
   let form = q.form
   # The button ^S presses: the first submit button, unless several named
   # ones make the operator choose.
@@ -315,6 +370,10 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
   for b in blocks:
     case b.kind
     of bkLines: addLines(b.lines)
+    of bkGraphic:
+      let g = t.rasterCache.getOrDefault(t.gfx.rasterKey(q.id, b.html, pageCss(q.doc), gcols))
+      if g != nil:
+        for r in 0 ..< g.rows: v.parts.add Part(kind: pkGraphic, field: -1, graphic: g, grow: r)
     of bkControl:
       let c = form.controls[b.control]
       let s = state(c.index)
@@ -428,8 +487,17 @@ proc comment(v: QuestionView): string =
 # The view for the current question
 # ----------------------------------------------------------------------------
 
-proc newAskTui*(h: TerminalTestHarness; core: AskCore; url, stateDir: string): AskTui =
-  AskTui(h: h, core: core, url: url, stateDir: stateDir, paintedVersion: -1)
+proc newAskTui*(h: TerminalTestHarness; core: AskCore; url, stateDir: string;
+                gfx = GraphicsConfig(tier: gtAsciiFallback, cellW: DefaultCellW,
+                                     cellH: DefaultCellH)): AskTui =
+  AskTui(h: h, core: core, url: url, stateDir: stateDir, paintedVersion: -1, gfx: gfx)
+
+proc setGraphics*(t: AskTui; gfx: GraphicsConfig) =
+  ## Switch the graphics tier: every view is rebuilt at the next paint.
+  t.gfx = gfx
+  t.views.clear()
+  t.overlayKey = ""
+  t.paintedVersion = -1
 
 proc currentView(t: AskTui): QuestionView =
   ## The view of the current question, (re)built when it is new, when the
@@ -698,6 +766,9 @@ proc virtualRows(v: QuestionView): seq[VRow] =
   for p in v.parts:
     case p.kind
     of pkLine: result.add VRow(kind: vrText, line: p.line, field: -1, sub: -1)
+    of pkGraphic:
+      result.add VRow(kind: vrGraphic, line: p.graphic.rowLine(p.grow), field: -1,
+                      sub: p.grow, graphic: p.graphic)
     of pkLabel:
       result.add labelRow(v, p.field, p.field == v.focus and not v.shownHeld)
     of pkField:
@@ -1189,6 +1260,7 @@ proc paint*(t: AskTui) =
   t.bodyHeight = max(1, t.h.rows - top - 1)
   t.shown.setLen(0)
   t.listRows.setLen(0)
+  var slices: seq[GraphicSlice] = @[]
   let v = t.currentView
   var used = 0
   let cq = t.core.currentQuestion
@@ -1231,6 +1303,16 @@ proc paint*(t: AskTui) =
       v.reveal = false
     v.scrollTop = max(0, min(v.scrollTop, maxScroll(rows.len, avail)))
     let (n, above, below) = contentRows(rows.len, v.scrollTop, avail)
+    # The pictures on screen: Kitty images uploaded before the cells that
+    # show them, pixel overlays collected for after the paint.
+    for i in v.scrollTop ..< min(rows.len, v.scrollTop + n):
+      let g = rows[i].graphic
+      if rows[i].kind != vrGraphic or g == nil: continue
+      if t.gfx.tier in {gtKittyPlaceholder, gtKittyDirect}:
+        for k, id in g.imageIds:
+          if id notin t.kittySent:
+            t.h.driver.writeRaw(g.uploads[k])
+            t.kittySent.incl id
     if above:
       let hint = VRow(kind: vrMoreAbove, field: -1, sub: -1,
                       line: plainLine("  ↑ " & $v.scrollTop & " more above (PgUp)", TextStyle(fg: Muted)))
@@ -1239,6 +1321,13 @@ proc paint*(t: AskTui) =
       inc used
     for i in v.scrollTop ..< min(rows.len, v.scrollTop + n):
       t.shown.add (top + used, rows[i])
+      if rows[i].kind == vrGraphic and rows[i].graphic != nil:
+        if slices.len > 0 and slices[^1].g == rows[i].graphic and
+           slices[^1].first + slices[^1].n == rows[i].sub and
+           slices[^1].screenRow + slices[^1].n == top + used:
+          inc slices[^1].n
+        else:
+          slices.add GraphicSlice(g: rows[i].graphic, first: rows[i].sub, n: 1, screenRow: top + used)
       r.appendChild(root, rowNode(r, rows[i].line, w))
       inc used
     if below:
@@ -1252,7 +1341,27 @@ proc paint*(t: AskTui) =
     r.appendChild(root, rowNode(r, @[], w))
     inc used
   r.appendChild(root, rowNode(r, t.helpLine, w))
+  # Pixel tiers draw over blank cells: when what is on screen moved, the
+  # cells are all written again (erasing the old pictures) and the visible
+  # slices drawn over them.
+  var overlay = ""
+  if t.gfx.tier.isPixelOverlay:
+    let key = sliceKey(slices) & "|" & $w & "x" & $t.h.rows
+    if key != t.overlayKey:
+      if t.gfx.tier == gtKittyDirect:
+        for id in t.kittyPlaced: overlay.add kittyDeletePlacements(id, t.gfx.tmux)
+        t.kittyPlaced.setLen(0)
+        for sl in slices:
+          for id in sl.g.imageIds:
+            if id notin t.kittyPlaced: t.kittyPlaced.add id
+      elif t.overlayKey.len > 0:
+        compositor.resize(t.h.compositor, w, t.h.rows)
+      overlay.add overlayBytes(t.gfx, slices)
+      t.overlayKey = key
   t.h.mountTree(root)
+  if overlay.len > 0:
+    t.h.driver.writeRaw(overlay)
+    t.lastOverlay = overlay
   t.paintedVersion = t.core.version
 
 proc resizeTo*(t: AskTui; cols, rows: int): string =
@@ -1268,6 +1377,7 @@ proc resizeTo*(t: AskTui; cols, rows: int): string =
   t.h.clearBytesEmitted()
   compositor.resize(t.h.compositor, cols, rows)
   t.paintedVersion = -1
+  t.overlayKey = ""
   "\x1b[2J"
 
 proc needsPaint*(t: AskTui): bool =
@@ -1284,6 +1394,13 @@ proc screenRows*(t: AskTui): seq[ScreenRow] =
     var sr = ScreenRow(row: row, kind: vr.kind, field: vr.field, sub: vr.sub)
     if v != nil and vr.field >= 0 and vr.field < v.fields.len: sr.fieldKind = v.fields[vr.field].kind
     result.add sr
+
+proc pictures*(t: AskTui): seq[PageGraphic] =
+  ## The pictures of the current question's page, in order (graphics mode).
+  let v = t.currentView
+  if v == nil: return
+  for p in v.parts:
+    if p.kind == pkGraphic and (result.len == 0 or result[^1] != p.graphic): result.add p.graphic
 
 proc focusedKind*(t: AskTui): Option[FieldKind] =
   let f = t.focusedField
@@ -1621,6 +1738,14 @@ proc clickBody(t: AskTui; v: QuestionView; vr: VRow; col: int) =
     # A line showing an `a.ah-file-ref` link opens that file.
     let href = lineRefAt(vr.line)
     if href.len > 0: t.openRef(href)
+    return
+  of vrGraphic:
+    # A file link drawn in a picture opens that file.
+    if vr.graphic != nil:
+      for rf in vr.graphic.refs:
+        if rf.row == vr.sub and col >= rf.col0 and col < rf.col1:
+          t.openRef(rf.href)
+          return
     return
   else: discard
   if v.shownHeld or vr.field < 0: return

@@ -42,12 +42,15 @@ type
     bkControl     ## one form control (`control` indexes FhForm.controls)
     bkRadioGroup  ## every radio of one name
     bkSubmit      ## a data-ah-submit button
+    bkGraphic     ## page content for the graphics renderer (`layoutPageHybrid`)
 
   Block* = object
     kind*: BlockKind
     lines*: seq[Line]
     control*: int
     radios*: seq[int]
+    html*: string                   ## bkGraphic: the content as rich-renderer HTML
+    refs*: seq[(string, string)]    ## bkGraphic: (element id, href) of its `a.ah-file-ref` links
 
   LayoutCtx = object
     form: FhForm
@@ -778,3 +781,259 @@ proc renderPlain*(blocks: seq[Block]; form: FhForm): string =
       result.add "[radios " & form.controls[b.radios[0]].name & ": " & $b.radios.len & "]\n"
     of bkSubmit:
       result.add "[submit " & form.controls[b.control].label & "]\n"
+    of bkGraphic:
+      result.add "[graphic " & $b.html.len & " bytes]\n"
+
+# ----------------------------------------------------------------------------
+# The hybrid layout: page content for the graphics renderer, controls as blocks
+# ----------------------------------------------------------------------------
+#
+# `layoutPageHybrid` splits the page in document order into runs of content
+# that holds no form control — each serialized as one HTML fragment for the
+# rich graphics renderer (`bkGraphic`) — and the controls themselves, exactly
+# as `layoutPage` lays them out (`bkControl`, `bkRadioGroup`, `bkSubmit`), so
+# the terminal view keeps its native, interactive widgets between the
+# pictures. A subtree with a control in it is descended into; one without is
+# serialized whole. The kit's layout classes are translated into what the
+# rich renderer draws (`ah-card` a card, `ah-callout` a callout, `ah-row` /
+# `ah-compare` / `ah-grid` flex rows), `<figure data-ah-chart>` into an
+# inline SVG chart, and an `img` of the page into a PNG data URI through
+# `resolveImage`.
+
+type
+  ImageResolver* = proc (src: string): string
+    ## A page's image source to a `data:image/png;base64,…` URI ("" = none).
+
+  HybridCtx = object
+    html: string
+    refs: seq[(string, string)]
+    nextRef: int
+    resolve: ImageResolver
+
+proc escapeHtmlText(s: string): string =
+  for ch in s:
+    case ch
+    of '&': result.add "&amp;"
+    of '<': result.add "&lt;"
+    of '>': result.add "&gt;"
+    of '"': result.add "&quot;"
+    else: result.add ch
+
+proc containsControl(n: FhNode; ctx: LayoutCtx): bool =
+  if n.kind == fhElement and ctx.controlOf.hasKey(nodeKey(n)): return true
+  for d in n.descendants:
+    if d.kind == fhElement and ctx.controlOf.hasKey(nodeKey(d)): return true
+  false
+
+proc chartSvg*(spec: JsonNode; widthPx = 560): string =
+  ## The kit's declarative chart (`bar`, `line`, `scatter`) as inline SVG for
+  ## the rich renderer: axes, bars or polylines per series, the extremes and
+  ## the first and last x labels. "" for an invalid spec.
+  if spec == nil or spec.kind != JObject: return ""
+  let kind = spec.getOrDefault("type").getStr("line")
+  var xs: seq[string] = @[]
+  if spec.hasKey("x") and spec["x"].kind == JArray:
+    for x in spec["x"]: xs.add(if x.kind == JString: x.str else: $x)
+  var series: seq[(string, seq[float])] = @[]
+  if spec.hasKey("series") and spec["series"].kind == JArray:
+    for sr in spec["series"]:
+      if sr.kind != JObject: continue
+      var vals: seq[float] = @[]
+      if sr.hasKey("values") and sr["values"].kind == JArray:
+        for v in sr["values"]:
+          vals.add(case v.kind
+                   of JInt: float(v.num)
+                   of JFloat: v.fnum
+                   else: NaN)
+      series.add (sr.getOrDefault("name").getStr(""), vals)
+  var hi = -Inf
+  var lo = Inf
+  var n = 0
+  for (_, vals) in series:
+    n = max(n, vals.len)
+    for v in vals:
+      if v == v: (hi = max(hi, v); lo = min(lo, v))
+  if hi == -Inf or n == 0: return ""
+  lo = min(lo, 0.0)
+  let span = max(1e-9, hi - lo)
+  const palette = ["#5ec4e8", "#e8c35e", "#7ed67e", "#d67ed6", "#e86e6e", "#6e8ee8"]
+  let w = max(160, widthPx)
+  const h = 180
+  const left = 44
+  const right = 12
+  const top = 12
+  const bottom = 26
+  let pw = float(w - left - right)
+  let ph = float(h - top - bottom)
+  proc fy(v: float): int = top + int(round(ph - (v - lo) / span * ph))
+  proc fmt(v: float): string =
+    if v == floor(v) and abs(v) < 1e15: $int(v) else: formatFloat(v, ffDecimal, 2)
+  var svg = "<svg width=\"" & $w & "\" height=\"" & $h & "\">"
+  svg.add "<line x1=\"" & $left & "\" y1=\"" & $top & "\" x2=\"" & $left & "\" y2=\"" & $(h - bottom) &
+          "\" stroke=\"#6b7280\" stroke-width=\"1\"/>"
+  svg.add "<line x1=\"" & $left & "\" y1=\"" & $(h - bottom) & "\" x2=\"" & $(w - right) & "\" y2=\"" &
+          $(h - bottom) & "\" stroke=\"#6b7280\" stroke-width=\"1\"/>"
+  svg.add "<text x=\"2\" y=\"" & $(top + 10) & "\" font-size=\"11\" fill=\"#9ca3af\">" & fmt(hi) & "</text>"
+  svg.add "<text x=\"2\" y=\"" & $(h - bottom) & "\" font-size=\"11\" fill=\"#9ca3af\">" & fmt(lo) & "</text>"
+  if xs.len > 0:
+    svg.add "<text x=\"" & $left & "\" y=\"" & $(h - 6) & "\" font-size=\"11\" fill=\"#9ca3af\">" &
+            escapeHtmlText(xs[0]) & "</text>"
+    if xs.len > 1:
+      svg.add "<text x=\"" & $(w - right - 8 * xs[^1].len) & "\" y=\"" & $(h - 6) &
+              "\" font-size=\"11\" fill=\"#9ca3af\">" & escapeHtmlText(xs[^1]) & "</text>"
+  if kind == "bar":
+    let groupW = pw / float(n)
+    let barW = max(2.0, groupW * 0.8 / float(max(1, series.len)))
+    for si, (_, vals) in series:
+      for i, v in vals:
+        if v != v: continue
+        let x = float(left) + groupW * float(i) + groupW * 0.1 + barW * float(si)
+        let y0 = fy(max(v, 0.0))
+        let y1 = fy(min(v, 0.0))
+        svg.add "<rect x=\"" & $int(x) & "\" y=\"" & $y0 & "\" width=\"" & $int(max(1.0, barW - 1)) &
+                "\" height=\"" & $max(1, y1 - y0) & "\" fill=\"" & palette[si mod palette.len] & "\"/>"
+  else:
+    let stepX = if n > 1: pw / float(n - 1) else: 0.0
+    for si, (_, vals) in series:
+      var pts = ""
+      for i, v in vals:
+        if v != v: continue
+        let x = int(float(left) + stepX * float(i))
+        if kind == "scatter":
+          svg.add "<circle cx=\"" & $x & "\" cy=\"" & $fy(v) & "\" r=\"3\" fill=\"" &
+                  palette[si mod palette.len] & "\"/>"
+        else:
+          pts.add $x & "," & $fy(v) & " "
+      if pts.len > 0:
+        svg.add "<polyline points=\"" & pts.strip & "\" fill=\"none\" stroke=\"" &
+                palette[si mod palette.len] & "\" stroke-width=\"2\"/>"
+  svg.add "</svg>"
+  svg
+
+const
+  KeptAttrs = ["id", "href", "src", "alt", "title", "colspan", "rowspan", "align", "width", "height",
+               "data-tone", "viewbox", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
+               "points", "d", "fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity",
+               "opacity", "font-size", "font-weight", "text-anchor"]
+  TagFor = {"figure": "div", "body": "div", "html": "div", "figcaption": "p", "fieldset": "div", "legend": "p", "label": "span",
+            "main": "div", "form": "div", "caption": "p", "q": "span", "abbr": "span",
+            "time": "span", "cite": "em"}
+
+proc serializeNode(n: FhNode; ctx: LayoutCtx; hx: var HybridCtx; widthPx: int) =
+  ## `n` (holding no control) as rich-renderer HTML, appended to `hx.html`.
+  case n.kind
+  of fhText:
+    hx.html.add escapeHtmlText(n.text)
+    return
+  of fhElement: discard
+  else: return
+  if nodeKey(n) in ctx.hidden or n.tag in SkipTags: return
+  if n.tag == "label" and n.attr("for").len > 0 and n.attr("for") in ctx.labelFor:
+    return              # printed with its control
+  if n.tag == "figure" and n.hasAttr("data-ah-chart"):
+    var spec: JsonNode = nil
+    try: spec = parseJson(n.attr("data-ah-chart"))
+    except CatchableError: spec = nil
+    let svg = chartSvg(spec, max(160, widthPx - 40))
+    hx.html.add "<div>" & (if svg.len > 0: svg else: "<p><em>(chart: invalid spec)</em></p>")
+    for c in n.children: serializeNode(c, ctx, hx, widthPx)
+    hx.html.add "</div>"
+    return
+  var tag = n.tag
+  for (a, b) in TagFor:
+    if tag == a: tag = b
+  let cls = n.classes
+  var classes: seq[string] = @[]
+  var style = n.attr("style")
+  var extraAttrs = ""
+  if "ah-callout" in cls:
+    tag = "blockquote"
+    classes.add "rh-callout"
+  if "ah-card" in cls: classes.add "rh-card"
+  if "ah-row" in cls or "ah-compare" in cls or "ah-grid" in cls or "ah-actions" in cls:
+    style = "display: flex; gap: 12px; " & style
+  if "ah-error" in cls: style = "color: #f87171; font-weight: 600; " & style
+  if "ah-hint" in cls: style = "color: #9ca3af; " & style
+  if n.tag == "legend": style = "font-weight: 700; " & style
+  if n.tag == "figcaption": style = "color: #9ca3af; font-style: italic; " & style
+  for c in cls:
+    if not c.startsWith("ah-"): classes.add c
+  if n.tag == "a" and "ah-file-ref" in cls:
+    let id = "ah-ref-" & $hx.nextRef
+    inc hx.nextRef
+    hx.refs.add (id, n.attr("href"))
+    extraAttrs.add " id=\"" & id & "\""
+  if n.tag == "img":
+    let src = n.attr("src")
+    let data = if src.startsWith("data:image/png;base64,"): src
+               elif hx.resolve != nil: hx.resolve(src)
+               else: ""
+    hx.html.add "<img src=\"" & escapeHtmlText(data) & "\" alt=\"" & escapeHtmlText(n.attr("alt", "image")) & "\""
+    if n.attr("width").len > 0: hx.html.add " width=\"" & escapeHtmlText(n.attr("width")) & "\""
+    hx.html.add ">"
+    return
+  hx.html.add "<" & tag
+  if classes.len > 0: hx.html.add " class=\"" & escapeHtmlText(classes.join(" ")) & "\""
+  if style.len > 0: hx.html.add " style=\"" & escapeHtmlText(style) & "\""
+  hx.html.add extraAttrs
+  for (k, v) in n.attrs:
+    let lk = k.toLowerAscii
+    if lk in KeptAttrs and not (lk == "id" and extraAttrs.len > 0):
+      hx.html.add " " & lk & "=\"" & escapeHtmlText(v) & "\""
+  hx.html.add ">"
+  if n.tag notin VoidElements:
+    for c in n.children: serializeNode(c, ctx, hx, widthPx)
+    hx.html.add "</" & tag & ">"
+
+proc flushGraphic(hx: var HybridCtx; result: var seq[Block]) =
+  if hx.html.strip.len > 0:
+    result.add Block(kind: bkGraphic, html: hx.html, refs: hx.refs)
+  hx.html = ""
+  hx.refs = @[]
+
+proc hybridNode(n: FhNode; ctx: var LayoutCtx; hx: var HybridCtx; widthPx: int;
+                result: var seq[Block]; depth: int) =
+  if depth > 64: return
+  case n.kind
+  of fhText:
+    serializeNode(n, ctx, hx, widthPx)
+    return
+  of fhElement, fhDocument: discard
+  else: return
+  if n.kind == fhElement and (nodeKey(n) in ctx.hidden or n.tag in SkipTags): return
+  if n.kind == fhElement and not containsControl(n, ctx):
+    serializeNode(n, ctx, hx, widthPx)
+    return
+  if n.kind == fhElement and n.tag in ControlTags:
+    flushGraphic(hx, result)
+    for b in controlBlocks(n, ctx): result.add b
+    return
+  if n.kind == fhElement and n.tag == "label":
+    if n.attr("for").len > 0 and n.attr("for") in ctx.labelFor:
+      return            # printed with its control
+    flushGraphic(hx, result)
+    for d in n.descendants:
+      if d.kind == fhElement and d.tag in ControlTags:
+        for b in controlBlocks(d, ctx): result.add b
+    return
+  for c in n.children: hybridNode(c, ctx, hx, widthPx, result, depth + 1)
+
+proc pageCss*(doc: FhDocument): string =
+  ## The page's own style sheets, concatenated.
+  for n in doc.root.descendants:
+    if n.isElement("style"): result.add n.textContent & "\n"
+
+proc layoutPageHybrid*(doc: FhDocument; form: FhForm; widthPx: int;
+                       resolveImage: ImageResolver = nil): seq[Block] =
+  ## The page as `bkGraphic` fragments (laid out for `widthPx` pixels) and
+  ## control blocks, in document order. `form` must be `extractForm(doc)`.
+  var ctx = LayoutCtx(form: form)
+  for c in form.controls:
+    ctx.controlOf[nodeKey(c.node)] = c.index
+    let id = c.node.attr("id")
+    if id.len > 0: ctx.labelFor.incl id
+  computeAuthorStyles(doc, ctx)
+  var hx = HybridCtx(resolve: resolveImage)
+  if doc.body != nil:
+    hybridNode(doc.body, ctx, hx, widthPx, result, 0)
+  flushGraphic(hx, result)

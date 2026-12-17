@@ -6,6 +6,7 @@
 ##                [--reconnect-hint TEXT] [--undo-window-secs S]
 ##                [--on-answer-cmd CMD] [--on-answer-timeout-secs S]
 ##                [--on-comment-cmd CMD] [--on-priority-cmd CMD] [--no-tui]
+##                [--graphics auto|kitty|kitty-direct|sixel|iterm2|unicode|off]
 ##   fasthtml-ask validate [--json] FILE-OR-DIR
 ##
 ## See the module documentation of `isonim_tui/fasthtml/ask/app` and
@@ -14,6 +15,7 @@
 import std/[os, parseopt, strutils, json]
 import isonim_tui/fasthtml/portable
 import isonim_tui/fasthtml/ask/app
+import isonim_tui/fasthtml/graphics
 
 const Usage = """
 Usage:
@@ -44,6 +46,14 @@ Options for serve:
                             the question, session and asker are in the
                             FASTHTML_ASK_* environment; same timeout)
   --no-tui                  run without a terminal surface (prints the URL)
+  --graphics MODE           draw page content as pictures in the terminal:
+                            auto (default: a pixel protocol the terminal is
+                            known to speak, else text), kitty (Unicode
+                            placeholders, works in tmux), kitty-direct,
+                            sixel, iterm2, unicode (octants), sextant,
+                            halfblock, or off (text). Form controls stay
+                            interactive text widgets. Default
+                            $FASTHTML_ASK_GRAPHICS, else auto.
 """
 
 proc fail(msg: string; code = 2) =
@@ -102,6 +112,10 @@ proc serveMain(args: seq[string]) =
       of "on-priority-cmd": opts.onPriorityCmd = val
       of "on-answer-timeout-secs": opts.onAnswerTimeoutSecs = parseFloatOpt(key, val)
       of "no-tui": opts.noTui = true
+      of "graphics":
+        let (ok, mode) = parseGraphicsMode(val)
+        if not ok: fail("--graphics must be one of " & graphicsModeNames() & ", got " & val)
+        opts.graphics = mode
       of "help", "h":
         stdout.write Usage
         quit(0)

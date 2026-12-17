@@ -1,0 +1,476 @@
+## fasthtml/graphics.nim — FastHTML page content drawn as pictures in a terminal.
+##
+## The terminal view's graphical mode: `layout.layoutPageHybrid` splits a
+## page into runs of content without form controls (HTML fragments) and the
+## controls themselves; this module draws each fragment with the rich HTML
+## renderer (`rich_html/`: layout engine, pure-Nim TrueType text, RGBA
+## raster) into a `PageGraphic` exactly `cols` cells wide and a whole number
+## of cells tall, and turns it into what one of eight graphics tiers shows:
+##
+## ```
+## tier                 what the view draws                       escapes
+## gtKittyPlaceholder   U+10EEEE cells + one Kitty upload (U=1)    APC G, once per image
+## gtKittyDirect        blank cells + Kitty placements (a=p)       APC G, on layout change
+## gtSixelNative        blank cells + a Sixel per visible slice     DCS q, on layout change
+## gtITerm2Direct       blank cells + an iTerm2 PNG per slice       OSC 1337, on layout change
+## gtUnicodeOctant      U+1CD00 octant cells, 24-bit colour         SGR only
+## gtUnicodeSextant     U+1FB00 sextant cells, 24-bit colour        SGR only
+## gtHalfBlock          ▀ half-block cells, 24-bit colour           SGR only
+## gtAsciiFallback      nothing: the semantic text renderer         none
+## ```
+##
+## The cell tiers (placeholder and Unicode) are ordinary text cells, so the
+## compositor diffs, scrolls and clips them like any other row, inside tmux
+## too (the Kitty upload goes through tmux's DCS passthrough; the
+## placeholder cells are text). The pixel tiers are drawn over blank cells
+## after each paint whose visible slices changed, each slice cropped to the
+## rows on screen.
+##
+## **Choosing the tier** (`chooseTier`) is a pure function of the requested
+## mode (`--graphics=auto|kitty|kitty-direct|sixel|iterm2|unicode|octant|
+## sextant|halfblock|off`, else `$FASTHTML_ASK_GRAPHICS`) and the
+## environment. `auto` picks a pixel protocol the terminal is known to speak
+## (Kitty / Ghostty → placeholders; iTerm2 / WezTerm → iTerm2; foot / mlterm
+## / a `*sixel*` TERM → Sixel) and otherwise the semantic text renderer:
+## Unicode block pictures of text are shapes, not reading matter, and the
+## sextant / octant glyphs need a font that has them, which no probe can
+## detect — they are reached by asking for them. Without a TrueType font
+## (`truetype_raster.loadDefaultFontPack`) every mode falls back to text.
+
+import std/[base64, hashes, math, os, osproc, strutils, tables]
+import ./layout
+import ./rich_html/[layout_engine, rgba_raster, truetype_raster, raster, png, tiers, aspect,
+                    cell_render, emit]
+
+export RichThemeKind, FontPack, RgbaImage, hasTrueType, loadDefaultFontPack, loadFontPack, fontDirs
+
+type
+  GraphicsTier* = enum
+    gtKittyPlaceholder = "kitty"
+    gtKittyDirect = "kitty-direct"
+    gtSixelNative = "sixel"
+    gtITerm2Direct = "iterm2"
+    gtUnicodeOctant = "octant"
+    gtUnicodeSextant = "sextant"
+    gtHalfBlock = "halfblock"
+    gtAsciiFallback = "off"
+
+  GraphicsMode* = enum
+    gmAuto = "auto"
+    gmKitty = "kitty"
+    gmKittyDirect = "kitty-direct"
+    gmSixel = "sixel"
+    gmITerm2 = "iterm2"
+    gmUnicode = "unicode"        ## the best Unicode tier: octants
+    gmOctant = "octant"
+    gmSextant = "sextant"
+    gmHalfBlock = "halfblock"
+    gmOff = "off"
+
+  GraphicsEnv* = object
+    ## The environment `chooseTier` reads (a value, so tests sweep it).
+    term*, termProgram*, kittyWindowId*, tmux*, lcTerminal*, weztermPane*: string
+    outerTerm*: string           ## under tmux: the client terminal's TERM (`#{client_termname}`)
+
+  GraphicsConfig* = object
+    tier*: GraphicsTier
+    tmux*: bool                  ## wrap pixel-protocol escapes for tmux's passthrough
+    cellW*, cellH*: int          ## pixels per cell the pictures are drawn at
+    theme*: RichThemeKind
+    fonts*: FontPack
+    reason*: string              ## why this tier (diagnostics)
+
+  GraphicRef* = object
+    ## An `a.ah-file-ref` link drawn inside a picture.
+    row*, col0*, col1*: int      ## cells within the picture, [col0, col1)
+    href*: string
+
+  PageGraphic* = ref object
+    key*: string                 ## the raster cache key it was drawn for
+    img*: RgbaImage              ## cols*cellW x rows*cellH pixels
+    cols*, rows*: int
+    refs*: seq[GraphicRef]
+    lines*: seq[Line]            ## the cell rows (placeholder and Unicode tiers)
+    imageIds*: seq[uint32]       ## Kitty image ids, one per chunk of `KittyChunkRows` rows
+    uploads*: seq[string]        ## the Kitty upload of each chunk (placeholder, direct)
+
+const
+  DefaultCellW* = 10
+  DefaultCellH* = 20
+  KittyChunkRows* = 96           ## rows per Kitty image (within the diacritics table)
+  KittyIdBase = 0x4A0000'u32     ## image ids: 24-bit, so a placeholder's fg colour carries them
+
+# ----------------------------------------------------------------------------
+# Choosing a tier
+# ----------------------------------------------------------------------------
+
+proc parseGraphicsMode*(s: string): (bool, GraphicsMode) =
+  let v = s.strip.toLowerAscii
+  for m in GraphicsMode:
+    if v == $m: return (true, m)
+  case v
+  of "", "on", "yes", "1": (true, gmAuto)
+  of "no", "none", "text", "0", "false": (true, gmOff)
+  of "kitty-placeholder": (true, gmKitty)
+  of "half-block", "halfblocks": (true, gmHalfBlock)
+  else: (false, gmAuto)
+
+proc graphicsModeNames*(): string =
+  var names: seq[string] = @[]
+  for m in GraphicsMode: names.add $m
+  names.join("|")
+
+proc tmuxQuery(args: openArray[string]): string =
+  ## `tmux args…`'s output, "" when it fails.
+  let exe = findExe("tmux")
+  if exe.len == 0: return ""
+  try:
+    var cmd = quoteShell(exe)
+    for a in args: cmd.add " " & quoteShell(a)
+    let (output, code) = execCmdEx(cmd)
+    if code == 0: output.strip else: ""
+  except CatchableError, OSError:
+    ""
+
+proc graphicsEnvFromProcess*(): GraphicsEnv =
+  result = GraphicsEnv(term: getEnv("TERM"), termProgram: getEnv("TERM_PROGRAM"),
+                       kittyWindowId: getEnv("KITTY_WINDOW_ID"), tmux: getEnv("TMUX"),
+                       lcTerminal: getEnv("LC_TERMINAL"), weztermPane: getEnv("WEZTERM_PANE"))
+  if result.tmux.len > 0:
+    result.outerTerm = tmuxQuery(["display-message", "-p", "#{client_termname}"])
+
+proc enableTmuxPassthrough*() =
+  ## Let this pane's graphics escapes through tmux (`allow-passthrough`, a
+  ## pane option: no other pane changes). Off by default since tmux 3.3.
+  if getEnv("TMUX").len == 0: return
+  let pane = getEnv("TMUX_PANE")
+  if tmuxQuery(@["show-options", "-pqv"] & (if pane.len > 0: @["-t", pane] else: @[]) &
+               @["allow-passthrough"]) notin ["on", "all"]:
+    discard tmuxQuery(@["set-option", "-pq"] & (if pane.len > 0: @["-t", pane] else: @[]) &
+                      @["allow-passthrough", "on"])
+
+proc chooseTier*(mode: GraphicsMode; env: GraphicsEnv): (GraphicsTier, string) =
+  ## The tier for `mode` in `env`, and why.
+  case mode
+  of gmOff: return (gtAsciiFallback, "--graphics=off")
+  of gmKitty: return (gtKittyPlaceholder, "--graphics=kitty")
+  of gmKittyDirect: return (gtKittyDirect, "--graphics=kitty-direct")
+  of gmSixel: return (gtSixelNative, "--graphics=sixel")
+  of gmITerm2: return (gtITerm2Direct, "--graphics=iterm2")
+  of gmUnicode, gmOctant: return (gtUnicodeOctant, "--graphics=" & $mode)
+  of gmSextant: return (gtUnicodeSextant, "--graphics=sextant")
+  of gmHalfBlock: return (gtHalfBlock, "--graphics=halfblock")
+  of gmAuto: discard
+  # Under tmux, TERM and TERM_PROGRAM name tmux; the client's TERM names
+  # the terminal the pictures reach.
+  let term = (if env.tmux.len > 0 and env.outerTerm.len > 0: env.outerTerm else: env.term).toLowerAscii
+  let prog = env.termProgram.toLowerAscii
+  if term == "dumb" or term.len == 0 and prog.len == 0 and env.kittyWindowId.len == 0:
+    return (gtAsciiFallback, "auto: no terminal type")
+  if env.kittyWindowId.len > 0 or "kitty" in term or "ghostty" in term or
+     prog in ["kitty", "ghostty"]:
+    return (gtKittyPlaceholder, "auto: Kitty graphics (Unicode placeholders)")
+  if prog in ["iterm.app", "iterm2", "wezterm"] or env.lcTerminal.toLowerAscii == "iterm2" or
+     env.weztermPane.len > 0:
+    return (gtITerm2Direct, "auto: iTerm2 inline images")
+  if term in ["foot", "foot-extra", "mlterm", "yaft-256color", "contour"] or "sixel" in term:
+    return (gtSixelNative, "auto: Sixel")
+  (gtAsciiFallback, "auto: no pixel graphics protocol detected")
+
+proc resolveGraphics*(mode: GraphicsMode; env: GraphicsEnv; fonts: FontPack;
+                      cellW = DefaultCellW; cellH = DefaultCellH;
+                      theme = rtkDark): GraphicsConfig =
+  ## The configuration the view draws with: `chooseTier`, then the text
+  ## fallback when no TrueType font was found.
+  let (tier, why) = chooseTier(mode, env)
+  result = GraphicsConfig(tier: tier, reason: why, tmux: env.tmux.len > 0,
+                          cellW: max(4, cellW), cellH: max(8, cellH), theme: theme, fonts: fonts)
+  if tier != gtAsciiFallback and (fonts.isNil or not fonts.hasTrueType):
+    result.tier = gtAsciiFallback
+    result.reason = why & "; no TrueType font found (set FASTHTML_FONT_DIR): text"
+
+proc graphical*(cfg: GraphicsConfig): bool {.inline.} = cfg.tier != gtAsciiFallback
+
+proc isPixelOverlay*(t: GraphicsTier): bool {.inline.} =
+  ## Tiers drawn over blank cells after the paint.
+  t in {gtKittyDirect, gtSixelNative, gtITerm2Direct}
+
+# ----------------------------------------------------------------------------
+# Kitty Unicode placeholders
+# ----------------------------------------------------------------------------
+
+const
+  RowColDiacritics = [
+    0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F, 0x0346, 0x034A,
+    0x034B, 0x034C, 0x0350, 0x0351, 0x0352, 0x0357, 0x035B, 0x0363, 0x0364, 0x0365,
+    0x0366, 0x0367, 0x0368, 0x0369, 0x036A, 0x036B, 0x036C, 0x036D, 0x036E, 0x036F,
+    0x0483, 0x0484, 0x0485, 0x0486, 0x0487, 0x0592, 0x0593, 0x0594, 0x0595, 0x0597,
+    0x0598, 0x0599, 0x059C, 0x059D, 0x059E, 0x059F, 0x05A0, 0x05A1, 0x05A8, 0x05A9,
+    0x05AB, 0x05AC, 0x05AF, 0x05C4, 0x0610, 0x0611, 0x0612, 0x0613, 0x0614, 0x0615,
+    0x0616, 0x0617, 0x0657, 0x0658, 0x0659, 0x065A, 0x065B, 0x065D, 0x065E, 0x06D6,
+    0x06D7, 0x06D8, 0x06D9, 0x06DA, 0x06DB, 0x06DC, 0x06DF, 0x06E0, 0x06E1, 0x06E2,
+    0x06E4, 0x06E7, 0x06E8, 0x06EB, 0x06EC, 0x0730, 0x0732, 0x0733, 0x0735, 0x0736,
+    0x073A, 0x073D, 0x073F, 0x0740, 0x0741, 0x0743, 0x0745, 0x0747, 0x0749, 0x074A,
+    0x07EB, 0x07EC, 0x07ED, 0x07EE, 0x07EF, 0x07F0, 0x07F1, 0x07F3, 0x0816, 0x0817,
+    0x0818, 0x0819, 0x081B, 0x081C, 0x081D, 0x081E, 0x081F, 0x0820, 0x0821, 0x0822,
+    0x0823, 0x0825, 0x0826, 0x0827, 0x0829, 0x082A, 0x082B, 0x082C, 0x082D, 0x0951,
+    0x0953, 0x0954, 0x0F82, 0x0F83, 0x0F86, 0x0F87, 0x135D, 0x135E, 0x135F, 0x17DD,
+    0x193A, 0x1A17, 0x1A75, 0x1A76, 0x1A77, 0x1A78, 0x1A79, 0x1A7A, 0x1A7B, 0x1A7C,
+    0x1B6B, 0x1B6D, 0x1B6E, 0x1B6F, 0x1B70, 0x1B71, 0x1B72, 0x1B73, 0x1CD0, 0x1CD1,
+    0x1CD2, 0x1CDA, 0x1CDB, 0x1CE0, 0x1DC0, 0x1DC1, 0x1DC3, 0x1DC4, 0x1DC5, 0x1DC6,
+    0x1DC7, 0x1DC8, 0x1DC9, 0x1DCB, 0x1DCC, 0x1DD1, 0x1DD2, 0x1DD3, 0x1DD4, 0x1DD5,
+    0x1DD6, 0x1DD7, 0x1DD8, 0x1DD9, 0x1DDA, 0x1DDB, 0x1DDC, 0x1DDD, 0x1DDE, 0x1DDF,
+    0x1DE0, 0x1DE1, 0x1DE2, 0x1DE3, 0x1DE4, 0x1DE5, 0x1DE6, 0x1DFE, 0x20D0, 0x20D1,
+    0x20D4, 0x20D5, 0x20D6, 0x20D7, 0x20DB, 0x20DC, 0x20E1, 0x20E7, 0x20E9, 0x20F0,
+    0x2CEF, 0x2CF0, 0x2CF1, 0x2DE0, 0x2DE1, 0x2DE2, 0x2DE3, 0x2DE4, 0x2DE5, 0x2DE6,
+    0x2DE7, 0x2DE8, 0x2DE9, 0x2DEA, 0x2DEB, 0x2DEC, 0x2DED, 0x2DEE, 0x2DEF, 0x2DF0,
+    0x2DF1, 0x2DF2, 0x2DF3, 0x2DF4, 0x2DF5, 0x2DF6, 0x2DF7, 0x2DF8, 0x2DF9, 0x2DFA,
+    0x2DFB, 0x2DFC, 0x2DFD, 0x2DFE, 0x2DFF, 0xA66F, 0xA67C, 0xA67D, 0xA6F0, 0xA6F1,
+    0xA8E0, 0xA8E1, 0xA8E2, 0xA8E3, 0xA8E4, 0xA8E5, 0xA8E6, 0xA8E7, 0xA8E8, 0xA8E9,
+    0xA8EA, 0xA8EB, 0xA8EC, 0xA8ED, 0xA8EE, 0xA8EF, 0xA8F0, 0xA8F1, 0xAAB0, 0xAAB2,
+    0xAAB3, 0xAAB7, 0xAAB8, 0xAABE, 0xAABF, 0xAAC1, 0xFE20, 0xFE21, 0xFE22, 0xFE23,
+    0xFE24, 0xFE25, 0xFE26, 0x10A0F, 0x10A38, 0x1D185, 0x1D186, 0x1D187, 0x1D188,
+    0x1D189, 0x1D1AA, 0x1D1AB, 0x1D1AC, 0x1D1AD, 0x1D242, 0x1D243, 0x1D244]
+    ## Kitty's `rowcolumn-diacritics.txt`: diacritic `i` on a placeholder cell
+    ## names row (first) or column (second) `i` of the image.
+
+  PlaceholderRune* = "\u{10EEEE}"
+
+proc utf8Of(cp: int): string =
+  if cp < 0x80: result.add char(cp)
+  elif cp < 0x800:
+    result.add char(0xC0 or (cp shr 6))
+    result.add char(0x80 or (cp and 0x3F))
+  elif cp < 0x10000:
+    result.add char(0xE0 or (cp shr 12))
+    result.add char(0x80 or ((cp shr 6) and 0x3F))
+    result.add char(0x80 or (cp and 0x3F))
+  else:
+    result.add char(0xF0 or (cp shr 18))
+    result.add char(0x80 or ((cp shr 12) and 0x3F))
+    result.add char(0x80 or ((cp shr 6) and 0x3F))
+    result.add char(0x80 or (cp and 0x3F))
+
+proc diacritic*(i: int): string = utf8Of(RowColDiacritics[min(i, RowColDiacritics.high)])
+
+proc maxPlaceholderCols*(): int = RowColDiacritics.len
+
+proc idColour*(id: uint32): string =
+  ## The foreground colour that names Kitty image `id` on a placeholder cell.
+  "#" & toHex(int((id shr 16) and 0xFF), 2).toLowerAscii & toHex(int((id shr 8) and 0xFF), 2).toLowerAscii &
+    toHex(int(id and 0xFF), 2).toLowerAscii
+
+proc kittyUpload*(png: string; id: uint32; cols, rows: int; virtual: bool; tmux: bool): string =
+  ## Transmit a PNG as Kitty image `id`: displayed through a virtual
+  ## placement of `cols` x `rows` cells (`U=1`) for the placeholders, else
+  ## stored only (`a=t`), for placements. Quiet (`q=2`), chunked.
+  let b64 = base64.encode(png)
+  var pos = 0
+  while pos < b64.len or pos == 0:
+    let stop = min(pos + KittyChunkBytes, b64.len)
+    let more = if stop >= b64.len: 0 else: 1
+    var ctrl = ""
+    if pos == 0:
+      ctrl = (if virtual: "a=T,U=1,c=" & $cols & ",r=" & $rows & "," else: "a=t,") &
+             "f=100,t=d,i=" & $id & ",q=2,m=" & $more
+    else:
+      ctrl = "m=" & $more & ",q=2"
+    let esc = ApcPrefix & ctrl & ";" & b64[pos ..< stop] & StringTerminator
+    result.add(if tmux: tmuxPassthrough(esc) else: esc)
+    pos = stop
+    if b64.len == 0: break
+
+proc kittyPlace*(id: uint32; srcY, srcW, srcH, cols, rows: int; tmux: bool): string =
+  ## Place rows `[srcY, srcY + srcH)` of Kitty image `id` at the cursor over
+  ## `cols` x `rows` cells, the cursor kept (`C=1`).
+  let esc = ApcPrefix & "a=p,i=" & $id & ",p=1,x=0,y=" & $srcY & ",w=" & $srcW & ",h=" & $srcH &
+            ",c=" & $cols & ",r=" & $rows & ",C=1,q=2" & StringTerminator
+  if tmux: tmuxPassthrough(esc) else: esc
+
+proc kittyDeletePlacements*(id: uint32; tmux: bool): string =
+  let esc = ApcPrefix & "a=d,d=i,i=" & $id & ",q=2" & StringTerminator
+  if tmux: tmuxPassthrough(esc) else: esc
+
+# ----------------------------------------------------------------------------
+# Drawing a fragment
+# ----------------------------------------------------------------------------
+
+proc pixelWidth*(cfg: GraphicsConfig; cols: int): int = max(1, cols) * cfg.cellW
+
+proc rasterKey*(cfg: GraphicsConfig; qid, html, css: string; cols: int): string =
+  ## What a picture depends on: the question, its content, the pixel width
+  ## (so a resize draws it again), the cell size, the theme and the tier.
+  qid & "|" & $hash(html & "\0" & css) & "|" & $cfg.pixelWidth(cols) & "x" & $cfg.cellH & "|" &
+    $cfg.theme & "|" & $cfg.tier
+
+proc cropRows*(img: RgbaImage; y0, h: int): RgbaImage =
+  ## Rows `[y0, y0 + h)` of `img`.
+  let a = max(0, min(y0, img.height))
+  let b = max(a, min(y0 + h, img.height))
+  let stride = img.width * 4
+  initRgbaImage(img.width, b - a, img.pixels[a * stride ..< b * stride])
+
+proc pixelVariance*(img: RgbaImage): float =
+  ## The variance of the pixels' luminance: zero for a blank picture.
+  let n = img.width * img.height
+  if n == 0: return 0
+  var s, s2 = 0.0
+  for i in 0 ..< n:
+    let l = 0.2126 * float(img.pixels[i * 4]) + 0.7152 * float(img.pixels[i * 4 + 1]) +
+            0.0722 * float(img.pixels[i * 4 + 2])
+    s += l
+    s2 += l * l
+  let m = s / float(n)
+  s2 / float(n) - m * m
+
+proc rgbHex(c: Rgb): string =
+  "#" & toHex(int(c.r), 2).toLowerAscii & toHex(int(c.g), 2).toLowerAscii & toHex(int(c.b), 2).toLowerAscii
+
+proc cellTierOf(t: GraphicsTier): ImageTier =
+  case t
+  of gtUnicodeOctant: itOctant
+  of gtUnicodeSextant: itSextant
+  else: itHalfBlock
+
+var nextKittyId {.threadvar.}: uint32
+
+proc newKittyId(): uint32 =
+  inc nextKittyId
+  KittyIdBase + (nextKittyId and 0xFFFF'u32)
+
+proc drawsSomething(dl: RichDisplayList): bool =
+  ## Whether the display list has anything to see: text, an image, a shape.
+  for op in dl.ops:
+    case op.kind
+    of ropText:
+      if op.text.strip.len > 0: return true
+    of ropImage, ropPolyline, ropCircle, ropBorder, ropLine, ropRule: return true
+    of ropRect, ropRoundedRect:
+      if op.hasFill or op.hasStroke: return true
+  false
+
+proc rasterizeFragment*(cfg: GraphicsConfig; html, css: string; cols: int;
+                        refs: seq[(string, string)] = @[]; key = ""): PageGraphic =
+  ## `html` drawn `cols` cells wide, with its file links (`refs`: element id,
+  ## href) located in cells; nil when it draws nothing (no operations, or a
+  ## zero height). A failure of the renderer raises: the caller shows the
+  ## page as text.
+  if cfg.fonts.isNil or not cfg.fonts.hasTrueType:
+    raise newException(ValueError, "no TrueType font to draw text with")
+  var opts = defaultLayoutOptions(cfg.pixelWidth(cols), cfg.theme)
+  if css.len > 0: opts.cssRules = parseLightweightCss(css)
+  let res = layoutHtmlWithBoxes(html, opts, makeTtfMeasurer(cfg.fonts))
+  let dl = res.displayList
+  if not drawsSomething(dl) or dl.height <= 0: return nil
+  let rows = max(1, (dl.height + cfg.cellH - 1) div cfg.cellH)
+  let img = rasterizeDisplayList(dl, cfg.fonts, scrollY = 0, viewHeight = rows * cfg.cellH)
+  result = PageGraphic(key: key, img: img, cols: cols, rows: rows)
+  for (id, href) in refs:
+    let (found, box) = res.findBoxById(id)
+    if not found or box.w <= 0: continue
+    let r0 = int(floor(box.y / float32(cfg.cellH)))
+    let r1 = max(r0 + 1, int(ceil((box.y + box.h) / float32(cfg.cellH))))
+    for r in r0 ..< min(r1, rows):
+      result.refs.add GraphicRef(row: r, col0: int(floor(box.x / float32(cfg.cellW))),
+                                 col1: int(ceil((box.x + box.w) / float32(cfg.cellW))), href: href)
+
+proc prepareCells*(g: PageGraphic; cfg: GraphicsConfig) =
+  ## What the tier needs before the picture is shown: the cell rows of the
+  ## placeholder and Unicode tiers, the Kitty uploads.
+  if g == nil: return
+  g.lines.setLen(0)
+  g.imageIds.setLen(0)
+  g.uploads.setLen(0)
+  case cfg.tier
+  of gtKittyPlaceholder, gtKittyDirect:
+    let cols = min(g.cols, maxPlaceholderCols())
+    var r0 = 0
+    while r0 < g.rows:
+      let n = min(KittyChunkRows, g.rows - r0)
+      let id = newKittyId()
+      let chunk = cropRows(g.img, r0 * cfg.cellH, n * cfg.cellH)
+      let png = encodePng(chunk.width, chunk.height, chunk.pixels)
+      g.imageIds.add id
+      g.uploads.add kittyUpload(png, id, cols, n, virtual = cfg.tier == gtKittyPlaceholder,
+                                tmux = cfg.tmux)
+      if cfg.tier == gtKittyPlaceholder:
+        let st = TextStyle(fg: idColour(id))
+        for r in 0 ..< n:
+          var text = ""
+          let rd = diacritic(r)
+          for c in 0 ..< cols:
+            text.add PlaceholderRune & rd & diacritic(c)
+          g.lines.add @[Seg(text: text, style: st)]
+      r0 += n
+  of gtUnicodeOctant, gtUnicodeSextant, gtHalfBlock:
+    let fit = CellFit(cols: g.cols, rows: g.rows, aspect: DefaultCellAspect,
+                      sourceWidth: g.img.width, sourceHeight: g.img.height)
+    let grid = renderCells(g.img, cellTierOf(cfg.tier), fit)
+    for r in 0 ..< grid.rows:
+      var line: Line = @[]
+      for c in 0 ..< grid.cols:
+        let cell = grid.cellAt(c, r)
+        let st = TextStyle(fg: rgbHex(cell.fg), bg: rgbHex(cell.bg))
+        if line.len > 0 and line[^1].style == st: line[^1].text.add cell.glyph
+        else: line.add Seg(text: cell.glyph, style: st)
+      g.lines.add line
+  of gtSixelNative, gtITerm2Direct, gtAsciiFallback: discard
+
+proc blankLine*(cols: int): Line = @[Seg(text: spaces(max(1, cols)))]
+
+proc rowLine*(g: PageGraphic; row: int): Line =
+  ## What the view draws on the picture's `row`.
+  if row < g.lines.len: g.lines[row] else: blankLine(g.cols)
+
+# ----------------------------------------------------------------------------
+# Pixel overlays (Kitty placements, Sixel, iTerm2)
+# ----------------------------------------------------------------------------
+
+type
+  GraphicSlice* = object
+    ## Rows `[first, first + n)` of a picture shown from screen row `screenRow`.
+    g*: PageGraphic
+    first*, n*: int
+    screenRow*, screenCol*: int
+
+proc sliceKey*(s: seq[GraphicSlice]): string =
+  for x in s: result.add x.g.key & "@" & $x.first & "+" & $x.n & ">" & $x.screenRow & "," & $x.screenCol & ";"
+
+proc overlayBytes*(cfg: GraphicsConfig; slices: seq[GraphicSlice]): string =
+  ## The escapes that draw `slices` on a pixel tier, each at its cell with
+  ## the cursor saved and restored around it.
+  for s in slices:
+    if s.n <= 0: continue
+    let at = "\x1b7\x1b[" & $(s.screenRow + 1) & ";" & $(s.screenCol + 1) & "H"
+    case cfg.tier
+    of gtKittyDirect:
+      var r = s.first
+      var screen = s.screenRow
+      while r < s.first + s.n:
+        let chunk = r div KittyChunkRows
+        let inChunk = r - chunk * KittyChunkRows
+        let n = min(s.first + s.n - r, KittyChunkRows - inChunk)
+        if chunk < s.g.imageIds.len:
+          result.add "\x1b7\x1b[" & $(screen + 1) & ";" & $(s.screenCol + 1) & "H" &
+                     kittyPlace(s.g.imageIds[chunk], inChunk * cfg.cellH, s.g.img.width, n * cfg.cellH,
+                                s.g.cols, n, cfg.tmux) & "\x1b8"
+        r += n
+        screen += n
+    of gtSixelNative:
+      let crop = cropRows(s.g.img, s.first * cfg.cellH, s.n * cfg.cellH)
+      let em = emitSixelImage(crop, s.g.cols, s.n, cfg.cellW, cfg.cellH, wrapForTmux = false)
+      result.add at & em.bytes & "\x1b8"
+    of gtITerm2Direct:
+      let crop = cropRows(s.g.img, s.first * cfg.cellH, s.n * cfg.cellH)
+      let png = encodePng(crop.width, crop.height, crop.pixels)
+      var esc = iterm2Inline(png.toOpenArrayByte(0, png.high), s.g.cols, s.n)
+      if cfg.tmux: esc = tmuxPassthroughEach(esc)
+      result.add at & esc & "\x1b8"
+    else: discard
+
+proc hasKittyGraphics*(s: string): bool = ApcPrefix in s
+proc hasSixel*(s: string): bool = "\x1bPq" in s or "\x1bP0;1q" in s or "\x1bP0;0;0q" in s or
+                                  "\x1bP9;1q" in s or ("\x1bP" in s and "q\"" in s)
+proc hasITerm2*(s: string): bool = "\x1b]1337;File=" in s
+proc hasPlaceholders*(s: string): bool = PlaceholderRune in s
+proc hasGraphicsEscape*(s: string): bool = containsGraphicsEscape(s)
