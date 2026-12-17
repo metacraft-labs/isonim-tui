@@ -83,6 +83,28 @@
 // falsifying_mutation: in shell.html drop drawError() from draw() — the
 //   error case times out.
 
+// FHA-M13 (a fifth app, a 1000x760 viewport so the drawer is ~460 px wide):
+// a question with files opens with the drawer on and its first AVAILABLE file
+// (the first entry is listed but missing) selected and drawn, no click
+// needed; a 300-character line wraps to the right of the gutter with no
+// horizontal scroll, the Wrap chip turning wrapping off and on again; a file
+// whose directory is far wider than the list shows its whole file name, the
+// directory cut with an ellipsis; × closes the drawer and it stays closed
+// while the state is pushed again for that question; Next to another question
+// with files opens it at that question's first file; a question without
+// files has no drawer and no Files chip.
+// falsifying_mutation: in shell.html leave filesOpen false in renderFiles'
+//   auto-open — the FHA-M4 case's "the drawer open by default at the first
+//   file" times out (and this case's "the drawer is open at the first
+//   available file").
+// falsifying_mutation: in shell.html put `.ln .tx` back to `white-space: pre`
+//   — the wrap assertions fail (one row tall, horizontal overflow).
+// falsifying_mutation: in shell.html render the list entry as one text node
+//   (no .dir / .base) — "the file name stays whole" fails.
+// falsifying_mutation: in shell.html drop the `filesAutoOpenedFor !== id`
+//   guard — every redraw opens the drawer again: the FHA-M4 case's collapse
+//   check fails first (and this case's "× keeps the drawer closed").
+
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -310,7 +332,7 @@ try {
   ok("Prev and Next move this tab's question");
 
   // Send again and let it expire.
-  await waitFor(`${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`, "page reloaded");
+  await waitFor(`${FD}.querySelector('[name=budget]') && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`, "page reloaded");
   await evaluate(`(() => { const d = ${FD}; d.querySelector('[name=budget]').value = '12';
     d.querySelector('[data-ah-submit]').click(); return true; })()`);
   await waitFor(`/1 sending/.test(document.getElementById('pending').textContent)`, "held again");
@@ -338,7 +360,10 @@ try {
                 "the question with files");
   assert.equal(await evaluate(`document.getElementById('files-toggle').hidden`), false);
   assert.equal(await evaluate(`document.getElementById('files-toggle').textContent`), "Files (2)");
-  assert.equal(await evaluate(`document.getElementById('files').classList.contains('on')`), false);
+  // Open by itself at the first available file (FHA-AREQ16).
+  await waitFor(`document.getElementById('files').classList.contains('on') &&
+                 document.querySelector('#file-list button.sel[data-src="files/f-01-retry-md"]') && document.querySelector('#file-view #L15')`,
+                "the drawer open by default at the first file");
   // A draft in the form, then the inline link.
   await evaluate(`(() => { const d = ${FD}; d.querySelector('[name=note]').value = 'draft-typed';
     d.querySelector('[name=ok]').checked = true; window.__shellMarker = 1; return true; })()`);
@@ -489,18 +514,18 @@ try {
   // Two held sends: the chip counts the second one.
   await evaluate(`(() => { ${FD}.querySelector('[name=region]').value = 'eu-1';
     ${FD}.querySelector('[data-ah-submit]').click(); return true; })()`);
-  await waitFor(`document.getElementById('title').textContent === 'Second plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`,
+  await waitFor(`document.getElementById('title').textContent === 'Second plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback && ${FD}.querySelector('h1') && ${FD}.querySelector('h1').textContent === 'Second plan'`,
                 "on to the second plan");
   await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`);
   await waitFor(`/· 2 sending$/.test(document.getElementById('pending').textContent)`, "2 sending");
-  await waitFor(`document.getElementById('title').textContent === 'Third plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`,
+  await waitFor(`document.getElementById('title').textContent === 'Third plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback && ${FD}.querySelector('h1') && ${FD}.querySelector('h1').textContent === 'Third plan'`,
                 "on to the third plan");
   ok("two held sends read 2 sending");
 
   // Move about so the old server's state version is well above what a fresh
   // one starts at; ends on the third plan.
   for (const id of ["q-102", "q-103", "q-101", "q-103", "q-102", "q-103", "q-101", "q-103"]) assert.equal(await select(id), 200);
-  await waitFor(`document.getElementById('title').textContent === 'Third plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`,
+  await waitFor(`document.getElementById('title').textContent === 'Third plan' && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback && ${FD}.querySelector('h1') && ${FD}.querySelector('h1').textContent === 'Third plan'`,
                 "back on the third plan");
   const oldVersion = await evaluate(`fetch('api/state').then(r => r.json()).then(j => j.version)`);
   // The server goes away: banner, pill, and Send fails visibly.
@@ -568,7 +593,8 @@ try {
   ok("a boosted arrival is ranked first but never replaces the question on screen");
 
   await evaluate(`document.getElementById('next').click(), true`);
-  await waitFor(`${T("Hot fix")} && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`, "Next prefers the boosted question");
+  await waitFor(`${T("Hot fix")} && ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback &&
+    ${FD}.querySelector('h1') && ${FD}.querySelector('h1').textContent === 'Hot fix'`, "Next prefers the boosted question");
   const badge = await evaluate(`({ sel: document.getElementById('priority').value, cls: document.getElementById('priority').className,
     boost: !document.getElementById('boost').hidden && document.getElementById('boost').textContent,
     boostTitle: document.getElementById('boost').title,
@@ -798,6 +824,134 @@ try {
   assert.equal(await evaluate(`location.search`, tab3), "?q=q-401");
   ok("/question/<answered> redirects to ?q=, says it was answered and when, and Next pending question goes to the top one");
   await stopApp(a4);
+
+  // --- FHA-M13: files open by default, wrapped lines, whole file names ----
+  const state5 = join(root, "state5");
+  const q5 = (id, title, at, files = []) => {
+    const dir = join(state5, "queue", id);
+    mkdirSync(join(dir, "files"), { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "custom_form", created_at: at,
+      asker: "host-f:w1", ah_session_id: "s-5", html_entry: "index.html",
+      referenced_files: files.map((f) => ({ id: f.name, label: f.label, kind: "file", src: "files/" + f.name,
+        ...(f.lines ? { lines: f.lines } : {}) })) }));
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>" + title + "</h1>" +
+      "<form class=ah-stack><label for=note>Note</label><input id=note type=text name=note value=''>" +
+      "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+    for (const f of files) if (f.text !== undefined) writeFileSync(join(dir, "files", f.name), f.text);
+  };
+  const longLabel = "/very/deeply/nested/workspace/directory/structure/that/exceeds/drawer/width/my-important-target-file.nim";
+  const longLine = Array.from({ length: 33 }, (_, i) => "word" + String(i).padStart(3, "0")).join(" ").padEnd(300, "x");
+  assert.equal(longLine.length, 300);
+  q5("q-501", "Files one", "2026-12-16T15:01:00Z", [
+    { name: "f-00-gone", label: "notes/gone.md" },                                  // listed, not on disk
+    { name: "f-01-long", label: longLabel, lines: [2, 2], text: "short line\n" + longLine + "\nlast line\n" }]);
+  q5("q-502", "Files two", "2026-12-16T15:02:00Z", [
+    { name: "f-11-other", label: "src/other.nim", text: "other file line 1\n" }]);
+  q5("q-503", "No files", "2026-12-16T15:03:00Z");
+  const a5 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state5,
+    "--undo-window-secs", "6"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a5);
+  const url5 = await firstLine(a5.stdout, /(http:\/\/\S+)/, 10000);
+  const tab5 = await newTab();
+  await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false }, tab5);
+  await open(url5, "q-501", tab5);
+  await shows("Files one", tab5);
+  await waitFor(`document.getElementById('files').classList.contains('on') &&
+                 document.querySelector('#file-list button.sel') && document.querySelector('#file-view #L3')`,
+                "the drawer is open at the first available file", 8000, tab5);
+  const d5 = await evaluate(`({ sel: document.querySelector('#file-list button.sel').getAttribute('data-src'),
+    gone: document.querySelector('#file-list button[data-src="files/f-00-gone"]').disabled,
+    pressed: document.getElementById('files-toggle').getAttribute('aria-pressed'),
+    l1: document.querySelector('#L1 .tx').textContent, l2: document.querySelector('#L2 .tx').textContent,
+    hl: Array.from(document.querySelectorAll('#file-view .ln.hl')).map(r => r.id),
+    meta: document.getElementById('file-meta').textContent,
+    metaBase: document.querySelector('#file-meta b .base').textContent,
+    drawer: Math.round(document.getElementById('files').getBoundingClientRect().width) })`, tab5);
+  assert.equal(d5.sel, "files/f-01-long");
+  assert.equal(d5.gone, true);
+  assert.equal(d5.pressed, "true");
+  assert.equal(d5.l1, "short line");
+  assert.equal(d5.l2, longLine);
+  assert.deepEqual(d5.hl, ["L2"]);
+  assert.ok(d5.meta.startsWith(longLabel), d5.meta);
+  assert.equal(d5.metaBase, "my-important-target-file.nim");
+  assert.ok(d5.drawer < 520, "the drawer is narrow: " + d5.drawer);
+  ok("a question with files opens with the drawer on at its first available file, without a click");
+
+  const wrapView = () => evaluate(`(() => { const v = document.getElementById('file-view');
+    const r1 = document.getElementById('L1').getBoundingClientRect(), r2 = document.getElementById('L2').getBoundingClientRect();
+    const no = document.querySelector('#L2 .no').getBoundingClientRect();
+    const rg = document.createRange(); rg.selectNodeContents(document.querySelector('#L2 .tx').firstChild);
+    const rects = Array.from(rg.getClientRects());
+    return { one: r1.height, two: r2.height, sw: v.scrollWidth, cw: v.clientWidth,
+             minLeft: Math.min(...rects.map(r => r.left)), gutter: no.right, rows: rects.length,
+             noH: no.height, hlBg: getComputedStyle(document.getElementById('L2')).backgroundColor,
+             pressed: document.getElementById('file-wrap').getAttribute('aria-pressed') }; })()`, tab5);
+  let w = await wrapView();
+  assert.ok(w.two > w.one * 1.5, "the long line wraps: " + JSON.stringify(w));
+  assert.ok(w.sw <= w.cw + 1, "no horizontal overflow: " + JSON.stringify(w));
+  assert.ok(w.minLeft >= w.gutter, "continuation rows stay right of the gutter: " + JSON.stringify(w));
+  assert.ok(w.noH >= w.two - 1, "the gutter spans the wrapped row");
+  assert.notEqual(w.hlBg, "rgba(0, 0, 0, 0)");                // the range highlight on the wrapped row
+  assert.equal(w.pressed, "true");
+  await evaluate(`document.getElementById('file-wrap').click(), true`, tab5);
+  w = await wrapView();
+  assert.ok(w.sw > w.cw, "unwrapped: horizontal overflow " + JSON.stringify(w));
+  assert.ok(w.two < w.one * 1.5, "unwrapped: one row");
+  assert.equal(w.pressed, "false");
+  await evaluate(`document.getElementById('file-wrap').click(), true`, tab5);
+  w = await wrapView();
+  assert.ok(w.two > w.one * 1.5 && w.sw <= w.cw + 1, "wrapped again: " + JSON.stringify(w));
+  assert.equal(w.pressed, "true");
+  ok("a 300-character line wraps right of the gutter with no horizontal scroll; the Wrap chip turns it off and on");
+
+  const names = await evaluate(`(() => { const b = document.querySelector('#file-list button[data-src="files/f-01-long"]');
+    const base = b.querySelector('.base'), dir = b.querySelector('.dir'), kind = b.querySelector('.kind');
+    const br = b.getBoundingClientRect(), rr = base.getBoundingClientRect(), kr = kind.getBoundingClientRect();
+    return { base: base.textContent, dir: dir.textContent, title: b.title,
+             baseLeft: rr.left, baseRight: rr.right, btnLeft: br.left, btnRight: br.right, kindRight: kr.right,
+             baseSW: base.scrollWidth, baseCW: base.clientWidth,
+             dirSW: dir.scrollWidth, dirCW: dir.clientWidth, dirEllipsis: getComputedStyle(dir).textOverflow }; })()`, tab5);
+  assert.equal(names.base, "my-important-target-file.nim");
+  assert.equal(names.dir + names.base, longLabel);
+  assert.equal(names.title, longLabel);
+  assert.ok(names.dirSW > names.dirCW, "the directory is cut: " + JSON.stringify(names));       // vacuity guard
+  assert.equal(names.dirEllipsis, "ellipsis");
+  assert.ok(names.baseSW <= names.baseCW, "the file name is not clipped: " + JSON.stringify(names));
+  assert.ok(names.baseLeft >= names.btnLeft && names.baseRight <= names.btnRight + 1, "the file name is inside the entry");
+  assert.ok(names.kindRight <= names.btnRight + 1, "the kind is inside the entry");
+  ok("the file name stays whole in a narrow list; the long directory before it is cut with an ellipsis");
+
+  // × closes it; pushed states for the same question (a new arrival, an
+  // asker's reply that refetches the question) do not open it again.
+  await evaluate(`document.getElementById('files-close').click(), true`, tab5);
+  assert.equal(await evaluate(`document.getElementById('files').classList.contains('on')`, tab5), false);
+  q5("q-509", "Late", "2026-12-16T15:09:00Z");
+  await waitFor(`document.getElementById('pending').textContent === '4 pending'`, "the arrival pushed", 8000, tab5);
+  writeFileSync(join(state5, "queue", "q-501", "comments.jsonl"),
+    JSON.stringify({ id: "c-agent-5", ts: "2026-12-16T15:10:00.000Z", author: "agent", text: "See the long file." }) + "\n");
+  await waitFor(`document.querySelector('#thread .msg.agent .text') && document.querySelector('#thread .msg.agent .text').textContent === 'See the long file.'`,
+                "the reply pushed and the question refetched", 8000, tab5);
+  await sleep(700);
+  assert.equal(await evaluate(`document.getElementById('files').classList.contains('on')`, tab5), false);
+  assert.equal(await evaluate(`document.getElementById('files-toggle').getAttribute('aria-pressed')`, tab5), "false");
+  await evaluate(`document.getElementById('files-toggle').click(), true`, tab5);
+  assert.equal(await evaluate(`document.getElementById('files').classList.contains('on')`, tab5), true);
+  await evaluate(`document.getElementById('files-close').click(), true`, tab5);
+  ok("× keeps the drawer closed across pushed states for that question; the Files chip opens it again");
+
+  await evaluate(`document.getElementById('next').click(), true`, tab5);
+  await shows("Files two", tab5);
+  await waitFor(`document.getElementById('files').classList.contains('on') &&
+                 document.querySelector('#file-list button.sel[data-src="files/f-11-other"]') &&
+                 document.querySelector('#file-view #L1 .tx') && document.querySelector('#file-view #L1 .tx').textContent === 'other file line 1'`,
+                "the next question's first file, open", 8000, tab5);
+  await evaluate(`document.getElementById('next').click(), true`, tab5);
+  await shows("No files", tab5);
+  assert.equal(await evaluate(`document.getElementById('files-toggle').hidden`, tab5), true);
+  assert.equal(await evaluate(`document.getElementById('files').classList.contains('on')`, tab5), false);
+  ok("Next opens the drawer at the next question's first file; a question without files shows none");
+  await stopApp(a5);
 
   console.log(`${passed} passed`);
 } catch (e) {

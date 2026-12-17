@@ -17,7 +17,7 @@
     border: 1px solid var(--ah-border); color: var(--ah-fg-muted); font-weight: 400; }
   .chip:hover { color: var(--ah-fg); border-color: var(--ah-fg-muted); }
   .chip[hidden] { display: none; }
-  #files-toggle[aria-pressed="true"] { color: var(--ah-fg); background: var(--ah-surface-2); }
+  #files-toggle[aria-pressed="true"], #file-wrap[aria-pressed="true"] { color: var(--ah-fg); background: var(--ah-surface-2); }
   #updated { color: var(--ah-ok); font-size: .85em; }
   #main { flex: 1; display: flex; min-height: 0; }
   #content { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -60,21 +60,35 @@
   #file-list { list-style: none; margin: 0; padding: 4px; max-height: 30%; overflow: auto;
     border-bottom: 1px solid var(--ah-border); }
   #file-list li { margin: 0; }
-  #file-list button { width: 100%; text-align: left; border: 0; background: transparent;
+  /* A long path keeps its file name: the directory shrinks (with an
+     ellipsis) first; the name is cut only when it alone is wider than the
+     list (FHA-AREQ16). */
+  #file-list button { display: flex; align-items: baseline; width: 100%; min-width: 0;
+    text-align: left; border: 0; background: transparent;
     padding: 3px 8px; font-size: .88em; font-family: var(--ah-mono); border-radius: 4px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    overflow: hidden; white-space: nowrap; }
+  #file-list .dir { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; color: var(--ah-fg-muted); }
+  #file-list .base { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; font-weight: 500; }
   #file-list button.sel { background: var(--ah-surface-2); color: var(--ah-brand); }
   #file-list button[disabled] { opacity: .5; cursor: not-allowed; }
-  #file-list .kind { font-size: .8em; color: var(--ah-fg-muted); margin-left: 6px; }
+  #file-list .kind { flex: 0 0 auto; font-size: .8em; color: var(--ah-fg-muted); margin-left: 6px; }
   #file-meta { padding: 6px 10px; font-size: .85em; color: var(--ah-fg-muted);
     border-bottom: 1px solid var(--ah-border); overflow-wrap: anywhere; }
   #file-meta b { color: var(--ah-fg); font-family: var(--ah-mono); font-weight: 600; }
+  #file-meta b .dir { color: var(--ah-fg-muted); font-weight: 400; }
   #file-view { flex: 1; overflow: auto; font-family: var(--ah-mono); font-size: 12.5px;
     line-height: 1.45; background: var(--ah-page); }
-  .ln { display: flex; white-space: pre; tab-size: 4; }
-  .ln .no { flex: none; width: 4.5em; padding-right: 10px; text-align: right;
+  /* Lines wrap by default, continuation rows to the right of the gutter
+     (FHA-AREQ16); the Wrap chip turns it off (#file-view.nowrap). */
+  .ln { display: flex; tab-size: 4; }
+  .ln .no { flex: none; width: 4.5em; padding-right: 10px; text-align: right; white-space: pre;
     color: var(--ah-fg-muted); user-select: none; border-right: 1px solid var(--ah-border); }
-  .ln .tx { padding-left: 10px; }
+  .ln .tx { flex: 1; min-width: 0; padding-left: 10px; white-space: pre-wrap;
+    overflow-wrap: anywhere; word-break: break-word; }
+  #file-view.nowrap .ln { width: max-content; min-width: 100%; }
+  #file-view.nowrap .ln .tx { flex: none; white-space: pre; overflow-wrap: normal; word-break: normal; }
   .ln.add { background: rgba(163, 190, 140, .16); } .ln.add .tx { color: var(--ah-ok); }
   .ln.del { background: rgba(191, 97, 106, .16); } .ln.del .tx { color: var(--ah-danger); }
   .ln.hunk .tx { color: var(--ah-brand); } .ln.meta .tx { color: var(--ah-fg-muted); font-weight: 600; }
@@ -147,7 +161,7 @@
       <button id="send-message" title="Message the asker without answering (Ctrl+Enter)">Send message</button></div>
   </div>
   <aside id="files" aria-label="Referenced files">
-    <header><h2 id="files-title">Referenced files</h2><button id="files-close" class="chip" title="Close">×</button></header>
+    <header><h2 id="files-title">Referenced files</h2><button id="file-wrap" class="chip" aria-pressed="true" title="Wrap long lines">Wrap</button><button id="files-close" class="chip" title="Close">×</button></header>
     <ul id="file-list"></ul>
     <div id="file-meta"></div>
     <div id="file-view"></div>
@@ -173,7 +187,11 @@
   })();
   var carry = null;              // edits kept across an in-place reload of the page
   var frameLoading = false;      // the frame's page has not said ready yet
+  // The drawer opens by itself, at the first file, on every question that
+  // lists files (FHA-AREQ16) — once per question: closed by the operator it
+  // stays closed until the tab moves to another question.
   var filesOpen = false, fileSel = null, fileCache = {}, threadKey = "";
+  var filesForId = null, filesAutoOpenedFor = null;
   var $ = function (id) { return document.getElementById(id); };
   var frame = $("frame");
 
@@ -605,8 +623,26 @@
     var a = +m[1], b = m[2] ? +m[2] : a;
     return a > 0 && b >= a ? [a, b] : null;
   }
+  function splitPath(label) {
+    // ["dir/", "name"]: the directory keeps its trailing separator.
+    var i = Math.max(label.lastIndexOf("/"), label.lastIndexOf("\\"));
+    return i < 0 ? ["", label] : [label.slice(0, i + 1), label.slice(i + 1)];
+  }
+  function pathNodes(el, label) {
+    var p = splitPath(label);
+    if (p[0]) { var d = document.createElement("span"); d.className = "dir"; d.textContent = p[0]; el.appendChild(d); }
+    var b = document.createElement("span"); b.className = "base"; b.textContent = p[1]; el.appendChild(b);
+  }
+  function openFirstFile(list) {
+    // The first available file, else the first entry (its reason shows).
+    var f = list.filter(function (x) { return x.available; })[0] || list[0];
+    if (f) openFile(f.src, null, true);
+  }
   function renderFiles(cur) {
     var list = refs(cur);
+    var id = cur ? cur.id : null;
+    if (id !== filesForId) { filesForId = id; filesAutoOpenedFor = null; fileSel = null; }
+    if (id && list.length && filesAutoOpenedFor !== id) { filesAutoOpenedFor = id; filesOpen = true; }
     var toggle = $("files-toggle");
     toggle.hidden = list.length === 0;
     toggle.textContent = "Files (" + list.length + ")";
@@ -624,7 +660,7 @@
       b.setAttribute("data-src", f.src);
       b.title = f.label + (f.available ? "" : " — " + (f.problem || "unavailable"));
       b.disabled = !f.available;
-      b.appendChild(document.createTextNode(f.label));
+      pathNodes(b, f.label);
       var k = document.createElement("span"); k.className = "kind";
       k.textContent = f.kind + (f.lines ? " L" + f.lines[0] + "–" + f.lines[1] : "");
       b.appendChild(k);
@@ -638,7 +674,10 @@
     // Keep the open file if the question still lists it; else the first one.
     var still = fileSel && list.filter(function (f) { return f.src === fileSel.src; })[0];
     if (still) openFile(still.src, fileSel.range, true);
-    else { fileSel = null; $("file-meta").textContent = ""; $("file-view").textContent = ""; }
+    else {
+      fileSel = null; $("file-meta").textContent = ""; $("file-view").textContent = "";
+      if (filesOpen && list.length) openFirstFile(list);
+    }
   }
   function openFile(src, range, keepOpen) {
     var cur = tab();
@@ -656,7 +695,7 @@
     });
     var meta = $("file-meta");
     meta.textContent = "";
-    var name = document.createElement("b"); name.textContent = f.label; meta.appendChild(name);
+    var name = document.createElement("b"); name.title = f.label; pathNodes(name, f.label); meta.appendChild(name);
     var bits = [];
     if (f.origin) bits.push(f.origin);
     if (f.rev) bits.push("@ " + f.rev);
@@ -794,10 +833,11 @@
   $("files-toggle").onclick = function () {
     filesOpen = !filesOpen;
     renderFiles(tab());
-    if (filesOpen && !fileSel) {
-      var first = refs(tab()).filter(function (f) { return f.available; })[0];
-      if (first) openFile(first.src, null);
-    }
+    if (filesOpen && !fileSel) openFirstFile(refs(tab()));
+  };
+  $("file-wrap").onclick = function () {
+    var unwrapped = $("file-view").classList.toggle("nowrap");
+    $("file-wrap").setAttribute("aria-pressed", unwrapped ? "false" : "true");
   };
   $("files-close").onclick = function () { filesOpen = false; renderFiles(tab()); };
   $("comment").addEventListener("keydown", function (ev) {

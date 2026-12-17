@@ -298,10 +298,15 @@ The page links a file with an ordinary portable link:
 <a class="ah-file-ref" href="files/f-01-retry-md#L230-L260">retry.md</a>
 ```
 
-In the browser, the page's links and the **Files (N)** button in the top bar
-open the file in a drawer to the right of the question, with line numbers, the
-origin and revision, and the range highlighted. The page is not reloaded, so
-what was typed into the form stays. In the terminal, `[Files (N)]` on the first
+In the browser, a question that lists files opens with a drawer to the right of
+it, showing the first file that could be loaded, with line numbers, the origin
+and revision, and the range highlighted. Long lines wrap beside the line
+numbers; the drawer's **Wrap** button turns wrapping off and on. A long path in
+the file list keeps its file name and shortens its directory with `…`. The
+page's links open a file in the drawer too, and the **Files (N)** button in the
+top bar (or **×**) hides and shows it; once hidden, it stays hidden until you
+move to another question. The page is not reloaded, so what was typed into the
+form stays. In the terminal, `[Files (N)]` on the first
 row and `Ctrl+F` open the viewer.
 
 ### Messages to the asker

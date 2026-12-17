@@ -6,6 +6,12 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask`'s browser drawer of referenced files opens by itself on a
+  question that lists files, at the first file that can be loaded; closed with
+  **×** or the Files chip it stays closed until the tab moves to another
+  question. Long lines wrap beside the line numbers (a **Wrap** chip turns it
+  off), and a long path in the file list and header keeps its file name whole,
+  the directory shortened with `…`.
 - `fasthtml-ask` honours `data-ah-choice`: a page of any type marks the
   controls of its choice, and an answer whose marked controls and comment are
   all empty is refused (`400` `empty_choice`); the question JSON lists them as
