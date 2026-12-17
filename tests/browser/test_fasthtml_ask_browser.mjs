@@ -189,20 +189,46 @@ const wsUrl = await firstLine(browser.stderr, /DevTools listening on (ws:\/\/\S+
 // --- a minimal CDP client ---------------------------------------------------
 const ws = new WebSocket(wsUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+// Every call has a deadline, and a crashed or detached target, or a closed
+// socket, fails the calls still waiting on it: without that one unanswered
+// call (a dead renderer never answers Runtime.evaluate) hangs the suite
+// forever, and no waitFor timeout ever fires.
 let nextId = 1;
 const pending = new Map();
+const CDP_TIMEOUT_MS = Number(process.env.FASTHTML_ASK_CDP_TIMEOUT_MS || 30000);
+function failPending(why, sessionId) {
+  for (const [id, p] of pending) {
+    if (sessionId && p.sessionId && p.sessionId !== sessionId) continue;
+    pending.delete(id);
+    clearTimeout(p.timer);
+    p.reject(new Error(`CDP ${p.method} (#${id}) failed: ${why}`));
+  }
+}
 ws.onmessage = (ev) => {
   const m = JSON.parse(ev.data);
   if (m.id && pending.has(m.id)) {
-    const { resolveP, reject } = pending.get(m.id);
+    const p = pending.get(m.id);
     pending.delete(m.id);
-    m.error ? reject(new Error(JSON.stringify(m.error))) : resolveP(m.result);
+    clearTimeout(p.timer);
+    m.error ? p.reject(new Error(`CDP ${p.method}: ${JSON.stringify(m.error)}`)) : p.resolveP(m.result);
+  } else if (m.method === "Inspector.targetCrashed" || m.method === "Target.targetCrashed") {
+    failPending(`${m.method} ${JSON.stringify(m.params || {})}`, m.sessionId);
+  } else if (m.method === "Target.detachedFromTarget") {
+    failPending(`target detached ${JSON.stringify(m.params || {})}`, (m.params || {}).sessionId);
   }
 };
-function send(method, params = {}, sessionId) {
+ws.onclose = () => failPending("the DevTools socket closed");
+function send(method, params = {}, sessionId, timeoutMs = CDP_TIMEOUT_MS) {
   const id = nextId++;
   ws.send(JSON.stringify({ id, method, params, sessionId }));
-  return new Promise((resolveP, reject) => pending.set(id, { resolveP, reject }));
+  return new Promise((resolveP, reject) => {
+    const timer = setTimeout(() => {
+      if (!pending.has(id)) return;
+      pending.delete(id);
+      reject(new Error(`CDP ${method} (#${id}) got no answer in ${timeoutMs} ms`));
+    }, timeoutMs);
+    pending.set(id, { resolveP, reject, method, sessionId, timer });
+  });
 }
 const { targetId } = await send("Target.createTarget", { url: "about:blank" });
 const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
