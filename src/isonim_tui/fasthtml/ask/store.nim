@@ -24,6 +24,7 @@
 ## concurrent writers never interleave inside a line.
 
 import std/[json, os, posix, strutils, times, algorithm, options, tables]
+from std/unicode import runes, `$`
 
 const
   IdChars = {'A'..'Z', 'a'..'z', '0'..'9', '.', '_', '-'}
@@ -81,6 +82,10 @@ type
                                 ## object: a live native question (FHA-AREQ20)
     nativeSource*: string       ## `native_question.source` ("ah", "tmux", "ah+tmux")
     nativeTool*: string         ## `native_question.tool_name`
+    submittedFrom*: string      ## `submitted_from`: the host the question was submitted from
+    nativeHost*: string         ## `native_question.host` (any native question, blocking or not)
+    nativeWindow*: string       ## `native_question.window`
+    nativePaneId*: string       ## `native_question.pane_id`
     raw*: JsonNode
 
   QuestionDir* = object
@@ -302,6 +307,141 @@ proc parsePriorityFields*(j: JsonNode; r: var Request) =
     if v.kind == JString: r.boostReason = clipChars(v.str.strip, MaxBoostReasonChars).strip
     else: r.priorityProblems.add "boost_reason is not a string"
 
+# ----------------------------------------------------------------------------
+# The originating session (FHA-AREQ25)
+# ----------------------------------------------------------------------------
+#
+# Every surface names the session a question comes from with one label and
+# one tooltip text, computed here from `request.json` so the browser, the
+# terminal and the client pane can never disagree.
+
+const
+  OriginWordChars = {'A'..'Z', 'a'..'z', '0'..'9', '_', '-'}
+  ShortSessionIdLen* = 8
+
+proc originField*(s: string): string =
+  ## A metadata value as a surface may show it: control characters (which
+  ## could drive a terminal) become spaces, then the ends are trimmed.
+  result = newStringOfCap(s.len)
+  for c in s:
+    result.add(if c < ' ' or c == '\x7f': ' ' else: c)
+  result = result.strip
+
+proc fieldText(j: JsonNode; key: string): string =
+  ## A string (or an integer, as some tools write pane ids) field; "" else.
+  if j == nil or j.kind != JObject or not j.hasKey(key): return ""
+  let v = j[key]
+  case v.kind
+  of JString: originField(v.str)
+  of JInt: $v.num
+  else: ""
+
+proc parseOriginFields*(j: JsonNode; r: var Request) =
+  ## `submitted_from` and `native_question.{host, window, pane_id}`; absent,
+  ## null or not a string, each is "".
+  r.submittedFrom = fieldText(j, "submitted_from")
+  let nq = j{"native_question"}
+  r.nativeHost = fieldText(nq, "host")
+  r.nativeWindow = fieldText(nq, "window")
+  r.nativePaneId = fieldText(nq, "pane_id")
+
+proc hasToken*(hay, needle: string): bool =
+  ## `needle` occurs in `hay` as a whole name: not inside a longer word
+  ## (`%1` is not in `w (%12)`, `:mgr` is not in `h:mgr-2`).
+  if needle.len == 0: return false
+  var i = hay.find(needle)
+  while i >= 0:
+    let e = i + needle.len
+    let leadOk = needle[0] notin OriginWordChars or i == 0 or hay[i - 1] notin OriginWordChars
+    let tailOk = needle[^1] notin OriginWordChars or e >= hay.len or hay[e] notin OriginWordChars
+    if leadOk and tailOk: return true
+    i = hay.find(needle, i + 1)
+  false
+
+proc shortSessionId*(id: string): string =
+  ## The first eight characters of an `ah_session_id`.
+  var n = 0
+  for ch in id.runes:
+    if n == ShortSessionIdLen: break
+    result.add $ch
+    inc n
+
+proc nativeWhere(r: Request): string =
+  ## `native_question`'s `host:window` (or whichever is set).
+  let host = originField(r.nativeHost)
+  let win = originField(r.nativeWindow)
+  if host.len > 0 and win.len > 0: host & ":" & win else: host & win
+
+proc originLabel*(r: Request): string =
+  ## The originating session in a few words (FHA-AREQ25), first that applies:
+  ## 1. `asker`, plus ` (<pane_id>)` when `native_question.pane_id` is set and
+  ##    not already in it, plus ` · via <manager>` when `manager` is set, is
+  ##    not the asker itself and is not already in it as `@<manager>` or
+  ##    `:<manager>`;
+  ## 2. `native_question.host:window` (either alone when only one is set),
+  ##    plus ` (<pane_id>)`;
+  ## 3. `submitted_from · <first 8 of ah_session_id>`, or `session <8>` alone;
+  ## 4. `manager`; 5. `submitted_from`; 6. "" (nothing to show).
+  let asker = originField(r.asker)
+  let manager = originField(r.manager)
+  let sid = originField(r.ahSessionId)
+  let sub = originField(r.submittedFrom)
+  let pane = originField(r.nativePaneId)
+  let where = r.nativeWhere
+  if asker.len > 0:
+    result = asker
+    if pane.len > 0 and not asker.hasToken(pane):
+      result.add " (" & pane & ")"
+    if manager.len > 0 and manager != asker and not asker.hasToken("@" & manager) and
+       not asker.hasToken(":" & manager):
+      result.add " · via " & manager
+  elif where.len > 0:
+    result = where
+    if pane.len > 0: result.add " (" & pane & ")"
+  elif sid.len > 0:
+    result = (if sub.len > 0: sub & " · " else: "session ") & shortSessionId(sid)
+  elif manager.len > 0:
+    result = manager
+  else:
+    result = sub
+
+proc originDetail*(r: Request): string =
+  ## Every origin field that is set, in full, for a tooltip: `From: <asker>`
+  ## (else the native `host:window`), `Pane`, `Manager`, `Session` (the whole
+  ## `ah_session_id`) and `Host` (`submitted_from`, when it says something the
+  ## others do not), joined with ` · `. "" when none is set.
+  let asker = originField(r.asker)
+  let src = if asker.len > 0: asker else: r.nativeWhere
+  let manager = originField(r.manager)
+  let sid = originField(r.ahSessionId)
+  let sub = originField(r.submittedFrom)
+  let pane = originField(r.nativePaneId)
+  var parts: seq[string] = @[]
+  if src.len > 0: parts.add "From: " & src
+  if pane.len > 0: parts.add "Pane: " & pane
+  if manager.len > 0: parts.add "Manager: " & manager
+  if sid.len > 0: parts.add "Session: " & sid
+  if sub.len > 0 and sub != src and sub != originField(r.nativeHost) and
+     not src.startsWith(sub & ":"):
+    parts.add "Host: " & sub
+  parts.join(" · ")
+
+proc originJson*(r: Request): JsonNode =
+  ## The `origin` object of the surfaces' JSON (spec §5.2).
+  %*{"label": r.originLabel, "detail": r.originDetail,
+     "asker": originField(r.asker), "manager": originField(r.manager),
+     "ah_session_id": originField(r.ahSessionId),
+     "host": originField(r.nativeHost), "window": originField(r.nativeWindow),
+     "pane_id": originField(r.nativePaneId), "submitted_from": originField(r.submittedFrom)}
+
+proc addOrigin*(j: JsonNode; r: Request) =
+  ## `asker`, `manager`, `ah_session_id` and `origin` on a question's JSON:
+  ## the same four fields wherever a surface reads a question (FHA-AREQ25).
+  j["asker"] = %r.asker
+  j["manager"] = %r.manager
+  j["ah_session_id"] = %r.ahSessionId
+  j["origin"] = r.originJson
+
 proc parseRequest*(text, dirName: string): Request =
   ## Parse and check a `request.json`. Raises `StoreError` naming the
   ## problem.
@@ -333,6 +473,7 @@ proc parseRequest*(text, dirName: string): Request =
   result.asker = j.str("asker")
   result.manager = j.str("manager")
   result.ahSessionId = j.str("ah_session_id")
+  parseOriginFields(j, result)
   result.revision = 1
   if j.hasKey("revision") and j["revision"].kind == JInt: result.revision = int(j["revision"].num)
   result.updatedAt = j.str("updated_at")

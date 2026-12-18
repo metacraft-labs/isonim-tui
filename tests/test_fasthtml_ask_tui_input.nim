@@ -120,8 +120,12 @@ proc setup(name: string; rows = 26; cols = 100; second = false):
   let clock = newFakeClock()
   let core = newAskCore(initStore(dir), 3, nil, clock.fn)
   core.rescan()
-  let t = newAskTui(newTerminalTestHarness(cols, rows), core, "http://example.test/t/abc/", dir)
+  # One row more than asked for: the fixtures name their session, so row 2 is
+  # the origin row (FHA-AREQ25) and the body keeps the height these cases were
+  # measured at.
+  let t = newAskTui(newTerminalTestHarness(cols, rows + 1), core, "http://example.test/t/abc/", dir)
   t.paint()
+  doAssert t.screenText[2].startsWith(" From host-a:window-1"), t.screenText[2]
   (dir, core, t, clock)
 
 template pickEachRadio(t: AskTui) =
@@ -149,7 +153,7 @@ suite "FHA-M7: mouse clicks hit the control drawn under them":
   test "radio options at scrollTop 0":
     let (_, _, t, _) = setup("click-radio-top", rows = 40)
     check t.scrollTop == 0
-    check t.bodyTop == 2
+    check t.bodyTop == 3                                  # below the origin row
     t.pickEachRadio()
 
   test "radio options when scrolled down (scrollTop > 0), by wheel and by offset":
@@ -166,16 +170,16 @@ suite "FHA-M7: mouse clicks hit the control drawn under them":
     # clicks, and the first row of the page is off screen.
     check not t.anyRow("The release train leaves")
 
-  test "radio options with the error row visible (the body starts on row 3)":
+  test "radio options with the error row visible (the body starts on row 4)":
     let (_, core, t, _) = setup("click-radio-banner", rows = 30, second = true)
     t.press("s", {modCtrl})                               # hold q-000, move to q-001
     check core.isHeld("q-000")
     check core.current == "q-001"
-    check t.bodyTop == 2                                  # no Undo banner (FHA-AREQ14)
+    check t.bodyTop == 3                                  # no Undo banner (FHA-AREQ14)
     core.sayError("a background failure")                 # the error row (FHA-AREQ15)
     t.paint()
-    check t.bodyTop == 3
-    check "a background failure" in t.screenText[2]
+    check t.bodyTop == 4                                  # under the origin row
+    check "a background failure" in t.screenText[3]
     t.pickEachRadio()
     t.wheel(down = true)
     check t.scrollTop > 0
@@ -277,17 +281,17 @@ suite "FHA-M7: mouse clicks hit the control drawn under them":
     check not t.anyRow("Undo")                            # no Undo button (FHA-AREQ14)
     t.press("z", {modCtrl})                               # the quiet shortcut
     check not core.isHeld("q-000")
-    check t.bodyTop == 2
-    # The error row's Dismiss, at its own cells only.
+    check t.bodyTop == 3
+    # The error row's Dismiss (under the origin row), at its own cells only.
     core.sayError("hook failed")
     t.paint()
-    let dismiss = t.colOf(2, "[ Dismiss ^E ]")
+    let dismiss = t.colOf(3, "[ Dismiss ^E ]")
     check dismiss > 0
-    t.click(2, dismiss - 2)                               # beside it: nothing
-    check t.bodyTop == 3
-    t.click(2, dismiss + 3)
+    t.click(3, dismiss - 2)                               # beside it: nothing
+    check t.bodyTop == 4
+    t.click(3, dismiss + 3)
     t.paint()
-    check t.bodyTop == 2
+    check t.bodyTop == 3
     # Cancel send on the held question's own screen.
     t.press("s", {modCtrl})
     t.press("p", {modCtrl})

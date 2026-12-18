@@ -6,6 +6,17 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` (FHA-M20, FHA-AREQ25): every surface says which session a
+  question comes from. The terminal and `fasthtml-ask client` show
+  `From <session>` in bold bright cyan on the row under the title (with the
+  short session id and `type · id`), the browser a teal **From …** pill beside
+  the title (the full session id, pane and manager in its tooltip; on a phone
+  on top of the bar), for pending, held, answered, withdrawn and triage
+  questions alike. The label comes from `asker`, `native_question.pane_id`,
+  `manager`, `native_question.host`/`window`, `submitted_from` and
+  `ah_session_id`, and is carried as `origin` in `/api/state`,
+  `/api/questions/<id>` and `/api/question/<id>`; a question naming none of
+  them shows nothing.
 - `fasthtml-ask` (FHA-M19): a blocking native question has no banner and takes
   no messages (FHA-AREQ20). The browser's priority selector reads **Blocking**,
   locked; the comment strip, **Send message** and the thread are gone there

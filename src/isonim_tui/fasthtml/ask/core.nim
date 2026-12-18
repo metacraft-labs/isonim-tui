@@ -745,6 +745,7 @@ proc questionDetailJson*(c: AskCore; q: Question): JsonNode =
               "comments": q.commentsJson, "choice_fields": %q.choiceFields,
               "other_fields": q.otherFieldsJson}
   c.addPriority(result, q)
+  result.addOrigin(q.request)         # FHA-AREQ25
   if c.held.hasKey(q.id):
     result["draft"] = %*{"values": c.held[q.id].values, "comment": c.held[q.id].comment}
   elif c.drafts.hasKey(q.id):
@@ -824,6 +825,7 @@ proc stateJson*(c: AskCore): JsonNode =
               "comments_key": q.commentsKey,
               "draft_epoch": (if c.drafts.hasKey(q.id): c.drafts[q.id].epoch else: 0)}
     c.addPriority(e, q)
+    e.addOrigin(q.request)            # FHA-AREQ25
     qs.add e
   let held = c.heldJson
   var cur: JsonNode = newJNull()

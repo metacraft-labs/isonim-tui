@@ -195,6 +195,22 @@
 // falsifying_mutation: in shell.html make trusted() ignore `scripted` —
 //   the scripted page's frame gets "allow-scripts allow-same-origin".
 //
+// FHA-M20 (a twelfth app; FHA-AREQ25), 1000x760 then a 390x844 phone: the
+// top bar's #origin pill reads "From <label>" beside the title, its tooltip
+// the full session id, pane and manager, its aria-label naming the session,
+// selectable, in its own teal colours; still there beside a 180-character
+// title; following Next, Prev and Go to; on an answered question opened by
+// Go to; cut with "…" on a very long label; hidden on a question with no
+// origin metadata (negative control); on the phone at the top of the bar,
+// the whole width, wrapped, with no sideways scrolling.
+// falsifying_mutation: in shell.html make renderOrigin() always hide the
+//   pill (`el.hidden = true`) — "#origin reads From <label>" times out.
+// falsifying_mutation: in lookup.recordJson drop `result.addOrigin(req)` —
+//   "#origin on an answered question opened by Go to" times out.
+// falsifying_mutation: drop the phone query's #origin rule (shell.html) —
+//   "the pill on top, the whole width" fails (the pill keeps its desktop
+//   width beside the title).
+//
 // The CDP client: a tab whose renderer is killed (chrome://kill) fails the call waiting on it
 // at once (not after its 30 s deadline), while another tab's call in flight
 // is answered.
@@ -1829,6 +1845,134 @@ try {
   assert.equal(await evaluate(`document.getElementById('frame').getAttribute('sandbox')`, tab11), "allow-scripts allow-same-origin");
   ok("FHA-M18: a page's own inline script runs; the shell frames a scripted page without allow-same-origin");
   await stopApp(a11);
+
+  // --- FHA-M20 (FHA-AREQ25): where a question comes from -------------------
+  const state12 = join(root, "state12");
+  const q12 = (id, title, at, extra, sub = "queue") => {
+    const dir = join(state12, sub, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "custom_form", created_at: at,
+      html_entry: "index.html", ...extra }));
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>" + title.slice(0, 40) + "</h1><form class=ah-stack>" +
+      "<label for=n>Note</label><input id=n type=text name=note value=''>" +
+      "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  };
+  const sid12 = "5f3e9a2c-1111-2222-3333-444455556666";
+  const longTitle12 = "A very long question title that keeps going " + "and going ".repeat(14).trim();
+  assert.equal(longTitle12.length >= 180, true);
+  const longAsker12 = "host-with-a-rather-long-name:" + "w".repeat(110) + "@lead-mgr";
+  q12("q-c01", "Origin one", "2026-12-18T09:00:00Z", { asker: "host-a:window-1", manager: "manager-x",
+    ah_session_id: sid12, submitted_from: "host-a",
+    native_question: { host: "host-a", window: "window-1", pane_id: "%7", source: "tmux" } });
+  q12("q-c02", longTitle12, "2026-12-18T09:01:00Z", { asker: "host-b:fix-cache@lead-mgr", manager: "lead-mgr",
+    ah_session_id: "a1b2c3d4e5f60718" });
+  q12("q-c03", "No origin", "2026-12-18T09:02:00Z", {});
+  q12("q-c05", "Long origin", "2026-12-18T09:05:00Z", { asker: longAsker12, manager: "lead-mgr" });
+  q12("q-c04", "Answered one", "2026-12-18T08:00:00Z", {
+    native_question: { host: "host-c", window: "review-2", pane_id: "%31" } });
+  mkdirSync(join(state12, "answers"), { recursive: true });
+  writeFileSync(join(state12, "answers", "q-c04.json"), JSON.stringify({ id: "q-c04",
+    answered_at: "2026-12-18T08:05:00.000Z", surface: "web", response: { note: "done" }, values: { note: "done" },
+    comment: "", revision: 1 }));
+  // Vacuity guard: the fixtures name their sessions on disk (and q-c03 nothing).
+  const disk12 = (id) => JSON.parse(readFileSync(join(state12, "queue", id, "request.json"), "utf8"));
+  assert.ok(disk12("q-c01").asker && disk12("q-c01").manager && disk12("q-c01").ah_session_id &&
+    disk12("q-c01").native_question.pane_id);
+  assert.ok(!disk12("q-c03").asker && !disk12("q-c03").manager && !disk12("q-c03").ah_session_id);
+  const a12 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state12,
+    "--undo-window-secs", "30"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a12);
+  const url12 = await firstLine(a12.stdout, /(http:\/\/\S+)/, 10000);
+  const tab12 = await newTab();
+  await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false }, tab12);
+  const origin12 = () => evaluate(`(() => { const o = document.getElementById('origin'), t = document.getElementById('title');
+    const r = o.getBoundingClientRect(), tr = t.getBoundingClientRect(), b = document.getElementById('bar').getBoundingClientRect();
+    const cs = getComputedStyle(o), ts = getComputedStyle(t);
+    return { hidden: o.hidden, text: o.textContent, tip: o.title, aria: o.getAttribute('aria-label'),
+      w: r.width, h: r.height, left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+      inView: r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight,
+      shown: o.offsetParent !== null, next: o.nextElementSibling === t, inBar: document.getElementById('bar').contains(o),
+      select: cs.userSelect || cs.webkitUserSelect, color: cs.color, border: cs.borderTopColor, bg: cs.backgroundColor,
+      titleColor: ts.color, titleText: t.textContent, titleTop: tr.top, titleLeft: tr.left, titleW: tr.width,
+      barTop: b.top, barLeft: b.left, barW: b.width, clipped: o.scrollWidth > o.clientWidth,
+      vw: window.innerWidth, sw: document.documentElement.scrollWidth }; })()`, tab12);
+  const showsOrigin12 = (title, label) => waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title)} &&
+    document.getElementById('origin').textContent === ${JSON.stringify(label === null ? "" : "From " + label)} &&
+    document.getElementById('origin').hidden === ${label === null}`, "#origin for " + title + ": " + label, 8000, tab12);
+  const label1 = "host-a:window-1 (%7) · via manager-x";
+  await send("Page.navigate", { url: url12 + "?q=q-c01" }, tab12);
+  await showsOrigin12("Origin one", label1);
+  let O = await origin12();
+  assert.ok(O.inView && O.shown && O.inBar && O.next, "visible beside the title: " + JSON.stringify(O));
+  assert.equal(O.text, "From " + label1);
+  assert.equal(O.aria, "Originating session: " + label1);
+  for (const part of [sid12, "manager-x", "%7", "host-a:window-1"]) assert.ok(O.tip.includes(part), "tooltip " + O.tip);
+  assert.equal(O.select, "text");
+  // Its own colours: a teal border, unlike the title's text and the priority colours.
+  assert.match(O.border, /^rgb\((34, 184, 207|16, 152, 173)\)$/, O.border);
+  assert.notEqual(O.color, O.titleColor);
+  // The data the pill shows is the state's own origin object.
+  const st12 = await (await fetch(url12 + "api/questions/q-c01")).json();
+  assert.equal(st12.origin.label, label1);
+  ok("FHA-M20: #origin reads From <label> beside the title, with the session id, pane and manager in its tooltip, selectable, in teal");
+
+  await evaluate(`(document.getElementById('next').click(), true)`, tab12);
+  await showsOrigin12(longTitle12, "host-b:fix-cache@lead-mgr");
+  O = await origin12();
+  assert.ok(O.inView && O.w > 0, "still visible beside a 180-character title: " + JSON.stringify(O));
+  assert.ok(O.right <= O.titleLeft + 1 || O.bottom <= O.titleTop + 1, "not under the title: " + JSON.stringify(O));
+  assert.equal(O.clipped, false);
+  assert.ok(O.sw <= O.vw, "no sideways scroll: " + JSON.stringify(O));
+  ok("FHA-M20: Next updates the pill, still whole (" + Math.round(O.w) + " px) beside a " + longTitle12.length + "-character title");
+
+  await evaluate(`(document.getElementById('next').click(), true)`, tab12);
+  await showsOrigin12("No origin", null);
+  O = await origin12();
+  assert.equal(O.hidden, true);
+  assert.equal(O.shown, false);
+  assert.equal(O.w, 0);
+  ok("FHA-M20: negative control: a question with no origin metadata has no pill (hidden)");
+
+  await evaluate(`(document.getElementById('prev').click(), true)`, tab12);
+  await showsOrigin12(longTitle12, "host-b:fix-cache@lead-mgr");
+  await evaluate(`(document.getElementById('goto-id').value = 'q-c01', document.getElementById('goto').requestSubmit(), true)`, tab12);
+  await showsOrigin12("Origin one", label1);
+  ok("FHA-M20: Prev and Go to update the pill");
+
+  await evaluate(`(document.getElementById('goto-id').value = 'q-c04', document.getElementById('goto').requestSubmit(), true)`, tab12);
+  await waitFor(`/ALREADY ANSWERED/.test(document.getElementById('record-banner').textContent) &&
+    document.getElementById('origin').textContent === 'From host-c:review-2 (%31)'`,
+    "#origin on an answered question opened by Go to", 8000, tab12);
+  O = await origin12();
+  assert.ok(O.inView && !O.hidden, JSON.stringify(O));
+  assert.equal(O.titleText, "Answered one");
+  ok("FHA-M20: #origin on an answered question opened by Go to (From host-c:review-2 (%31))");
+
+  await evaluate(`(document.getElementById('goto-id').value = 'q-c05', document.getElementById('goto').requestSubmit(), true)`, tab12);
+  await showsOrigin12("Long origin", longAsker12);
+  O = await origin12();
+  assert.ok(O.inView && O.clipped && O.right <= O.vw, "a long label ends in … inside the bar: " + JSON.stringify(O));
+  assert.equal(O.tip.includes(longAsker12), true);
+  assert.ok(O.sw <= O.vw, "no sideways scroll: " + JSON.stringify(O));
+  ok("FHA-M20: a very long label is cut with … inside the bar, whole in its tooltip");
+
+  // The phone: on top of the bar, the whole width, wrapped, no sideways scroll.
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }, tab12);
+  for (const [id, title, label] of [["q-c01", "Origin one", label1], ["q-c02", longTitle12, "host-b:fix-cache@lead-mgr"],
+                                    ["q-c05", "Long origin", longAsker12]]) {
+    await send("Page.navigate", { url: url12 + "?q=" + id }, tab12);
+    await showsOrigin12(title, label);
+    await sleep(200);
+    O = await origin12();
+    assert.equal(O.vw, 390);
+    assert.ok(O.inView && O.shown, "visible on the phone: " + JSON.stringify(O));
+    assert.ok(O.top <= O.titleTop && O.top - O.barTop < 16, "the pill on top: " + JSON.stringify(O));
+    assert.ok(O.w >= O.barW - 24, "the pill on top, the whole width: " + JSON.stringify(O));
+    assert.equal(O.clipped, false);
+    assert.ok(O.sw <= O.vw, "no sideways scroll on the phone: " + JSON.stringify(O));
+  }
+  ok("FHA-M20: on a 390x844 phone the pill is on top of the bar, the whole width, wrapped, with no sideways scroll");
+  await stopApp(a12);
 
   console.log(`${passed} passed`);
 } catch (e) {

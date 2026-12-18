@@ -605,6 +605,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_fasthtml_ask_client"),
   spec("test_fasthtml_ask_sse_tick"),
   spec("test_fasthtml_ask_blocking_ui"),
+  # FHA-M20 (FHA-AREQ25): the originating session in the JSON, the terminal
+  # and a client pane. Serves on a loopback port.
+  spec("test_fasthtml_ask_origin"),
   # FHA-M18 (FHA-AREQ24): a client built without add-ons shows media and SVG
   # as cards (it reads its own binary and its nimcache listing); the add-ons
   # draw SVG with libresvg (RESVG_LIB_PATH, the dev shell's), play through a
