@@ -2,10 +2,12 @@
 // that has only a loopback interface (isonim-pm spec/FastHTML-Ask.md §11,
 // "Running the browser suite").
 //
-// Why: on a CI host whose interfaces change all the time (container veths
-// coming and going), headless Chromium in the host's namespace never finished
-// loading even http://127.0.0.1, while in a loopback-only namespace it loads
-// at once. The suite only ever talks to 127.0.0.1, so it loses nothing.
+// Why: on one CI host (bare-002) headless Chromium in the host's namespace
+// never finished loading even http://127.0.0.1, for a reason not yet known
+// (isonim-pm issues/2026-12-18-headless-chromium-never-finishes-a-load-in-
+// bare-002s-host-network-namespace.md), while in a loopback-only namespace it
+// loads at once. Whatever the host's network does, the suite should not
+// depend on it, and it only ever talks to 127.0.0.1, so it loses nothing.
 //
 // How (Linux): the suite re-executes itself under
 // `unshare --user --map-root-user --net` (unshare(1), util-linux:
