@@ -96,7 +96,9 @@ withdrawn or does not exist, says so. Nothing moves in the app's terminal or
 in any browser tab. q (outside a text field) or Ctrl+Q closes it; the app
 keeps running.
 
-  --question ID   the question (q-...)
+  --question ID   the question: its id (q-...), its URL, or any part of its id
+                  that only it has (e.g. 2230a1); when several questions
+                  match, they are listed on stderr and the exit status is 2
   --dir DIR       the app's state directory: its `url` file names the app,
                   and it is read directly (read-only) while the app is away
                   (default $FASTHTML_ASK_DIR, else $XDG_STATE_HOME/fasthtml-ask)

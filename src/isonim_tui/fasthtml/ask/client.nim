@@ -46,15 +46,13 @@
 ## running, and a send still held there is still sent when its window ends.
 
 import std/[asyncdispatch, asyncnet, httpclient, json, os, options, posix, strutils,
-            tables, times, uri, sets]
-from std/unicode import runes, `$`
+            tables, uri]
 import ../../drivers/posix_driver
 import ../../events
 import ../../testing/harness
-import ../../text/width
 from nim_termctl/posix_backend import terminalSize
 import ../layout, ../graphics, ../capabilities
-import ./store, ./core, ./question, ./lookup, ./tui
+import ./store, ./core, ./question, ./lookup, ./tui, ./record_card
 
 type
   ClientOptions* = object
@@ -99,67 +97,12 @@ const
   RetrySecs = 2.0
   DeliveryPollSecs = 2.0
   DeliveryPollWindow = 120.0
-  AnsweredBg = "#1f6b35"
-  WithdrawnBg = "#7a5a12"
-  NotFoundBg = "#a3283a"
   OfflineBg = "#5c4a1e"
   Muted = "bright_black"
 
 # ----------------------------------------------------------------------------
 # Small helpers
 # ----------------------------------------------------------------------------
-
-proc localTime*(ts: string): string =
-  ## An RFC 3339 time as local `yyyy-MM-dd HH:mm`; the text itself when it
-  ## cannot be read.
-  if ts.len < 19: return ts
-  var s = ts
-  let dot = s.find('.', 19)
-  if dot == 19:
-    var e = dot + 1
-    while e < s.len and s[e] in Digits: inc e
-    s = s[0 ..< dot] & s[e .. ^1]
-  if s.endsWith("Z"): s = s[0 ..< ^1] & "+00:00"
-  try:
-    let t = parse(s, "yyyy-MM-dd'T'HH:mm:sszzz")
-    t.toTime.local.format("yyyy-MM-dd HH:mm")
-  except CatchableError:
-    ts
-
-proc jstr(j: JsonNode; k: string): string =
-  if j != nil and j.kind == JObject and j.hasKey(k) and j[k].kind == JString: j[k].str else: ""
-
-proc valueText(v: JsonNode): string =
-  ## A recorded value as the card shows it.
-  if v == nil: return ""
-  case v.kind
-  of JString: v.str
-  of JNull: ""
-  of JBool: (if v.bval: "yes" else: "no")
-  of JInt, JFloat: $v
-  of JArray:
-    var parts: seq[string] = @[]
-    for e in v: parts.add valueText(e)
-    parts.join(", ")
-  of JObject: $v
-
-proc wrapText(text: string; width: int): seq[string] =
-  ## `text` cut into rows of at most `width` cells (paragraphs kept).
-  let w = max(8, width)
-  for para in text.replace("\t", "    ").splitLines:
-    var row = ""
-    var used = 0
-    for ch in para.runes:
-      let s = $ch
-      let cw = displayWidth(s)
-      if used + cw > w:
-        result.add row
-        row = ""
-        used = 0
-      row.add s
-      used += cw
-    result.add row
-  if result.len == 0: result.add ""
 
 proc baseUrl(u: string): string =
   result = u.strip
@@ -174,27 +117,31 @@ type HttpResult = object
   body: string
   err: string
 
-proc request(c: AskClient; path: string; meth = HttpGet; body: JsonNode = nil): HttpResult =
-  ## A request to the app, waited for (at most `requestTimeoutMs`). The
+proc httpRequest(base, path: string; meth = HttpGet; body: JsonNode = nil;
+                 timeoutMs = 5000): HttpResult =
+  ## A request to the app at `base`, waited for (at most `timeoutMs`). The
   ## loop's dispatcher runs meanwhile, so an app on the same loop (tests)
   ## answers it.
-  if c.url.len == 0: return HttpResult(err: "no URL for the questions app")
+  if base.len == 0: return HttpResult(err: "no URL for the questions app")
   let client = newAsyncHttpClient(maxRedirects = 0)
   defer: client.close()
   proc go(): Future[HttpResult] {.async.} =
-    let r = await client.request(c.url & path, httpMethod = meth,
+    let r = await client.request(base & path, httpMethod = meth,
                                  body = (if body != nil: $body else: ""),
                                  headers = newHttpHeaders({"Content-Type": "application/json"}))
     let b = await r.body
     return HttpResult(code: r.code.int, body: b)
   let f = go()
   try:
-    if not waitFor f.withTimeout(c.requestTimeoutMs):
-      return HttpResult(err: "no answer in " & $(c.requestTimeoutMs div 1000) & " s")
+    if not waitFor f.withTimeout(timeoutMs):
+      return HttpResult(err: "no answer in " & $(timeoutMs div 1000) & " s")
     if f.failed: return HttpResult(err: f.readError.msg)
     result = f.read
   except CatchableError as e:
     result = HttpResult(err: e.msg)
+
+proc request(c: AskClient; path: string; meth = HttpGet; body: JsonNode = nil): HttpResult =
+  httpRequest(c.url, path, meth, body, c.requestTimeoutMs)
 
 proc jsonOf(r: HttpResult): JsonNode =
   try:
@@ -268,65 +215,7 @@ proc loadContent(c: AskClient; rec: JsonNode): Question =
 # What the pane shows
 # ----------------------------------------------------------------------------
 
-proc banner(text: string; bg: string): Line =
-  @[Seg(text: " " & text & " ", style: TextStyle(bg: bg, fg: "bright_white", bold: true))]
-
-proc fullBanner(c: AskClient; text, bg: string): Line =
-  let w = max(10, c.view.h.cols)
-  var t = " " & text
-  if displayWidth(t) < w: t.add spaces(w - displayWidth(t))
-  @[Seg(text: t, style: TextStyle(bg: bg, fg: "bright_white", bold: true))]
-
-proc cardLines(c: AskClient; title: string; rows: seq[(string, string)]): seq[Line] =
-  ## A framed card: `┏━ title`, one `┃ label  value` row per value (wrapped),
-  ## `┗━`.
-  let w = max(30, c.view.h.cols - 2)
-  let frame = TextStyle(fg: "bright_green", bold: true)
-  result.add @[Seg(text: " ┏━ ", style: frame), Seg(text: title, style: TextStyle(fg: "bright_white", bold: true)),
-               Seg(text: " " & repeat("━", max(2, w - displayWidth(title) - 5)), style: frame)]
-  var labelW = 0
-  for (l, _) in rows: labelW = max(labelW, displayWidth(l))
-  for (label, value) in rows:
-    let shown = if value.strip.len > 0: value else: "—"
-    let lines = wrapText(shown, w - labelW - 6)
-    for i, l in lines:
-      let lab = if i == 0: label & spaces(labelW - displayWidth(label)) else: spaces(labelW)
-      result.add @[Seg(text: " ┃ ", style: frame), Seg(text: lab, style: TextStyle(fg: Muted, bold: true)),
-                   Seg(text: "  " & l, style: TextStyle(fg: "bright_white"))]
-  result.add @[Seg(text: " ┗" & repeat("━", max(2, w - 2)), style: frame)]
-  result.add @[]
-
-proc answerRows(rec: JsonNode): seq[(string, string)] =
-  ## The Recorded Answer card's rows: the choice, the other answer, the
-  ## comments, any other field, then who, when and the delivery.
-  let a = rec{"answer"}
-  let resp = if a != nil and a.kind == JObject: a{"response"} else: nil
-  var seen = initHashSet[string]()
-  if resp != nil and resp.kind == JObject:
-    for (key, label) in [("answer", "Choice"), ("selectedOptions", "Choice"), ("text", "Answer"),
-                         ("confirmed", "Confirmed"), ("acknowledged", "Acknowledged"),
-                         ("answer_other", "Other answer"), ("comment", "Page comment")]:
-      if resp.hasKey(key):
-        result.add (label, valueText(resp[key]))
-        seen.incl key
-    for k, v in resp:
-      if k notin seen: result.add (k, valueText(v))
-  elif resp != nil and resp.kind != JNull:
-    result.add ("Answer", valueText(resp))
-  let comment = if a != nil and a.kind == JObject: a{"comment"}.getStr else: ""
-  if comment.strip.len > 0: result.add ("Comment", comment)
-  if result.len == 0: result.add ("Answer", "(no answer recorded)")
-  var who = rec.jstr("surface")
-  if rec.jstr("answered_by").len > 0: who = rec.jstr("answered_by") & (if who.len > 0: " · " & who else: "")
-  result.add ("Answered", localTime(rec.jstr("answered_at")) & (if who.len > 0: "  (" & who & ")" else: ""))
-  let d = rec{"delivery"}
-  if d != nil and d.kind == JObject:
-    let st = d.jstr("status")
-    let text = case st
-               of "delivered": "✓ delivered " & localTime(d.jstr("at"))
-               of "failed": "⚠ FAILED " & localTime(d.jstr("at"))
-               else: "not recorded yet"
-    result.add ("Delivery", text & (if d.jstr("detail").len > 0: " — " & d.jstr("detail") else: ""))
+proc fullBanner(c: AskClient; text, bg: string): Line = fullBanner(text, bg, c.view.h.cols)
 
 proc setOverrides(c: AskClient; rec: JsonNode; q: Question) =
   ## The mirror ranks nothing, but the title row shows the session's
@@ -388,37 +277,15 @@ proc applyRecord*(c: AskClient; rec: JsonNode) =
         if d != nil and d.kind == JObject and d.hasKey("epoch"):
           c.core.drafts[c.id] = Draft(values: d{"values"}, comment: d{"comment"}.getStr,
                                       epoch: d{"epoch"}.getInt)
-  of "answered":
-    let mine = c.sentHere
-    let surface = rec.jstr("surface")
-    let head = (if mine: "✓ ANSWERED from this pane" else: "✓ ALREADY ANSWERED") & " · " &
-               localTime(rec.jstr("answered_at")) & (if surface.len > 0: " (" & surface & ")" else: "")
-    lk.banner = c.fullBanner(head, AnsweredBg)
-    lk.lead = c.cardLines("Recorded Answer", answerRows(rec))
+  of "answered", "withdrawn", "triage":
+    let rv = recordView(rec, c.view.h.cols, mine = c.sentHere, hasPage = q != nil)
+    lk.banner = rv.banner
+    lk.lead = rv.lead
+    lk.values = rv.values
+    lk.readOnlyWhy = rv.why
     let d = rec{"delivery"}
-    if d != nil and d.jstr("status") == "failed" and prev == "pending":
+    if c.status == "answered" and d != nil and d.jstr("status") == "failed" and prev == "pending":
       c.core.sayError("The answer to " & c.id & " is written, but its delivery failed: " & d.jstr("detail"))
-    let a = rec{"answer"}
-    if a != nil and a.kind == JObject:
-      lk.values = (if a{"values"} != nil and a["values"].kind == JObject: a["values"]
-                   elif a{"response"} != nil and a["response"].kind == JObject: a["response"]
-                   else: nil)
-    lk.readOnlyWhy = "This question is already answered; the recorded answer is above."
-    if q != nil:
-      lk.lead.add plainLine(" The question, as it was answered:", TextStyle(fg: Muted, bold: true))
-      lk.lead.add @[]
-  of "withdrawn":
-    lk.banner = c.fullBanner("⊘ WITHDRAWN" & (if rec.jstr("withdrawn_at").len > 0:
-                               " · " & localTime(rec.jstr("withdrawn_at")) else: "") &
-                             " — its asker took it back; nothing can be sent", WithdrawnBg)
-    var rows = @[("Withdrawn", localTime(rec.jstr("withdrawn_at")))]
-    if rec.jstr("withdrawn_note").len > 0: rows.add ("Note", rec.jstr("withdrawn_note"))
-    if rec.jstr("asker").len > 0: rows.add ("Asker", rec.jstr("asker"))
-    lk.lead = c.cardLines("Withdrawn", rows)
-    lk.readOnlyWhy = "This question was withdrawn by its asker; nothing can be sent."
-  of "triage":
-    lk.banner = c.fullBanner("IN TRIAGE — with its manager, not in the operator's queue", WithdrawnBg)
-    lk.readOnlyWhy = "This question is with its manager (triage), not in your queue."
   else:
     lk.banner = c.fullBanner("✗ QUESTION NOT FOUND: " & c.id, NotFoundBg)
     lk.lead = @[plainLine("")]
@@ -665,6 +532,70 @@ proc remoteFor(c: AskClient): AskRemote =
       c.core.sayError(msg)
       PriorityResult(status: (if r.code == 404: psUnknownQuestion elif r.code == 409: psNoSession
                               elif r.code == 400: psBadLevel else: psWriteFailed), message: msg))
+
+# ----------------------------------------------------------------------------
+# A partial id on the command line (FHA-AREQ26)
+# ----------------------------------------------------------------------------
+
+type
+  ClientIdResolution* = object
+    id*: string                  ## the question to open ("" when ambiguous or invalid)
+    query*: string               ## the id, or part of one, the argument names
+    problem*: string             ## not an id at all
+    candidates*: seq[ResolveMatch]  ## more than one question matches: these (at most 20)
+    total*: int                  ## how many match
+    fromApp*: bool               ## the app answered (else `<dir>` was read)
+
+proc matchFromJson(j: JsonNode): ResolveMatch =
+  ResolveMatch(id: jstr(j, "id"), status: jstr(j, "status"), title: jstr(j, "title"),
+               originLabel: jstr(j, "origin_label"), createdAt: jstr(j, "created_at"),
+               updatedAt: jstr(j, "updated_at"), effectivePriority: jstr(j, "effective_priority"))
+
+proc resolveClientId*(opts: ClientOptions; timeoutMs = 5000): ClientIdResolution =
+  ## What `fasthtml-ask client <id-or-partial>` opens: the one question the
+  ## argument names — a whole id, a URL, or any part of an id (`2230a1`) —
+  ## asked of the app (`GET api/questions/resolve`), else read from `<dir>`.
+  ## A part no question has is opened as given (the pane says it is not
+  ## found); a part several questions share is `candidates`.
+  let (q, _) = idQuery(opts.id)
+  result.query = q
+  if not isValidId(q):
+    result.problem = "not a question id: " & opts.id.strip
+    return
+  var base = baseUrl(opts.url)
+  if base.len == 0 and opts.dir.len > 0:
+    base = try: baseUrl(readFile(absolutePath(opts.dir) / "url").splitLines()[0])
+           except IOError, OSError, IndexDefect: ""
+  var matches: seq[ResolveMatch] = @[]
+  var exact = false
+  let r = httpRequest(base, "api/questions/resolve?q=" & encodeUrl(opts.id.strip, usePlus = false),
+                      timeoutMs = timeoutMs)
+  let j = r.jsonOf
+  if r.code == 200 and j != nil and j{"matches"} != nil and j["matches"].kind == JArray:
+    result.fromApp = true
+    exact = j{"exact"}.getBool
+    result.total = j{"total_matches"}.getInt
+    for m in j["matches"]: matches.add matchFromJson(m)
+  else:
+    let local = resolveQuestionId(Store(root: absolutePath(opts.dir)), opts.id)
+    exact = local.exact
+    result.total = local.total
+    matches = local.matches
+  if exact or result.total == 1 and matches.len == 1: result.id = matches[0].id
+  elif result.total == 0: result.id = q
+  else: result.candidates = matches
+
+proc ambiguityReport*(r: ClientIdResolution): string =
+  ## What `client` prints (to stderr, exit 2) when the part names several
+  ## questions: one line each, the id first.
+  result = r.query & " matches " & $r.total & " questions; name one of them:"
+  var w = 0
+  for m in r.candidates: w = max(w, m.id.len)
+  for m in r.candidates:
+    result.add "\n  " & m.id & spaces(w - m.id.len) & "  " & m.status &
+               spaces(max(0, 9 - m.status.len)) & "  " & m.title
+  if r.total > r.candidates.len:
+    result.add "\n  … and " & $(r.total - r.candidates.len) & " more"
 
 # ----------------------------------------------------------------------------
 # Construction and the loop
