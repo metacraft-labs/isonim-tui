@@ -70,17 +70,45 @@ text mode. A file link drawn in a picture opens the file when clicked.
   upload per picture). Works in tmux: the upload goes through tmux's
   passthrough, the cells are text.
 - `kitty-direct`: Kitty placements, made again when the view scrolls.
-- `sixel`: one Sixel per visible slice (in tmux when tmux has Sixel).
-- `iterm2`: one iTerm2 inline PNG per visible slice.
+- `sixel`: the visible slices as Sixel bands of whole rows (in tmux when tmux
+  has Sixel: tmux draws them, for each client that shows Sixel).
+- `iterm2`: one iTerm2 inline PNG per visible slice; in tmux sent as iTerm2's
+  multipart file (`MultipartFile`, 4 KB `FilePart`s, `FileEnd`).
 - `unicode` (octants), `sextant`, `halfblock`: 24-bit coloured block
   characters; no escape sequences, so they work anywhere.
 - `off`: the text renderer.
 
 `auto` uses a protocol the terminal is known to speak — Kitty or Ghostty
 (placeholders), iTerm2 or WezTerm (iTerm2 images), foot, mlterm or a `*sixel*`
-`TERM` (Sixel) — and the text renderer otherwise. Under tmux it looks at the
-client terminal (`#{client_termname}`) and turns on `allow-passthrough` for its
-own pane. The Unicode modes are only used when asked for: pictures of text at
+`TERM` (Sixel) — and the text renderer otherwise, and under mosh, which shows
+no picture escape.
+
+Under tmux, `TERM_PROGRAM`, `LC_TERMINAL` and `KITTY_WINDOW_ID` describe the
+terminal that started the tmux server, not the ones looking at it now, so
+`auto` reads the clients attached to its session instead (`list-clients`):
+
+- every client says it shows Sixel (`#{client_termfeatures}`, from its DA1
+  answer or `terminal-features`, e.g. `tmux*:sixel` for a nested tmux) and
+  this tmux has Sixel: Sixel, drawn by tmux for each client (split panes,
+  redraws, a nested tmux and several clients are tmux's job);
+- else every client is Kitty / Ghostty: Kitty placeholders; every client
+  iTerm2 / WezTerm: iTerm2 images;
+- any client run by `mosh-server`, no client attached, or a client that shows
+  no pictures: the text renderer, for everyone to read.
+
+A nested tmux client counts by its own tmux's clients (found as the tmux
+server among the client's parent processes): behind mosh it is text. While
+running, `auto` looks at the clients again every two seconds and after a
+resize, and redraws with the new mode when a client attached or left. It
+turns on `allow-passthrough` for its own pane when it sends Kitty or iTerm2
+escapes.
+
+tmux drops an escape sequence that has not ended five seconds after it began
+and prints the rest as text, and drops one longer than its
+`input-buffer-size`, so no picture escape the app writes is over 32 KB (a
+Sixel band of a single row excepted): a long picture is many short escapes.
+
+The Unicode modes are only used when asked for: pictures of text at
 two by four dots per cell are shapes rather than reading matter, and the
 sextant and octant characters need a font that has them.
 

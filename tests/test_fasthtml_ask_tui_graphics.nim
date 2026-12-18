@@ -20,6 +20,14 @@
 ##   widgets disappear and "the form under the pictures" fails.
 ## falsifying_mutation: leave the pixel width out of `rasterKey` — "resize"
 ##   fails (the old picture is reused at the new width).
+## falsifying_mutation (FHA-AREQ17, tmux): in `chooseTier`, read
+##   `TERM_PROGRAM` / `LC_TERMINAL` before `chooseUnderTmux` — the mosh and
+##   no-client cases pick iTerm2.
+## falsifying_mutation: make `showsSixel` skip a nested client's own
+##   clients — "nested tmux … text when one is mosh" fails (Sixel).
+## falsifying_mutation: in `overlayBytes`, send iTerm2 as one `iterm2Inline`
+##   under tmux — "no picture escape is long enough" fails (one escape far
+##   over `MaxEscapeBytes`, a `File=`).
 ## vacuity_guard: every escape check first asserts the picture exists and
 ##   is on screen; every "none" check is preceded by the same scanner
 ##   finding the sequence in a stream known to carry one.
@@ -161,6 +169,84 @@ template answerAfterSend(core: AskCore; clock: FakeClock; dir: string): JsonNode
   core.tick()
   parseFile(dir / "answers" / "q-001.json")
 
+const
+  SixelFeatures = "256,bpaste,clipboard,RGB,sixel,sync,title"
+  PlainFeatures = "bpaste,ccolour,clipboard,hyperlinks,cstyle,focus,RGB,title"
+
+proc underTmux(clients: seq[TmuxClient]; sixel = true; probed = true): GraphicsEnv =
+  ## Inside tmux, with the stale environment the server was started from:
+  ## an iTerm2 window, long gone.
+  GraphicsEnv(term: "tmux-256color", termProgram: "iTerm.app", lcTerminal: "iTerm2",
+              kittyWindowId: "", tmux: "/tmp/tmux-1/default,1,0", tmuxProbed: probed,
+              tmuxSixel: sixel, tmuxClients: clients)
+
+suite "FHA-AREQ17: the tier under tmux follows the attached clients":
+  let iterm = TmuxClient(pid: 10, termname: "xterm-256color", termtype: "iTerm2 3.6.1",
+                         features: SixelFeatures)
+  let mosh = TmuxClient(pid: 11, termname: "xterm-256color", features: PlainFeatures, mosh: true)
+  let nested = TmuxClient(pid: 12, termname: "tmux-256color", termtype: "tmux 3.8",
+                          features: SixelFeatures, nested: true)
+  let kitty = TmuxClient(pid: 13, termname: "xterm-kitty", termtype: "kitty(0.42.0)",
+                         features: PlainFeatures)
+
+  test "stale TERM_PROGRAM=iTerm.app with a mosh client: text":
+    check chooseTier(gmAuto, underTmux(@[mosh]))[0] == gtAsciiFallback
+    check "mosh" in chooseTier(gmAuto, underTmux(@[mosh]))[1]
+    # A Sixel client beside the mosh one: still text, for both to read it.
+    check chooseTier(gmAuto, underTmux(@[iterm, mosh]))[0] == gtAsciiFallback
+
+  test "a client with the sixel feature: native Sixel, never passthrough":
+    check chooseTier(gmAuto, underTmux(@[iterm])) == (gtSixelNative,
+          "auto: under tmux, which draws Sixel for each of its clients")
+    # A tmux built without Sixel cannot draw it: iTerm2's own images then.
+    check chooseTier(gmAuto, underTmux(@[iterm], sixel = false))[0] == gtITerm2Direct
+    # A client without the feature beside it: text.
+    let plain = TmuxClient(pid: 14, termname: "xterm-256color", features: PlainFeatures)
+    check chooseTier(gmAuto, underTmux(@[iterm, plain]))[0] == gtAsciiFallback
+    check chooseTier(gmAuto, underTmux(@[plain]))[0] == gtAsciiFallback
+
+  test "direct iTerm2 outside tmux: iTerm2 images":
+    check chooseTier(gmAuto, GraphicsEnv(term: "xterm-256color", termProgram: "iTerm.app",
+                                         lcTerminal: "iTerm2"))[0] == gtITerm2Direct
+
+  test "nested tmux: native Sixel when its own clients show it, text when one is mosh":
+    check chooseTier(gmAuto, underTmux(@[nested]))[0] == gtSixelNative     # outer not read
+    var viaITerm = nested
+    viaITerm.outerProbed = true
+    viaITerm.outer = @[iterm]
+    check chooseTier(gmAuto, underTmux(@[viaITerm]))[0] == gtSixelNative
+    var viaMosh = nested
+    viaMosh.outerProbed = true
+    viaMosh.outer = @[mosh]
+    check chooseTier(gmAuto, underTmux(@[viaMosh]))[0] == gtAsciiFallback
+    var detachedOuter = nested
+    detachedOuter.outerProbed = true
+    check chooseTier(gmAuto, underTmux(@[detachedOuter]))[0] == gtAsciiFallback
+    # A nested tmux never gets single-hop passthrough, whatever is behind it.
+    var nestedKitty = TmuxClient(pid: 15, termname: "tmux-256color", termtype: "tmux 3.8",
+                                 features: PlainFeatures, nested: true, outerProbed: true,
+                                 outer: @[kitty])
+    check chooseTier(gmAuto, underTmux(@[nestedKitty]))[0] == gtAsciiFallback
+    check chooseTier(gmAuto, underTmux(@[viaITerm], sixel = false))[0] == gtAsciiFallback
+
+  test "Kitty clients: placeholders; no client, or tmux unreadable: text":
+    check chooseTier(gmAuto, underTmux(@[kitty]))[0] == gtKittyPlaceholder
+    check chooseTier(gmAuto, underTmux(@[]))[0] == gtAsciiFallback
+    check chooseTier(gmAuto, underTmux(@[iterm], probed = false))[0] == gtAsciiFallback
+    # Explicit modes are the user's: kept under tmux too.
+    check chooseTier(gmITerm2, underTmux(@[mosh]))[0] == gtITerm2Direct
+
+  test "list-clients output parsed, filtered to the app's sessions":
+    let listing = "101\t$1\txterm-256color\tiTerm2 3.6.1\t" & SixelFeatures & "\n" &
+                  "102\t$2\txterm-256color\t\t" & PlainFeatures & "\n" &
+                  "103\t$1\ttmux-256color\ttmux 3.8\t" & SixelFeatures & "\n" &
+                  "garbage\n"
+    let cs = parseTmuxClients(listing, ["$1"])
+    check cs.len == 2
+    check cs[0].pid == 101 and cs[0].termtype == "iTerm2 3.6.1" and not cs[0].nested
+    check cs[1].pid == 103 and cs[1].nested
+    check parseTmuxClients(listing, []).len == 3
+
 suite "FHA-M6: choosing the tier":
   test "explicit modes, auto detection, tmux's client terminal, and no font":
     let plain = GraphicsEnv(term: "xterm-256color")
@@ -180,13 +266,9 @@ suite "FHA-M6: choosing the tier":
     check chooseTier(gmAuto, GraphicsEnv(term: "xterm-256color", termProgram: "iTerm.app"))[0] ==
           gtITerm2Direct
     check chooseTier(gmAuto, GraphicsEnv(term: "foot"))[0] == gtSixelNative
-    # Inside tmux TERM is tmux's; the client terminal decides.
-    check chooseTier(gmAuto, GraphicsEnv(term: "tmux-256color", termProgram: "tmux",
-                                         tmux: "/tmp/tmux-1/default,1,0",
-                                         outerTerm: "xterm-kitty"))[0] == gtKittyPlaceholder
-    check chooseTier(gmAuto, GraphicsEnv(term: "tmux-256color", termProgram: "tmux",
-                                         tmux: "/tmp/tmux-1/default,1,0",
-                                         outerTerm: "xterm-256color"))[0] == gtAsciiFallback
+    # Outside tmux, mosh shows no picture escape whatever LC_TERMINAL says.
+    check chooseTier(gmAuto, GraphicsEnv(term: "xterm-256color", lcTerminal: "iTerm2",
+                                         underMosh: true))[0] == gtAsciiFallback
     for s in ["auto", "kitty", "kitty-direct", "sixel", "iterm2", "unicode", "octant", "sextant",
               "halfblock", "off"]:
       check parseGraphicsMode(s)[0]
@@ -311,6 +393,45 @@ suite "FHA-M6: tiers on the wire":
       # The first overlay is placed at the first picture row on screen.
       let r0 = t.graphicRows[0].row
       check ("\x1b7\x1b[" & $(r0 + 1) & ";1H") in t.lastOverlay
+
+  test "under tmux no picture escape is long enough for tmux to cut it into text":
+    # tmux resets a DCS that has not ended five seconds after it began and
+    # prints the rest; it drops one longer than `input-buffer-size`. Every
+    # escape is kept short: iTerm2 in parts, Sixel in bands of whole rows.
+    proc escapes(bytes: string): seq[string] =
+      var i = 0
+      while true:
+        let a = bytes.find("\x1bP", i)
+        if a < 0: break
+        var b = a + 2
+        while true:
+          b = bytes.find("\x1b\\", b)
+          if b < 0 or bytes[b - 1] != '\x1b': break
+          b += 2
+        if b < 0: break
+        result.add bytes[a .. b + 1]
+        i = b + 2
+    for tier in [gtITerm2Direct, gtSixelNative]:
+      let (_, _, t, _) = setup("gfx-tmux-bounded-" & $tier, tier, rows = 60, cols = 140, tmux = true)
+      check t.graphicRows.len > 20                       # a tall picture on screen
+      let es = escapes(t.lastOverlay)
+      check es.len > 3
+      var longest = 0
+      for e in es: longest = max(longest, e.len)
+      check longest <= MaxEscapeBytes + 64
+      if tier == gtITerm2Direct:
+        check hasITerm2(t.lastOverlay)
+        check "\x1bPtmux;\x1b\x1b]1337;MultipartFile=inline=1;" in t.lastOverlay
+        check "\x1b]1337;FileEnd\x07" in t.lastOverlay
+        check "]1337;File=" notin t.lastOverlay          # never one escape for the picture
+        check t.lastOverlay.count("]1337;FilePart=") == es.len - 2
+      else:
+        check hasSixel(t.lastOverlay)
+        check "\x1bPtmux;" notin t.lastOverlay           # native, tmux decodes it
+        # The bands cover the picture's rows in order, each at its own row.
+        let r0 = t.graphicRows[0].row
+        check ("\x1b7\x1b[" & $(r0 + 1) & ";1H\x1bP") in t.lastOverlay
+        check es.len == t.lastOverlay.count("\x1b7\x1b[")
 
   test "Unicode octants, sextants and half blocks: cells only, no escape":
     for (tier, probe) in [(gtUnicodeOctant, 0x1CD00), (gtUnicodeSextant, 0x1FB00), (gtHalfBlock, 0x2580)]:

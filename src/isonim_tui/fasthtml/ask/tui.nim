@@ -1380,6 +1380,15 @@ proc resizeTo*(t: AskTui; cols, rows: int): string =
   t.overlayKey = ""
   "\x1b[2J"
 
+proc switchGraphics*(t: AskTui; gfx: GraphicsConfig): string =
+  ## Adopt another graphics configuration (tmux's clients changed): views
+  ## rebuild, and the bytes returned clear the screen, pictures included, so
+  ## the next paint draws everything again.
+  t.setGraphics(gfx)
+  t.h.clearBytesEmitted()
+  compositor.resize(t.h.compositor, t.h.cols, t.h.rows)
+  "\x1b[2J"
+
 proc needsPaint*(t: AskTui): bool =
   t.paintedVersion != t.core.version or t.core.held.len > 0
 

@@ -95,6 +95,9 @@ proc graphicsFor*(mode: GraphicsMode): GraphicsConfig =
   if result.tmux and result.tier in {gtKittyPlaceholder, gtKittyDirect, gtITerm2Direct}:
     enableTmuxPassthrough()
 
+const ClientsCheckSecs = 2.0
+  ## How often `auto` under tmux looks at the attached clients again.
+
 proc pollOnce(ms: int) =
   try:
     poll(ms)
@@ -153,6 +156,11 @@ proc runApp*(opts: AppOptions) =
   let view = newAskTui(h, core, url, opts.dir, graphicsFor(opts.graphics))
   var lastPaint = 0.0
   var dirty = true
+  # Under tmux `auto` follows the attached clients: a mosh client attaching
+  # turns pictures into text, its leaving brings them back.
+  let followClients = opts.graphics == gmAuto and getEnv("TMUX").len > 0
+  var clientsSig = if followClients: tmuxClientsSignature(view.gfx.watchSockets) else: ""
+  var lastClientsCheck = monoSeconds()
   try:
     while gQuitSignal == 0 and not view.quitRequested:
       pollOnce(50)
@@ -161,6 +169,7 @@ proc runApp*(opts: AppOptions) =
         dirty = true
         if ev.kind == ekResize:
           drv.resize(ev.resize.cols, ev.resize.rows)
+          lastClientsCheck = 0.0
         if view.pendingOutput.len > 0:
           # A resize: the screen is cleared and the next paint is whole.
           drv.writeRaw(view.pendingOutput)
@@ -169,6 +178,17 @@ proc runApp*(opts: AppOptions) =
       core.rescanIfDue()
       server.pump()
       let now = monoSeconds()
+      if followClients and now - lastClientsCheck >= ClientsCheckSecs:
+        lastClientsCheck = now
+        let sig = tmuxClientsSignature(view.gfx.watchSockets)
+        if sig != clientsSig:
+          let g = graphicsFor(opts.graphics)
+          if g.tier != view.gfx.tier or g.cellW != view.gfx.cellW or g.cellH != view.gfx.cellH:
+            drv.writeRaw(view.switchGraphics(g))
+            dirty = true
+          else:
+            view.gfx.watchSockets = g.watchSockets
+          clientsSig = tmuxClientsSignature(view.gfx.watchSockets)
       # Repaint on change at once; the countdown only four times a second.
       if dirty or (view.needsPaint and now - lastPaint >= 0.25):
         view.paint()

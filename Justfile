@@ -46,7 +46,7 @@ real-terminal-paths := src-paths + " --path:../nim-libvterm/src --path:../TermAs
 
 # M29 real-terminal scenario tests. Each spawns a small app under
 # TermAssert (real pty + libvterm) and drives a scripted scenario.
-real-terminal-tests := "tests/real_terminal/test_real_static.nim tests/real_terminal/test_real_tier1.nim tests/real_terminal/test_real_tier2.nim tests/real_terminal/test_real_tier3.nim tests/real_terminal/test_real_special_cases.nim tests/real_terminal/test_real_cross_emulator.nim tests/real_terminal/test_real_fasthtml_ask.nim"
+real-terminal-tests := "tests/real_terminal/test_real_static.nim tests/real_terminal/test_real_tier1.nim tests/real_terminal/test_real_tier2.nim tests/real_terminal/test_real_tier3.nim tests/real_terminal/test_real_special_cases.nim tests/real_terminal/test_real_cross_emulator.nim tests/real_terminal/test_real_fasthtml_ask.nim tests/real_terminal/test_real_fasthtml_ask_tmux.nim"
 
 # M10 — WindowsDriver tests. These are guarded with `when defined(windows)`:
 # on Linux they compile to a "skipped" suite (still a real compile so the
