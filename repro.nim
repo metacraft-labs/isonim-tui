@@ -333,6 +333,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_repo_requirements_justfile_recipes"),
   spec("test_repo_requirements_ci_yaml"),
   spec("test_repo_requirements_flake"),
+  # Compiles a signed-overflow program with the literal flags of the
+  # `test-ubsan` suite loop and requires a non-zero exit.
+  spec("test_ubsan_fatal"),
   # ---- text / grapheme / width ----
   spec("test_grapheme_cluster_corpus"),
   spec("test_grapheme_width_emoji_zwj"),
