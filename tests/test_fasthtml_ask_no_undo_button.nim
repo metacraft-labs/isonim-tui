@@ -57,7 +57,10 @@ suite "FastHTML Ask: Undo Send without a button (terminal)":
     check "1 pending · 1 sending" in t.screenText[0]
     check not t.anyRow("Undo")
     check not t.anyRow("^Z")                        # not even in the key help
-    check t.bodyTop == 2
+    # No banner: only the originating-session row (FHA-AREQ25) is between the
+    # title and the body.
+    check t.screenText[2].startsWith(" From host-a:window-1")
+    check t.bodyTop == 3
 
   test "Prev lands on the held question; the countdown ticks; u cancels with the draft":
     let (dir, core, t, clock) = setup("noundo-prev")

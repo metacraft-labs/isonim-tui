@@ -16,6 +16,22 @@
   #bar .title { font-weight: 600; flex: 1; min-width: 12em; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; }
   #bar .muted, .muted { color: var(--ah-fg-muted); font-size: .9em; }
+  /* The originating session (FHA-AREQ25): a teal pill beside the title,
+     apart from the priority colours (urgent red, high amber, low dim) and
+     the neutral title. It never shrinks; a very long label ends in "…" and
+     the tooltip (origin.detail) has every field in full. */
+  :root { --origin-fg: #7fe3f0; --origin-bg: rgba(34, 184, 207, .16); --origin-border: #22b8cf; }
+  :root[data-theme="light"] { --origin-fg: #0b6e7c; --origin-bg: rgba(16, 152, 173, .10); --origin-border: #1098ad; }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) { --origin-fg: #0b6e7c; --origin-bg: rgba(16, 152, 173, .10); --origin-border: #1098ad; }
+  }
+  #origin { flex: 0 0 auto; max-width: min(42vw, 36em); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; padding: 2px 10px; border-radius: 999px; font-size: .9em;
+    color: var(--origin-fg); background: var(--origin-bg); border: 1px solid var(--origin-border);
+    user-select: text; -webkit-user-select: text; cursor: text; }
+  #origin .from { opacity: .8; font-weight: 400; }
+  #origin .label { font-weight: 700; }
+  #origin[hidden] { display: none; }
   #right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
   .chip { font-size: .85em; padding: 2px 10px; border-radius: 999px; background: transparent;
     border: 1px solid var(--ah-border); color: var(--ah-fg-muted); font-weight: 400; }
@@ -162,6 +178,9 @@
   @media (max-width: 768px) {
     #bar { gap: 6px; padding: 6px 10px; }
     #bar .title { flex: 1 1 100%; order: -1; min-width: 0; }
+    /* Above the title, the whole width, wrapped rather than cut. */
+    #origin { flex: 1 1 100%; order: -1; max-width: 100%; min-width: 0; white-space: normal;
+      overflow-wrap: anywhere; }
     #right { flex-wrap: wrap; gap: 6px; min-width: 0; }
     #prio-why { flex: 1 1 100%; max-width: 100%; white-space: normal; }
     #goto { flex: 1 1 12em; min-width: 0; }
@@ -202,6 +221,7 @@
   <form id="goto" autocomplete="off" title="Go to a question: paste its id (q-…) or its URL">
     <input id="goto-id" type="text" placeholder="Go to q-..." aria-label="Go to question id" spellcheck="false">
     <button id="goto-go" type="submit">Go</button></form>
+  <span id="origin" hidden></span>
   <span class="title" id="title">No questions</span>
   <span id="right">
     <span id="updated" hidden></span>
@@ -605,6 +625,27 @@
       $("srv-error-at").textContent = clock(e.at);
     }
   }
+  function renderOrigin(q) {
+    // "From <label>" for the tab's question, pending or not (FHA-AREQ25);
+    // hidden when there is none or nothing names its session.
+    var el = $("origin"), o = q && q.origin, label = o && o.label ? String(o.label) : "";
+    el.hidden = !label;
+    if (!label) {
+      el.textContent = ""; el.removeAttribute("title"); el.removeAttribute("aria-label");
+      el.removeAttribute("data-label");
+      return;
+    }
+    // Unchanged: leave the DOM alone, so a selection the operator is making
+    // in the pill survives the state pushes.
+    if (el.getAttribute("data-label") === label && el.title === (o.detail || label)) return;
+    el.textContent = "";
+    var f = document.createElement("span"); f.className = "from"; f.textContent = "From ";
+    var l = document.createElement("span"); l.className = "label"; l.textContent = label;
+    el.appendChild(f); el.appendChild(l);
+    el.setAttribute("data-label", label);
+    el.title = o.detail || label;
+    el.setAttribute("aria-label", "Originating session: " + label);
+  }
   function draw() {
     if (!state) return;
     var s = state;
@@ -622,6 +663,7 @@
       " — Prev to a held question to cancel it" : "";
     var mt = missing ? (missing.title || missing.id || tabId) : null;
     $("title").textContent = cur ? cur.title : (missing ? mt : (tabId ? "Loading…" : "No questions"));
+    renderOrigin(cur || (missing && missing.record) || null);
     syncUrl(cur ? cur.title : (missing ? mt : null));
     drawNotice();
     renderPriority(cur);

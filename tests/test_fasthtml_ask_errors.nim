@@ -43,11 +43,18 @@ proc setup(name: string; hook = ""): (string, AskCore, AskTui, FakeClock) =
   t.paint()
   (dir, core, t, clock)
 
+proc originRows(t: AskTui): int =
+  ## 1 when row 2 is the originating-session row (FHA-AREQ25; the fixtures'
+  ## questions name their asker), which the error row goes below.
+  if t.screenText[2].startsWith(" From "): 1 else: 0
+
 proc errorRowShown(t: AskTui; needle: string): bool =
-  ## Row 2 names it, in white on the error red, and the body starts below.
-  t.bodyTop == 3 and needle in t.screenText[2] and "⚠" in t.screenText[2] and
-    t.h.cellAt(2, 2).bg == ErrBg and t.h.cellAt(2, 40).bg == ErrBg and
-    "[ Dismiss ^E ]" in t.screenText[2]
+  ## The row under the title (and the origin row) names it, in white on the
+  ## error red, and the body starts below.
+  let r = 2 + t.originRows
+  t.bodyTop == r + 1 and needle in t.screenText[r] and "⚠" in t.screenText[r] and
+    t.h.cellAt(r, 2).bg == ErrBg and t.h.cellAt(r, 40).bg == ErrBg and
+    "[ Dismiss ^E ]" in t.screenText[r]
 
 proc sendAAndMoveToB(core: AskCore; t: AskTui) =
   t.press("s", {modCtrl})
@@ -93,7 +100,7 @@ suite "FastHTML Ask: errors on the terminal, whatever question is shown":
     check core.errorId == 1
     check t.errorRowShown("Notification for q-a failed")
     t.press("e", {modCtrl})
-    check t.bodyTop == 2
+    check t.bodyTop == 2 + t.originRows
     check not t.screenText.anyIt("Dismiss" in it)
     # A newer error shows again.
     writeFile(dir / "session-priorities.json", "{not json")
@@ -122,5 +129,6 @@ suite "FastHTML Ask: errors on the terminal, whatever question is shown":
     t.paint()
     check core.errorId == 0
     check core.stateJson["error"].kind == JNull
-    check t.bodyTop == 2
-    check t.h.cellAt(2, 2).bg != ErrBg
+    check t.originRows == 1                         # vacuity: the origin row is drawn
+    check t.bodyTop == 2 + t.originRows
+    check t.h.cellAt(2, 2).bg != ErrBg and t.h.cellAt(3, 2).bg != ErrBg

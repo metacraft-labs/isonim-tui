@@ -22,7 +22,10 @@ fasthtml-ask --dir ~/.local/state/questions --on-answer-cmd notify-asker
 
 The first terminal row shows the URL to open in a browser, for example
 `http://myhost:41733/t/9f3c…/`, with the Prev / Next controls and the number
-of pending questions. The question is rendered below it.
+of pending questions. The second row is the question's title; the third
+names the session it comes from (see
+[Where a question comes from](#where-a-question-comes-from)). The question is
+rendered below them.
 
 - `--dir DIR`: the state directory (default `$FASTHTML_ASK_DIR`, else
   `$XDG_STATE_HOME/fasthtml-ask`).
@@ -79,6 +82,36 @@ keep their question.
 - When the app is not running or not reachable, it reads `DIR` itself,
   read-only, says "OFFLINE", and connects as soon as the app is back.
 - `q` (outside a text field) or `Ctrl+Q` closes it; the app keeps running.
+
+### Where a question comes from
+
+Every surface says which session asked the question on screen, whatever its
+state (pending, being sent, answered, withdrawn, in triage):
+
+- **Terminal and client pane**: the row under the title reads
+  `From host-a:window-1 (%7) · via manager-x · 5f3e9a2c`, the session in bold
+  bright cyan, then the first eight characters of its `ah_session_id`, and the
+  question's type and id at the right when there is room. On a narrow pane the
+  session id goes first, then the type and id; the session itself is cut only
+  when it alone is wider than the pane. An error or the client's
+  "ALREADY ANSWERED" / "WITHDRAWN" row comes below it.
+- **Browser**: a teal **From …** pill beside the title in the top bar. Its
+  tooltip has every field in full (`From`, `Pane`, `Manager`, `Session`,
+  `Host`); its text can be selected and copied. It stays whole beside a long
+  title (a very long session name ends in `…`), and on a phone it sits on top
+  of the bar, wrapped to the screen's width.
+
+The label is computed once, from `request.json`, the first of these that
+applies:
+
+1. `asker`, followed by `(<pane>)` when `native_question.pane_id` is set and
+   not already in it, and `· via <manager>` when `manager` is set and is
+   neither the asker nor already in it as `@<manager>` or `:<manager>`;
+2. `native_question.host:window` (or whichever of the two is set), plus the pane;
+3. `submitted_from · <first 8 of ah_session_id>`, or `session <first 8>`;
+4. `manager`; 5. `submitted_from`.
+
+A question that names none of these shows no pill and no row.
 
 `fasthtml-ask validate [--json] PATH` checks a page or a directory against the
 portable subset. With `--json` it prints
@@ -192,7 +225,7 @@ button) sends it alone as a message.
 | `Ctrl+N` / `Alt+→` | Next question |
 | `Ctrl+S` | Send the answer, from any field (it is held for the undo window) |
 | `Ctrl+Z` | Undo the most recent send (no button shows it) |
-| `Ctrl+E` | Dismiss the error shown on row 2 |
+| `Ctrl+E` | Dismiss the error shown under the title |
 | `Ctrl+O` | Send the comment field as a message, without answering |
 | `Ctrl+F` | Open or close the referenced-files viewer |
 | `u` | On a question whose answer is being sent: cancel that send |
@@ -254,8 +287,9 @@ Quitting sends the held answers at once.
 Any error — an answer or `events.jsonl` that cannot be written, a notify,
 message or priority hook that fails, a queue entry or `session-priorities.json`
 that cannot be read, an edit that cannot be loaded — is shown on whatever you
-are looking at, whichever question it is about: row 2 of the terminal turns
-red with "⚠ <message>  [ Dismiss ^E ]", and every open browser tab shows a red
+are looking at, whichever question it is about: the terminal's row under the
+title (under the origin row, when shown) turns red with
+"⚠ <message>  [ Dismiss ^E ]", and every open browser tab shows a red
 strip with the message, its time and **Dismiss**. It stays until dismissed
 (each tab and the terminal for itself); a newer error shows again. `/api/state`
 carries it as `error: {"id", "message", "at"}`.
@@ -336,6 +370,8 @@ session-priorities.json   session priorities set by you or the asking side
 relative `.html` or `.htm` path inside the question's directory), and
 optionally `prompt`, `options`, `multi_select`, `asker`, `manager`, `revision`
 (an integer, default 1), `updated_at`, `referenced_files`, `ah_session_id`,
+`submitted_from` (the host it was submitted from), `native_question` (with
+`host`, `window` and `pane_id`: where a native question dialog was found),
 `session_priority` (`urgent`, `high`, `normal` or `low`; default `normal`),
 `priority_boost` (`true` or `1` to boost this question) and `boost_reason`
 (shown with the boost; at most 160 characters). An invalid priority field is
@@ -760,7 +796,12 @@ returns it; each entry of `questions` also has `page_key`, `reloads`,
 `comments_key` and `draft_epoch`, so a tab sees its own question change. Every question (in `questions`,
 in `current` and in `/api/questions/<id>`) carries `session_priority`,
 `priority_boost`, `boost_reason`, `effective_priority`, `boosted` and
-`priority_explanation`.
+`priority_explanation`, and `asker`, `manager`, `ah_session_id` and `origin`:
+`{"label", "detail", "asker", "manager", "ah_session_id", "host", "window",
+"pane_id", "submitted_from"}`, where `label` is what the surfaces show and
+`detail` the tooltip text (see
+[Where a question comes from](#where-a-question-comes-from)).
+`/api/question/<id>` carries the same `origin` in every state.
 
 The kit is served without a token at `/api/v1/feedback-kit.css`,
 `/api/v1/feedback-client.js`, `/api/v1/feedback-kit.md` and
@@ -769,8 +810,9 @@ The kit is served without a token at `/api/v1/feedback-kit.css`,
 ### On a phone
 
 The page works in a phone's browser (iOS Safari, Android Chrome) at any width
-up to 768 px. The top bar wraps onto a few rows with the question's title
-first; nothing is wider than the screen, so there is no sideways scrolling,
+up to 768 px. The top bar wraps onto a few rows with the session the question
+comes from and its title first; nothing is wider than the screen, so there is
+no sideways scrolling,
 and wide tables and code in a question scroll inside their own box. Every
 button, option and field is at least 44 px tall, and fields use a 16 px font,
 so iOS does not zoom in when you tap one. The comment box and its button stay
@@ -813,7 +855,8 @@ terminal, terminal mouse-and-keyboard, HTTP, referenced-files,
 messages/edit, restart-handoff, priority, tabs and question URLs, Undo
 without a button, errors, author-form, empty-choice, terminal-graphics,
 client-pane (`GET /api/question/<id>` and `fasthtml-ask client`),
-event-stream tick, media / SVG add-on and no-add-on client suites
+event-stream tick, originating-session, media / SVG add-on and no-add-on
+client suites
 (`tests/test_fasthtml_*.nim`).
 `tests/real_terminal/test_real_fasthtml_ask_client.nim` runs `fasthtml-ask
 client` in a real pty beside the running app. `just
