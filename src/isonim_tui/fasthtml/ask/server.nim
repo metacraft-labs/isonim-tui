@@ -55,6 +55,7 @@ type
     mimes: MimeDB
     running: bool
     lookupCache: LookupCache     ## content of questions that are not pending (`GET /api/question/<id>`)
+    resolveCache: ResolveCache   ## `request.json` metadata for `GET /api/questions/resolve`
     stateText: string            ## `shellState` serialized at `stateVersion` (`stateTextNow`)
     stateVersion: int            ## the core's version `stateText` is of; -1: none yet
     stateSerializations*: int    ## how many times the state was serialized for it (tests)
@@ -536,6 +537,20 @@ proc questionRoute(s: AskServer; req: Request; id: string) {.async.} =
   j["error"] = %"no such pending question"
   await req.sendJson(Http404, j)
 
+proc resolveRoute(s: AskServer; req: Request; text: string) {.async.} =
+  ## `GET /api/questions/resolve?q=<query>` (FHA-AREQ26): the questions a
+  ## whole or partial id names, in any state (`lookup.resolveQuestionId`);
+  ## 400 when the query is empty or holds characters outside
+  ## `[A-Za-z0-9._-]`. Moves nothing.
+  let r = resolveQuestionId(s.core.store, text, s.core, addr s.resolveCache)
+  if not r.valid:
+    let shown = text.strip
+    await req.sendJson(Http400, %*{"error": (if shown.len == 0: "empty query"
+                                             else: "Not a question id: " & shown[0 ..< min(80, shown.len)]),
+                                   "query": r.query})
+    return
+  await req.sendJson(Http200, r.resolveJson)
+
 proc recordRoute(s: AskServer; req: Request; rest: string) {.async.} =
   ## `GET /api/question/<id>`: the question in whatever state it is in
   ## (`lookup.recordJson`): 200 for pending, answered, withdrawn and
@@ -610,7 +625,9 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
         if k == "q" and not hasQ:
           hasQ = true
           qParam = v
-    if hasQ and not isValidId(qParam):
+    # `api/questions/resolve?q=` takes any part of an id, or a pasted URL
+    # (FHA-AREQ26): its own route checks it.
+    if hasQ and not isValidId(qParam) and not path.endsWith("/api/questions/resolve"):
       await req.sendText(Http404, "not a question id")
       return
     let qSuffix = if hasQ: "?q=" & encodeUrl(qParam, usePlus = false) else: ""
@@ -691,6 +708,8 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
       # The core's Next / Prev (§8): priority order and the visit history
       # live there, so the terminal and every tab move by the same rules.
       await s.navRoute(req, forward = path == "/api/next")
+    elif path == "/api/questions/resolve" and meth == HttpGet:
+      await s.resolveRoute(req, qParam)
     elif path.startsWith("/api/questions/") and meth == HttpGet and
          '/' notin path["/api/questions/".len .. ^1]:
       await s.questionRoute(req, path["/api/questions/".len .. ^1])

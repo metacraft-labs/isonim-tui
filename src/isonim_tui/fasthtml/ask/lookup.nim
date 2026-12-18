@@ -18,8 +18,13 @@
 ## files. The record carries the recorded answer, its delivery (the last
 ## `notify.*` event) and, for a withdrawn question, when and why, from the
 ## end of `events.jsonl`. Nothing here writes anything.
+##
+## **Partial ids** (FHA-AREQ26): `resolveQuestionId` finds the questions
+## whose id contains a typed part of one (`2230a1`), in every state, for
+## `GET /api/questions/resolve`, the terminal's `Ctrl+K` prompt and
+## `fasthtml-ask client <id-or-partial>`.
 
-import std/[json, options, os, strutils, tables]
+import std/[algorithm, json, options, os, sets, strutils, tables, uri]
 import ./store, ./question, ./core
 
 type
@@ -221,3 +226,236 @@ proc questionRecord*(store: Store; id: string; core: AskCore = nil;
   ## `lookupQuestion` then `recordJson`.
   let l = lookupQuestion(store, id, core, cache)
   l.recordJson(store, core)
+
+# ----------------------------------------------------------------------------
+# Partial ids (FHA-AREQ26)
+# ----------------------------------------------------------------------------
+
+const MaxResolveMatches* = 20
+
+type
+  ResolveMatch* = object
+    id*: string
+    status*: string             ## pending | held | answered | withdrawn | triage
+    title*: string
+    originLabel*: string
+    createdAt*: string
+    updatedAt*: string
+    effectivePriority*: string  ## "" when not pending
+    rank: PriorityInfo
+
+  ResolveResult* = object
+    raw*: string                ## the text as typed or pasted
+    query*: string              ## the id or part of one taken from it ("" when none)
+    valid*: bool                ## false: empty, or characters outside `[A-Za-z0-9._-]`
+    exact*: bool                ## one question's whole id, ignoring case
+    total*: int                 ## every match (`matches` holds at most `MaxResolveMatches`)
+    matches*: seq[ResolveMatch]
+
+  ResolveMeta = object
+    stamp: string
+    title, originLabel, createdAt, updatedAt: string
+    req: Request
+    ok: bool
+
+  ResolveCache* = Table[string, ResolveMeta]
+    ## `request.json` metadata of questions that are not pending, by path;
+    ## reused while the file's stamp is the same.
+
+const
+  OpenChars = ["`", "'", "\"", "\u201C", "\u201D", "\u2018", "\u2019", "<", "(", "["]
+  CloseChars = ["`", "'", "\"", "\u201C", "\u201D", "\u2018", "\u2019", ">", ")", "]",
+                ".", ",", ";", ":", "!"]
+
+proc trimPaste(s: string): string =
+  ## `s` without the whitespace, quotes, backticks, brackets around it and
+  ## the punctuation after it (a paste from a chat or a log).
+  result = s
+  var changed = true
+  while changed and result.len > 0:
+    changed = false
+    let t = result.strip
+    if t.len != result.len:
+      result = t
+      changed = true
+    for o in OpenChars:
+      if result.startsWith(o):
+        result = result[o.len .. ^1]
+        changed = true
+    for c in CloseChars:
+      if result.endsWith(c):
+        result = result[0 ..< result.len - c.len]
+        changed = true
+
+proc isQidAt(s: string; i: int): bool =
+  ## `q-YYYYMMDDTHHMMSS-xxxxxx` (lower-case hex) starts at `s[i]`.
+  const n = "q-20261218T115459-2230a1".len
+  if i + n > s.len or s[i] != 'q' or s[i + 1] != '-': return false
+  for k in 0 ..< 8:
+    if s[i + 2 + k] notin Digits: return false
+  if s[i + 10] != 'T': return false
+  for k in 0 ..< 6:
+    if s[i + 11 + k] notin Digits: return false
+  if s[i + 17] != '-': return false
+  for k in 0 ..< 6:
+    if s[i + 18 + k] notin {'0'..'9', 'a'..'f'}: return false
+  true
+
+proc idQuery*(text: string): tuple[query: string, fromUrl: bool] =
+  ## The id, or part of one, that `text` names: in a URL the `q` query
+  ## parameter, else the segment after `/question/`, else the first
+  ## `q-YYYYMMDDTHHMMSS-xxxxxx` in the text, else the trimmed text itself
+  ## (§5.4 Go to). `fromUrl`: it came out of a URL or a longer text, where
+  ## a whole id was meant. Not checked against the id pattern here.
+  var t = trimPaste(text)
+  if t.len == 0: return ("", false)
+  var i = -1
+  for key in ["?q=", "&q="]:
+    let k = t.find(key)
+    if k >= 0 and (i < 0 or k < i): i = k
+  if i >= 0:
+    var e = i + 3
+    while e < t.len and t[e] notin {'&', '#', ' ', '\t', '\n', '\r'}: inc e
+    var v = t[i + 3 ..< e]
+    try: v = decodeUrl(v, decodePlus = false)
+    except CatchableError: discard
+    return (trimPaste(v), true)
+  let qi = t.find("/question/")
+  if qi >= 0:
+    var e = qi + "/question/".len
+    while e < t.len and t[e] notin {'/', '?', '#', ' ', '\t', '\n', '\r'}: inc e
+    return (trimPaste(t[qi + "/question/".len ..< e]), true)
+  for k in 0 ..< t.len:
+    if isQidAt(t, k):
+      let whole = k == 0 and t.len == "q-20261218T115459-2230a1".len
+      return (t[k ..< k + "q-20261218T115459-2230a1".len], not whole)
+  (t, false)
+
+proc readMeta(path: string; id: string; cache: ptr ResolveCache): ResolveMeta =
+  let stamp = statStamp(path)
+  if cache != nil and cache[].hasKey(path) and cache[][path].stamp == stamp:
+    return cache[][path]
+  result = ResolveMeta(stamp: stamp, title: id)
+  try:
+    if stamp != "-" and getFileSize(path) <= MaxRequestBytes:
+      let r = parseRequest(readFile(path), id)
+      result = ResolveMeta(stamp: stamp, title: r.title, originLabel: r.originLabel,
+                           createdAt: r.createdAt, updatedAt: r.updatedAt, req: r, ok: true)
+  except CatchableError:
+    discard
+  if cache != nil:
+    if cache[].len >= 4096: cache[].clear()
+    cache[][path] = result
+
+proc listIds(dir: string; suffix = ""): seq[string] =
+  ## The question ids `dir` holds: its sub-directories (`suffix` ""), or its
+  ## `<id><suffix>` files.
+  if not dirExists(dir): return
+  for kind, path in walkDir(dir):
+    var name = extractFilename(path)
+    if suffix.len == 0:
+      if kind notin {pcDir, pcLinkToDir}: continue
+    else:
+      if kind notin {pcFile, pcLinkToFile} or not name.endsWith(suffix): continue
+      name = name[0 ..< name.len - suffix.len]
+    if name.startsWith(".") or not isValidId(name): continue
+    result.add name
+
+proc resolveQuestionId*(store: Store; text: string; core: AskCore = nil;
+                        cache: ptr ResolveCache = nil): ResolveResult =
+  ## The questions `text` names (FHA-AREQ26, §5.2): a whole id (any case)
+  ## is the one match, `exact`; otherwise every question, in any state
+  ## (pending or held, answered, withdrawn, triage), whose id contains the
+  ## query ignoring case. Pending and held first, by priority then newest;
+  ## then the others, newest first; at most `MaxResolveMatches`, `total`
+  ## counting all. `core`: the running app's (nil: the directory only).
+  result.raw = text
+  let (q, _) = idQuery(text)
+  result.query = q
+  result.valid = isValidId(q)
+  if not result.valid: return
+  let needle = q.toLowerAscii
+  var ids = initOrderedSet[string]()
+  if core != nil:
+    for cq in core.questions: ids.incl cq.id
+  for sub in QuestionLocations:
+    for id in listIds(store.root / sub): ids.incl id
+  for id in listIds(store.answersDir, ".json"): ids.incl id
+  var hits: seq[string] = @[]
+  var exactId = ""
+  for id in ids:
+    let lower = id.toLowerAscii
+    if lower == needle and (exactId.len == 0 or id == q): exactId = id
+    if needle in lower: hits.add id
+  if exactId.len > 0: hits = @[exactId]
+  if core != nil:
+    # Written since the last scan (they run every 500 ms): look now.
+    for id in hits:
+      if core.find(id) == nil and fileExists(store.questionDir(id) / "request.json") and
+         not store.isAnswered(id) and not store.isWithdrawn(id):
+        core.rescan()
+        break
+  let overrides = if core != nil: core.overrides
+                  else: (let r = store.readOverrides(); if r.ok: r.overrides else: PriorityOverrides())
+  var invalid = initHashSet[string]()
+  if core != nil:
+    for (name, _) in core.invalid: invalid.incl name
+  var pending, others: seq[ResolveMatch] = @[]
+  for id in hits:
+    var m = ResolveMatch(id: id, title: id)
+    let cq = if core != nil and not store.isAnswered(id): core.find(id) else: nil
+    if cq != nil:
+      m.status = if core.isHeld(id): "held" else: "pending"
+      m.title = cq.title
+      m.originLabel = cq.request.originLabel
+      m.createdAt = cq.request.createdAt
+      m.updatedAt = cq.request.updatedAt
+      m.rank = core.priorityOf(cq)
+      m.effectivePriority = m.rank.level
+      pending.add m
+      continue
+    let (location, dir) = store.locateQuestion(id)
+    if store.isAnswered(id): m.status = "answered"
+    elif location == "withdrawn" or store.isWithdrawn(id): m.status = "withdrawn"
+    elif location == "triage": m.status = "triage"
+    elif location == "queue":
+      if id in invalid: continue          # the core could not load it
+      m.status = "pending"
+    elif location == "resolved": m.status = "answered"
+    else: continue
+    if dir.len > 0:
+      let meta = readMeta(dir / "request.json", id, cache)
+      if meta.ok:
+        m.title = meta.title
+        m.originLabel = meta.originLabel
+        m.createdAt = meta.createdAt
+        m.updatedAt = meta.updatedAt
+        if m.status == "pending":
+          m.rank = resolve(overrides, meta.req)
+          m.effectivePriority = m.rank.level
+    if m.status == "pending": pending.add m
+    else: others.add m
+  pending.sort(proc(a, b: ResolveMatch): int =
+    result = cmp(ord(b.rank.blocking), ord(a.rank.blocking))
+    if result == 0: result = cmp(ord(b.rank.effective), ord(a.rank.effective))
+    if result == 0: result = cmp(ord(b.rank.boosted), ord(a.rank.boosted))
+    if result == 0: result = cmp(b.createdAt, a.createdAt)
+    if result == 0: result = cmp(a.id, b.id))
+  others.sort(proc(a, b: ResolveMatch): int =
+    result = cmp(b.createdAt, a.createdAt)
+    if result == 0: result = cmp(b.id, a.id))
+  let all = pending & others
+  result.exact = exactId.len > 0 and all.len == 1
+  result.total = all.len
+  result.matches = all[0 ..< min(all.len, MaxResolveMatches)]
+
+proc toJson*(m: ResolveMatch): JsonNode =
+  result = %*{"id": m.id, "status": m.status, "title": m.title, "origin_label": m.originLabel,
+              "created_at": m.createdAt, "updated_at": m.updatedAt}
+  if m.status in ["pending", "held"]: result["effective_priority"] = %m.effectivePriority
+
+proc resolveJson*(r: ResolveResult): JsonNode =
+  ## The body of `GET /api/questions/resolve` (§5.2).
+  var ms = newJArray()
+  for m in r.matches: ms.add m.toJson
+  %*{"query": r.query, "exact": r.exact, "total_matches": r.total, "matches": ms}

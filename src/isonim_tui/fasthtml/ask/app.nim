@@ -273,6 +273,13 @@ proc runApp*(opts: AppOptions) =
 proc runClientPane*(opts: ClientOptions) =
   ## `fasthtml-ask client`: one question in this terminal, beside the
   ## running app (`client.nim`). Raises `AppError` for bad options.
+  ## The question may be named by any part of its id (FHA-AREQ26): one
+  ## question matching is opened; several are listed in the error (the
+  ## command exits 2).
   if opts.id.len == 0: raise newException(AppError, "client needs --question <id>")
-  if not isValidId(opts.id): raise newException(AppError, "not a question id: " & opts.id)
-  runClient(opts, graphicsFor(opts.graphics))
+  let r = resolveClientId(opts)
+  if r.problem.len > 0: raise newException(AppError, r.problem)
+  if r.candidates.len > 0: raise newException(AppError, r.ambiguityReport)
+  var o = opts
+  o.id = r.id
+  runClient(o, graphicsFor(opts.graphics))
