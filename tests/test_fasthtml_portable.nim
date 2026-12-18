@@ -7,12 +7,12 @@
 ##   later test adds one disallowed thing to an otherwise portable page
 ##   and expects exactly that violation.
 ## falsifying_mutation: remove `"script"` handling in `validateDocument` —
-##   "a page's own script" fails.
+##   "a remote script, even one named like the kit" fails.
 ## falsifying_mutation: let `checkDecls` accept any property — the
 ##   `position` check fails.
 
 import std/[unittest, os, json, strutils, sequtils]
-import isonim_tui/fasthtml/portable
+import isonim_tui/fasthtml/[portable, dom]
 
 proc page(body: string; head = ""): string =
   "<!doctype html><html lang=en><head><meta charset=utf-8><title>t</title>" &
@@ -51,9 +51,11 @@ suite "portable subset validator":
     if vs.len > 0: echo vs
     check vs.len == 0
 
-  test "a page's own script":
-    let v = only validateHtml(page("<p>x</p>\n<script>alert(1)</script>"), "index.html")
-    check v.kind == "element" and v.name == "script" and v.line == 3
+  test "a page's own script is allowed and marks it scripted (FHA-AREQ24)":
+    let doc = parseHtml(page("<p>x</p>\n<script>alert(1)</script>"))
+    check validateDocument(doc, "index.html").len == 0
+    check doc.isScripted
+    check not parseHtml(page("<p>x</p>")).isScripted      # the kit's client alone is not
 
   test "a remote script, even one named like the kit":
     let v = only validateHtml(page("<script src=\"https://cdn.example/feedback-client.js\"></script>"), "f.html")
@@ -87,7 +89,7 @@ suite "portable subset validator":
     removeDir(dir)
     createDir(dir / "sub")
     writeFile(dir / "index.html", page("<p>ok</p>"))
-    writeFile(dir / "sub" / "b.html", page("<video></video>"))
+    writeFile(dir / "sub" / "b.html", page("<iframe></iframe>"))
     writeFile(dir / "notes.txt", "<script>not html</script>")
     let r = validatePath(dir)
     check not r.portable

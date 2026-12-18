@@ -53,7 +53,7 @@
 ## question and back keeps what was typed; Undo rebuilds them from the
 ## restored draft.
 
-import std/[strutils, tables, options, json, base64, sets, os]
+import std/[strutils, tables, options, json, base64, sets, os, hashes]
 from std/unicode import runes, `$`, runeLen, runeAt, validateUtf8
 import ../../renderer, ../../events
 import ../../testing/harness
@@ -62,7 +62,8 @@ from ../../drivers/headless_driver import writeRaw
 import ../../widgets/[input, textarea, checkbox, radio_set, radio_button, select, button, borders]
 import ../../text/width
 from ../../css/properties import bsRound
-import ../forms, ../layout, ../portable, ../graphics
+import ../forms, ../layout, ../portable, ../graphics, ../capabilities
+from ../rich_html/png import encodePng
 import ./core, ./question, ./store
 
 type
@@ -70,7 +71,14 @@ type
     fkInput, fkTextArea, fkCheckbox, fkRadios, fkSelect, fkMultiCheck, fkButton, fkComment,
     fkSendMessage,
     fkLink,                      ## a file link in the page's text (a Tab stop; Enter opens it)
-    fkFiles                      ## row 0's [Files (N)] (a Tab stop; Enter opens the viewer)
+    fkFiles,                     ## row 0's [Files (N)] (a Tab stop; Enter opens the viewer)
+    fkMedia                      ## an `<audio>` / `<video>` with its add-on: Play / Stop / Open
+
+  MediaAction* = enum
+    maPlay = "▶ Play"
+    maStop = "■ Stop"
+    maOpen = "↗ Open"
+    maWebUi = "↗ WebUI"
 
   Field = ref object
     kind: FieldKind
@@ -92,6 +100,10 @@ type
     placeholder: string          ## a textarea's placeholder (an input's is in its widget)
     frames: seq[Frame]           ## the card borders around its rows, innermost first
     href: string                 ## fkLink: the file it opens
+    media: MediaRef              ## fkMedia: the element
+    mediaPath: string            ## fkMedia: the file it plays ("" when it is not available)
+    actions: seq[MediaAction]    ## fkMedia: its buttons, left to right (`cursor` is the focused one)
+    playingPid: int              ## fkMedia: the player running for it (0: none)
 
   PartKind = enum pkLine, pkLabel, pkField, pkGraphic
 
@@ -132,7 +144,8 @@ type
     vrSelect,                    ## a select's closed face
     vrButton,                    ## a button
     vrMoreAbove, vrMoreBelow,    ## the scroll indicators
-    vrGraphic                    ## a row of a picture of the page (graphics mode)
+    vrGraphic,                   ## a row of a picture of the page (graphics mode)
+    vrMedia                      ## a media element's buttons (`spans`)
 
   VRow = object
     kind: RowKind
@@ -144,6 +157,7 @@ type
     xoff: int                    ## cells of card border left of the content
     marker: bool                 ## the focus row (`▶`, or a focused link chip)
     col0, col1: int              ## vrButton: the button's face, [col0, col1)
+    spans: seq[(int, int)]       ## vrMedia: each action's face, [col0, col1)
 
   ScreenRow* = object
     ## What one body row of the screen shows (tests, diagnostics, clicks).
@@ -206,6 +220,17 @@ type
     overlayKey: string           ## the pixel-overlay slices at the last paint
     kittyPlaced: seq[uint32]     ## Kitty images placed at the last overlay
     lastOverlay*: string         ## the pixel-overlay bytes of the last paint that wrote one
+    caps*: FastHtmlCapabilities  ## the add-ons this client registered (FHA-AREQ24)
+    playing*: ActivePlayback     ## the one player running for this terminal
+    mediaNote: string            ## the last media action's outcome (the status row)
+
+  ActivePlayback* = object
+    ## A player started from this terminal: stopped by its exact pid on
+    ## Stop, when the terminal shows another question, and at teardown.
+    kind*: MediaKind
+    pid*: int                    ## 0: nothing playing
+    qid*: string
+    path*: string
 
 const
   HeaderBg = "#2e3440"
@@ -330,17 +355,52 @@ proc isGenericSend(label: string): bool =
 
 const MaxRasterCache = 96
 
-proc imageResolver(q: Question): ImageResolver =
-  ## A page's `img` source (a PNG of the question's directory) as a data URI.
+proc imageResolver(q: Question; caps: FastHtmlCapabilities): ImageResolver =
+  ## A page's `img` source (a PNG of the question's directory, or an SVG
+  ## drawn by the SVG add-on) as a PNG data URI.
   let dir = q.qd.dir
   result = proc (src: string): string =
     let p = containedFile(dir, src.split('?')[0].split('#')[0])
-    if p.isNone or not p.get.toLowerAscii.endsWith(".png"): return ""
+    if p.isNone: return ""
+    let lower = p.get.toLowerAscii
     try:
+      if lower.endsWith(".svg"):
+        if caps.svg == nil or getFileSize(p.get) > MaxSvgBytes: return ""
+        let r = caps.svg(readFile(p.get), MaxSvgPixels, MaxSvgPixels)
+        if r.image.isNone: return ""
+        let img = r.image.get
+        return "data:image/png;base64," & base64.encode(encodePng(img.width, img.height, img.pixels))
+      if not lower.endsWith(".png"): return ""
       if getFileSize(p.get) > 8_000_000: return ""
       "data:image/png;base64," & base64.encode(readFile(p.get))
     except CatchableError, OSError:
       ""
+
+proc mediaFile*(q: Question; src: string): string =
+  ## The file a media source plays: a file of the question's directory, or
+  ## a `data:` URI written once to a private temporary file; "" when none.
+  let s = src.strip
+  if s.len == 0: return ""
+  if s.toLowerAscii.startsWith("data:"):
+    let comma = s.find(',')
+    if comma < 0 or ";base64" notin s[0 ..< comma].toLowerAscii: return ""
+    let mime = s[5 ..< comma].split(';')[0].toLowerAscii
+    let ext = if "wav" in mime: ".wav" elif "mpeg" in mime: ".mp3" elif "ogg" in mime: ".ogg"
+              elif "flac" in mime: ".flac" elif "mp4" in mime: ".mp4" elif "webm" in mime: ".webm"
+              else: ".bin"
+    try:
+      let bytes = base64.decode(s[comma + 1 .. ^1])
+      let dir = getTempDir() / ("fasthtml-ask-media-" & $getCurrentProcessId())
+      createDir(dir)
+      let path = dir / (q.id & "-" & $hash(bytes) & ext)
+      if not fileExists(path):
+        writeFile(path, bytes)
+        setFilePermissions(path, {fpUserRead, fpUserWrite})
+      return path
+    except CatchableError, OSError:
+      return ""
+  let p = containedFile(q.qd.dir, s.split('?')[0].split('#')[0])
+  if p.isSome: p.get else: ""
 
 proc blockCols(b: Block; cols: int): int =
   ## The cells a picture block is drawn in: its own (media mode, inside its
@@ -354,10 +414,27 @@ proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
   ## charts are pictures. Raises when the renderer fails (the caller falls
   ## back to text).
   result = if t.gfx.textProse:
-             layoutPage(q.doc, q.form, cols, media = true, resolveImage = imageResolver(q),
-                        cellW = t.gfx.cellW)
+             layoutPage(q.doc, q.form, cols, media = true, resolveImage = imageResolver(q, t.caps),
+                        cellW = t.gfx.cellW, caps = t.caps)
            else:
-             layoutPageHybrid(q.doc, q.form, t.gfx.pixelWidth(cols), imageResolver(q))
+             layoutPageHybrid(q.doc, q.form, t.gfx.pixelWidth(cols), imageResolver(q, t.caps),
+                              caps = t.caps)
+  # A video's poster, through the video add-on, as a picture above its controls.
+  if t.caps.video != nil:
+    var withPosters: seq[Block] = @[]
+    for b in result:
+      if b.kind == bkMedia and b.media.kind == mkVideo and b.media.poster.len > 0:
+        let pp = containedFile(q.qd.dir, b.media.poster)
+        if pp.isSome:
+          let r = t.caps.video.poster(pp.get, t.gfx.pixelWidth(cols), MaxSvgPixels)
+          if r.image.isSome:
+            let img = r.image.get
+            withPosters.add Block(kind: bkGraphic, cols: (if t.gfx.textProse: cols else: 0),
+              html: "<img src=\"data:image/png;base64," &
+                    base64.encode(encodePng(img.width, img.height, img.pixels)) & "\" alt=\"poster\">",
+              lines: @[plainLine("▣ poster: " & b.media.poster, TextStyle(fg: Muted))])
+      withPosters.add b
+    result = withPosters
   let css = pageCss(q.doc)
   for b in result:
     if b.kind != bkGraphic: continue
@@ -414,7 +491,7 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
       t.rasterFailed = true
       blocks = @[]
   if blocks.len == 0 or not t.gfx.graphical:
-    blocks = layoutPage(q.doc, q.form, gcols)
+    blocks = layoutPage(q.doc, q.form, gcols, caps = t.caps)
   let form = q.form
   # The button ^S presses: the first submit button, unless several named
   # ones make the operator choose.
@@ -456,6 +533,32 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
             let lf = Field(kind: fkLink, label: sg.text, href: sg.href)
             p.links.add (si, v.addField(lf))
         v.parts.add p
+    of bkMedia:
+      let m = b.media
+      let enabled = (m.kind == mkAudio and t.caps.audio != nil) or
+                    (m.kind == mkVideo and t.caps.video != nil)
+      if not enabled:
+        # The card of a client without the add-on.
+        addLines(b.lines)
+        if m.kind == mkVideo:
+          addLines(@[@[Seg(text: "  Open it at "),
+                       Seg(text: t.url & "q/" & q.id & "/",
+                           style: TextStyle(fg: "bright_blue", underline: true))]])
+        continue
+      let path = mediaFile(q, m.src)
+      let info = if path.len == 0: MediaInfo(durationSecs: -1, error: "no playable source")
+                 elif m.kind == mkAudio: t.caps.audio.probe(path)
+                 else: t.caps.video.probe(path)
+      let about = if info.error.len > 0: info.error else: info.describe
+      addLines(@[@[Seg(text: (if m.kind == mkAudio: "♪ " else: "▶ "), style: TextStyle(fg: Accent, bold: true)),
+                   Seg(text: (if m.kind == mkAudio: "Audio: " else: "Video: ") & m.label, style: TextStyle(bold: true)),
+                   Seg(text: (if about.len > 0: "  · " & about else: ""), style: TextStyle(fg: Muted))]])
+      var f = Field(kind: fkMedia, label: m.label, media: m, mediaPath: path, frames: b.frames,
+                    actions: (if m.kind == mkAudio: @[maPlay, maStop, maOpen]
+                              else: @[maPlay, maStop, maWebUi]))
+      if t.playing.pid > 0 and t.playing.qid == q.id and t.playing.path == path:
+        f.playingPid = t.playing.pid
+      fieldPart(v.addField(f))
     of bkGraphic:
       let g = t.rasterCache.getOrDefault(t.gfx.rasterKey(q.id, b.html, pageCss(q.doc), blockCols(b, gcols)))
       if g != nil:
@@ -592,7 +695,7 @@ proc formState(v: QuestionView): FormState =
       for i, c in f.checks:
         if c.value: sel.add i
       result[f.controls[0]].selected = sel
-    of fkButton, fkComment, fkSendMessage, fkLink, fkFiles: discard
+    of fkButton, fkComment, fkSendMessage, fkLink, fkFiles, fkMedia: discard
 
 proc commentField(v: QuestionView): int =
   ## The comment field: the shell's, or the page's own `comment` control.
@@ -618,8 +721,11 @@ proc comment(v: QuestionView): string =
 
 proc newAskTui*(h: TerminalTestHarness; core: AskCore; url, stateDir: string;
                 gfx = GraphicsConfig(tier: gtAsciiFallback, cellW: DefaultCellW,
-                                     cellH: DefaultCellH)): AskTui =
-  AskTui(h: h, core: core, url: url, stateDir: stateDir, paintedVersion: -1, gfx: gfx)
+                                     cellH: DefaultCellH);
+                caps = FastHtmlCapabilities()): AskTui =
+  ## `caps`: the add-ons the client registered; without them `<svg>`,
+  ## `<audio>` and `<video>` show their fallback cards.
+  AskTui(h: h, core: core, url: url, stateDir: stateDir, paintedVersion: -1, gfx: gfx, caps: caps)
 
 proc setGraphics*(t: AskTui; gfx: GraphicsConfig) =
   ## Switch the graphics tier: every view is rebuilt at the next paint.
@@ -890,6 +996,28 @@ proc fieldRows(v: QuestionView; fi: int; focused: bool): seq[VRow] =
     b.col0 = xoff + Gutter
     b.col1 = b.col0 + displayWidth(f.text)
     result.add b
+  of fkMedia:
+    var l: Line = @[gutter(if focused: "▶ " else: "  ")]
+    var col = xoff + Gutter
+    var spans: seq[(int, int)] = @[]
+    for k, a in f.actions:
+      if k > 0:
+        l.add Seg(text: "  ")
+        col += 2
+      let face = "[ " & $a & " ]"
+      let active = a == maStop and f.playingPid > 0
+      let st = if focused and k == f.cursor: TextStyle(bg: Accent, fg: "black", bold: true)
+               elif active: TextStyle(bg: "#5c2b2b", fg: "bright_white", bold: true)
+               else: TextStyle(bg: ButtonBg, fg: "bright_white", bold: true)
+      l.add Seg(text: face, style: st)
+      let w = displayWidth(face)
+      spans.add (col, col + w)
+      col += w
+    if f.playingPid > 0:
+      l.add Seg(text: "  ● playing", style: TextStyle(fg: "bright_green", bold: true))
+    var r = row(vrMedia, l)
+    r.spans = spans
+    result.add r
   of fkLink, fkFiles: discard
 
 proc hasOptionCursor(f: Field): bool =
@@ -1095,7 +1223,9 @@ proc statusLine*(t: AskTui): Line =
   ## The status row above the key help: the latest message (a refusal, in
   ## red) or notice (in yellow), else blank, and at its right end the
   ## blocking chip when blocking questions wait. It never covers the key help.
-  let msg = if t.message.len > 0: t.message else: t.core.notice
+  let msg = if t.message.len > 0: t.message
+            elif t.mediaNote.len > 0: t.mediaNote
+            else: t.core.notice
   if msg.len > 0:
     result = plainLine(" " & msg, TextStyle(fg: (if t.message.len > 0: "bright_red" else: "bright_yellow"),
                                             bold: t.message.len > 0))
@@ -1144,6 +1274,7 @@ proc helpLine(t: AskTui): Line =
     of fkRadios: pairs.add [("↑↓", "choose"), ("1-9/Space", "select")]
     of fkMultiCheck: pairs.add [("↑↓", "move"), ("1-9/Space", "toggle")]
     of fkLink: pairs.add ("Enter", "open file")
+    of fkMedia: pairs.add [("←→", "choose"), ("Enter", "press")]
     of fkFiles: pairs.add ("Enter", "open files")
     of fkSelect:
       if f.open: pairs.add [("↑↓", "move"), ("Enter", "pick"), ("Esc", "close")]
@@ -1480,9 +1611,12 @@ proc scrollBy(t: AskTui; delta: int; keepFocus: bool) =
 # paint
 # ----------------------------------------------------------------------------
 
+proc syncMedia*(t: AskTui)
+
 proc paint*(t: AskTui) =
   ## Rebuild the tree for the current state and flush it through the
   ## harness (compositor diff → driver bytes).
+  t.syncMedia()
   t.forgetGone()
   let r = t.h.renderer
   let w = t.h.cols
@@ -1710,6 +1844,7 @@ proc fieldValue*(t: AskTui; label: string): string =
         if c.value: sel.add c.label
       return sel.join(",")
     of fkButton, fkSendMessage: return f.text
+    of fkMedia: return (if f.playingPid > 0: "playing" else: "stopped")
     of fkLink: return f.href
     of fkFiles: return ""
   ""
@@ -2020,6 +2155,103 @@ proc optionDigit(ev: TerminalEvent): int =
   let k = ev.keyName
   if k.len == 1 and k[0] in {'1'..'9'}: ord(k[0]) - ord('1') else: -1
 
+# ----------------------------------------------------------------------------
+# Media (FHA-AREQ24): one player per terminal, stopped by its exact pid
+# ----------------------------------------------------------------------------
+
+proc markPlaying(t: AskTui; pid: int) =
+  ## Every built view's media field for the playing file shows `pid`.
+  for v in t.views.values:
+    for f in v.fields:
+      if f.kind == fkMedia:
+        f.playingPid = if pid > 0 and v.q.id == t.playing.qid and f.mediaPath == t.playing.path: pid else: 0
+
+proc stopMedia*(t: AskTui): bool =
+  ## Stop the player this terminal started (that process only). False when
+  ## nothing was playing.
+  let p = t.playing
+  if p.pid <= 0: return false
+  t.playing = ActivePlayback()
+  t.markPlaying(0)
+  case p.kind
+  of mkAudio:
+    if t.caps.audio != nil: result = t.caps.audio.stop(p.pid)
+  of mkVideo:
+    if t.caps.video != nil: result = t.caps.video.stop(p.pid)
+  t.paintedVersion = -1
+
+proc syncMedia*(t: AskTui) =
+  ## Before a paint: a player whose question is no longer shown is stopped;
+  ## one that ended by itself is forgotten.
+  let p = t.playing
+  if p.pid <= 0: return
+  let cq = t.core.currentQuestion
+  if cq == nil or cq.id != p.qid:
+    discard t.stopMedia()
+    t.mediaNote = "Stopped playback (another question)"
+    return
+  let alive = case p.kind
+              of mkAudio: t.caps.audio != nil and t.caps.audio.running(p.pid)
+              of mkVideo: t.caps.video != nil and t.caps.video.running(p.pid)
+  if not alive:
+    t.playing = ActivePlayback()
+    t.markPlaying(0)
+    t.mediaNote = "Finished playing"
+
+proc shutdownMedia*(t: AskTui) =
+  ## Teardown: stop this terminal's player and every one the add-ons started.
+  discard t.stopMedia()
+  if t.caps.audio != nil and t.caps.audio.teardown != nil: t.caps.audio.teardown()
+  if t.caps.video != nil and t.caps.video.teardown != nil: t.caps.video.teardown()
+
+proc mediaAct*(t: AskTui; f: Field; a: MediaAction) =
+  let q = t.core.currentQuestion
+  if q == nil: return
+  t.message = ""
+  case a
+  of maPlay:
+    if f.mediaPath.len == 0:
+      t.mediaNote = "Nothing to play: " & f.media.src
+      return
+    discard t.stopMedia()
+    let pb = if f.media.kind == mkAudio: t.caps.audio.play(f.mediaPath)
+             else: t.caps.video.play(f.mediaPath)
+    if pb.pid <= 0:
+      t.mediaNote = "Cannot play " & f.media.label & ": " & pb.error
+      return
+    t.playing = ActivePlayback(kind: f.media.kind, pid: pb.pid, qid: q.id, path: f.mediaPath)
+    t.markPlaying(pb.pid)
+    t.mediaNote = "Playing " & f.media.label
+  of maStop:
+    t.mediaNote = if t.stopMedia(): "Stopped " & f.media.label else: "Nothing is playing"
+  of maOpen:
+    if f.mediaPath.len == 0 or t.caps.audio == nil or t.caps.audio.open == nil:
+      t.mediaNote = "Nothing to open: " & f.media.src
+      return
+    let pb = t.caps.audio.open(f.mediaPath)
+    t.mediaNote = if pb.pid > 0: "Opened " & f.media.label else: "Cannot open: " & pb.error
+  of maWebUi:
+    t.mediaNote = "Open it in the browser: " & t.url & "q/" & q.id & "/"
+  t.paintedVersion = -1
+
+proc mediaActionsOf*(t: AskTui): seq[(string, seq[MediaAction])] =
+  ## The current view's media fields: (label, buttons) (tests, diagnostics).
+  let v = t.currentView
+  if v == nil: return
+  for f in v.fields:
+    if f.kind == fkMedia: result.add (f.label, f.actions)
+
+proc pressMedia*(t: AskTui; label: string; a: MediaAction): bool =
+  ## Press `a` on the current view's media field named `label` (tests and
+  ## scripted use; the keys and the pointer reach the same action).
+  let v = t.currentView
+  if v == nil: return false
+  for f in v.fields:
+    if f.kind == fkMedia and f.label == label and a in f.actions:
+      t.mediaAct(f, a)
+      return true
+  false
+
 proc fieldKey(t: AskTui; v: QuestionView; ev: TerminalEvent) =
   ## A key for the focused field.
   let f = v.fields[v.focus]
@@ -2035,6 +2267,11 @@ proc fieldKey(t: AskTui; v: QuestionView; ev: TerminalEvent) =
     elif up or down: t.moveFocus(if down: 1 else: -1, entering = (if down: 1 else: -1))
   of fkFiles:
     if ev.isEnter or ev.isSpace: t.openFiles()
+    elif up or down: t.moveFocus(if down: 1 else: -1, entering = (if down: 1 else: -1))
+  of fkMedia:
+    if ev.isKey("right"): f.cursor = min(f.actions.high, f.cursor + 1)
+    elif ev.isKey("left"): f.cursor = max(0, f.cursor - 1)
+    elif ev.isEnter or ev.isSpace: t.mediaAct(f, f.actions[max(0, min(f.cursor, f.actions.high))])
     elif up or down: t.moveFocus(if down: 1 else: -1, entering = (if down: 1 else: -1))
   of fkButton:
     if ev.isEnter or ev.isSpace: discard t.submitCurrent(if f.controls.len > 0: f.controls[0] else: -1)
@@ -2124,6 +2361,17 @@ proc clickBody(t: AskTui; v: QuestionView; vr: VRow; col: int) =
         if rf.row == vr.sub and pc >= rf.col0 and pc < rf.col1:
           t.openRef(rf.href)
           return
+    return
+  of vrMedia:
+    # Listening is not answering: the buttons work on a held or read-only
+    # page too, each pressed on its face only.
+    if vr.field < 0: return
+    let mf = v.fields[vr.field]
+    for k, (c0, c1) in vr.spans:
+      if col >= c0 and col < c1:
+        mf.cursor = k
+        t.mediaAct(mf, mf.actions[k])
+        return
     return
   else: discard
   if v.shownHeld or vr.field < 0: return

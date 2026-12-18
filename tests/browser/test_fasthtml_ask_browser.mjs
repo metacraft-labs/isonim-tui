@@ -183,6 +183,18 @@
 //   ("BLOCKING · native question — answering unblocks notifications") —
 //   "no banner" fails.
 //
+// FHA-M18 (an eleventh app; FHA-AREQ24): a page with a real PCM WAV in
+// <audio>, an MP4 in <video>, an inline SVG chart and an <img> of an .svg
+// file: each served with its type and Accept-Ranges, `Range: bytes=0-15`
+// answered 206 with the file's first 16 bytes; the SVG's box non-empty and
+// the .svg image decoded; the audio element ready with its 0.5 s and
+// seeking to 0.25 s; a page's own inline script runs, and the shell frames
+// that page without allow-same-origin while a script-free page keeps it.
+// falsifying_mutation: in server.serveFile ignore the Range header — the
+//   206 assertion fails (200, the whole file).
+// falsifying_mutation: in shell.html make trusted() ignore `scripted` —
+//   the scripted page's frame gets "allow-scripts allow-same-origin".
+//
 // The CDP client: a tab whose renderer is killed (chrome://kill) fails the call waiting on it
 // at once (not after its 30 s deadline), while another tab's call in flight
 // is answered.
@@ -1736,6 +1748,87 @@ try {
   assert.ok(Date.now() - t0 < 10000, `the crashed tab's call took ${Date.now() - t0} ms`);
   assert.equal(await other, "still here");
   ok("a tab whose renderer dies fails its pending calls at once; another tab's call in flight is answered");
+
+  // --- FHA-M18 (FHA-AREQ24): audio, video, inline SVG and a page's own script
+  // An eleventh app on a page with a real PCM WAV, an MP4 (box headers only), an
+  // inline SVG chart and an <img> of an .svg file; and a page whose own
+  // inline script runs.
+  const state11 = join(root, "state11");
+  const wav = (() => {
+    const rate = 8000, n = 4000, data = Buffer.alloc(n * 2);
+    for (let i = 0; i < n; i++) data.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 440 * i / rate) * 12000), i * 2);
+    const h = Buffer.alloc(44);
+    h.write("RIFF", 0); h.writeUInt32LE(36 + data.length, 4); h.write("WAVE", 8); h.write("fmt ", 12);
+    h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24);
+    h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write("data", 36);
+    h.writeUInt32LE(data.length, 40);
+    return Buffer.concat([h, data]);
+  })();
+  const chartSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" viewBox="0 0 240 120">' +
+    '<title>Error budget</title><rect width="240" height="120" fill="#fff"/><rect x="20" y="40" width="40" height="70" fill="#f00"/>' +
+    '<path d="M 80 110 L 120 30 L 160 110 Z" fill="#0f0"/><circle cx="200" cy="70" r="28" fill="#00f"/>' +
+    '<text x="10" y="22" font-size="16">budget</text></svg>';
+  const q11 = (id, title, html, files = {}) => {
+    const dir = join(state11, "queue", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "custom_form",
+      created_at: "2026-12-18T09:00:00Z", asker: "h:" + id, html_entry: "index.html" }));
+    writeFileSync(join(dir, "index.html"), html);
+    for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body);
+  };
+  q11("q-901", "Media", kitHead + "<h1>Media</h1>" +
+    '<audio id="a" controls preload="auto" title="Greeting"><source src="greeting.wav" type="audio/wav"></audio>' +
+    '<video id="v" controls preload="metadata" width="320" height="180" poster="chart.svg"><source src="demo.mp4" type="video/mp4"></video>' +
+    chartSvg + '<p><img id="i" src="chart.svg" alt="file"></p><button data-ah-submit>Send</button></body></html>',
+    { "greeting.wav": wav, "chart.svg": chartSvg,
+      "demo.mp4": Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from("ftypisom\0\0\x02\0isom"), Buffer.alloc(64)]) });
+  q11("q-902", "Scripted", kitHead + "<h1>Scripted</h1><p id=out>waiting</p>" +
+    "<script>document.getElementById('out').textContent = 'ran ' + (1 + 1);</script>" +
+    "<button data-ah-submit>Send</button></body></html>");
+  const a11 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state11,
+    "--undo-window-secs", "30"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a11);
+  const url11 = await firstLine(a11.stdout, /(http:\/\/\S+)/, 10000);
+  const tab11 = await newTab();
+  await send("Page.navigate", { url: url11 + "q/q-901/" }, tab11);
+  await waitFor(`document.getElementById('a') && document.querySelector('svg')`, "the media page", 8000, tab11);
+  const http11 = await evaluate(`(async () => {
+    const head = async (u, h = {}) => { const r = await fetch(u, { headers: h });
+      const b = await r.arrayBuffer();
+      return { status: r.status, type: r.headers.get('content-type'), ranges: r.headers.get('accept-ranges'),
+               range: r.headers.get('content-range'), len: b.byteLength,
+               magic: String.fromCharCode(...new Uint8Array(b).slice(0, 4)) }; };
+    return { wav: await head('greeting.wav'), part: await head('greeting.wav', { Range: 'bytes=0-15' }),
+             mp4: await head('demo.mp4'), svg: await head('chart.svg') };
+  })()`, tab11);
+  assert.equal(http11.wav.status, 200); assert.equal(http11.wav.type, "audio/wav"); assert.equal(http11.wav.ranges, "bytes");
+  assert.equal(http11.part.status, 206); assert.equal(http11.part.len, 16); assert.equal(http11.part.magic, "RIFF");
+  assert.equal(http11.part.range, "bytes 0-15/" + wav.length);
+  assert.equal(http11.mp4.status, 200); assert.equal(http11.mp4.type, "video/mp4");
+  assert.equal(http11.svg.status, 200); assert.equal(http11.svg.type, "image/svg+xml");
+  ok("FHA-M18: media and SVG served with their types, Accept-Ranges, and 206 Partial Content on Range: bytes=0-15");
+  const box = await evaluate(`(() => { const r = document.querySelector('svg').getBoundingClientRect();
+    return { w: r.width, h: r.height, img: document.getElementById('i').naturalWidth }; })()`, tab11);
+  assert.ok(box.w > 0 && box.h > 0, "inline SVG box " + JSON.stringify(box));
+  await waitFor(`document.getElementById('i').complete && document.getElementById('i').naturalWidth === 240`, "the .svg image decoded", 8000, tab11);
+  ok("FHA-M18: the inline SVG lays out (" + box.w + "×" + box.h + ") and the .svg image decodes at 240 px");
+  await waitFor(`document.getElementById('a').readyState >= 1 && Math.abs(document.getElementById('a').duration - 0.5) < 0.01`,
+    "the audio element has its metadata (0.5 s)", 10000, tab11);
+  const seek = await evaluate(`(async () => { const a = document.getElementById('a'); a.currentTime = 0.25;
+    await new Promise((r) => { a.onseeked = r; setTimeout(r, 3000); }); return { t: a.currentTime, seekable: a.seekable.length }; })()`, tab11);
+  assert.ok(seek.seekable >= 1 && Math.abs(seek.t - 0.25) < 0.02, "seek " + JSON.stringify(seek));
+  ok("FHA-M18: the <audio> element is ready (duration 0.5 s) and seeks to 0.25 s over byte ranges");
+  await send("Page.navigate", { url: url11 + "q/q-902/" }, tab11);
+  await waitFor(`document.getElementById('out') && document.getElementById('out').textContent === 'ran 2'`,
+    "the page's own inline script ran", 8000, tab11);
+  await send("Page.navigate", { url: url11 + "?q=q-902" }, tab11);
+  await waitFor(`document.getElementById('title').textContent === 'Scripted'`, "the shell on the scripted page", 8000, tab11);
+  assert.equal(await evaluate(`document.getElementById('frame').getAttribute('sandbox')`, tab11), "allow-scripts");
+  await send("Page.navigate", { url: url11 + "?q=q-901" }, tab11);
+  await waitFor(`document.getElementById('title').textContent === 'Media'`, "the shell on the media page", 8000, tab11);
+  assert.equal(await evaluate(`document.getElementById('frame').getAttribute('sandbox')`, tab11), "allow-scripts allow-same-origin");
+  ok("FHA-M18: a page's own inline script runs; the shell frames a scripted page without allow-same-origin");
+  await stopApp(a11);
 
   console.log(`${passed} passed`);
 } catch (e) {

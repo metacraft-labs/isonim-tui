@@ -53,7 +53,7 @@ import ../../events
 import ../../testing/harness
 import ../../text/width
 from nim_termctl/posix_backend import terminalSize
-import ../layout, ../graphics
+import ../layout, ../graphics, ../capabilities
 import ./store, ./core, ./question, ./lookup, ./tui
 
 type
@@ -62,6 +62,7 @@ type
     dir*: string             ## the state directory (its `url`, its files)
     url*: string             ## the app's URL; "" = read `<dir>/url`
     graphics*: GraphicsMode
+    caps*: FastHtmlCapabilities  ## the add-ons the client registered (FHA-AREQ24)
 
   ClientConn* = enum
     ccConnecting = "connecting", ccLive = "live", ccOffline = "offline"
@@ -684,7 +685,7 @@ proc newAskClient*(h: TerminalTestHarness; opts: ClientOptions;
   result.core.remote = c.remoteFor()
   result.core.current = opts.id
   result.lock = ClientLock(id: opts.id, readOnly: true)
-  result.view = newAskTui(h, result.core, "", root, gfx)
+  result.view = newAskTui(h, result.core, "", root, gfx, opts.caps)
   result.view.lock = result.lock
 
 proc handleEvent*(c: AskClient; ev: TerminalEvent) =
@@ -738,6 +739,7 @@ proc runClient*(opts: ClientOptions; gfx: GraphicsConfig) =
       c.pump()
       if c.core.version != v0: dirty = true
       let now = monoSeconds()
+      if c.view.playing.pid > 0 and now - lastPaint >= 0.5: dirty = true
       if dirty or (c.view.needsPaint and now - lastPaint >= 0.25):
         c.paint()
         let bytes = h.bytesEmitted
@@ -748,5 +750,6 @@ proc runClient*(opts: ClientOptions; gfx: GraphicsConfig) =
         lastPaint = now
         dirty = false
   finally:
+    c.view.shutdownMedia()
     drv.stop()
     c.close()

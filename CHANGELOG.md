@@ -26,6 +26,23 @@ section expands the commit summary into 1–3 sentences of context.
   **Files (N)** button opens it over the whole screen with **× Close**. The
   kit's stylesheet makes question pages fit a phone too (tables and code
   scroll in their own box, 44 px options and buttons). Desktop is unchanged.
+- FastHTML pages may carry `<audio>`, `<video>`, safe SVG (inline or `.svg`
+  files: shapes, paths, text, gradients, clip paths; never script,
+  `foreignObject`, animation, filters, handlers or outside references) and
+  script of their own (inline or from the question's directory, never
+  remote) — operator R96 / R98, FHA-AREQ24. SVG drawing (resvg's `libresvg`,
+  loaded with `dlopen`), audio playback and video playback are add-ons under
+  `isonim_tui/fasthtml/addons/` that a client registers in a
+  `FastHtmlCapabilities`; a client that registers none compiles none and
+  shows a card in their place. `fasthtml-ask` carries all three (opt out with
+  `-d:fasthtmlNoSvg` / `-d:fasthtmlNoAudio` / `-d:fasthtmlNoVideo`): SVG as
+  pictures in the terminal, ▶ Play / ■ Stop / ↗ Open for audio through the
+  host's player (stopped by its exact pid on Stop, on another question and at
+  quit), a video's poster, length and player. The web surface sends media
+  types, `media-src 'self' blob: data:` and byte ranges (`206 Partial
+  Content`), and frames a scripted page without `allow-same-origin`, its
+  proposals confirmed outside it. The flake's dev shell provides `resvg` and
+  `RESVG_LIB_PATH`.
 - `fasthtml-ask` ranks **blocking** questions above urgent ones (FHA-AREQ20): a
   live native question dialog that the asking side queued (`request.json`
   `session_priority: "blocking"` beside a `native_question` object) comes first

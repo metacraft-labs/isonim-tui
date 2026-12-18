@@ -32,10 +32,13 @@
 ## Controls are always stacked vertically, even inside side-by-side
 ## layouts, because a widget owns whole terminal rows.
 
-import std/[json, strutils, tables, sets, math]
+import std/[json, strutils, tables, sets, math, base64, os]
 from std/unicode import runes, Rune, `$`
-import ./dom, ./css, ./forms
+import ./dom, ./css, ./forms, ./capabilities, ./svg
+from ./rich_html/png import encodePng
 import ../text/width
+
+export capabilities.MediaRef, capabilities.MediaKind
 
 type
   TextStyle* = object
@@ -62,6 +65,7 @@ type
     bkRadioGroup  ## every radio of one name
     bkSubmit      ## a data-ah-submit button
     bkGraphic     ## page content for the graphics renderer (`layoutPageHybrid`)
+    bkMedia       ## an `<audio>` or `<video>`: `lines` is its fallback card, `media` what to play
 
   Block* = object
     kind*: BlockKind
@@ -72,6 +76,7 @@ type
     refs*: seq[(string, string)]    ## bkGraphic: (element id, href) of its `a.ah-file-ref` links
     frames*: seq[Frame]             ## the boxes around a non-text block, innermost first
     cols*: int                      ## bkGraphic in media mode: the cells it is drawn in (0 = the page width)
+    media*: MediaRef                ## bkMedia: the element
 
   ImageResolver* = proc (src: string): string
     ## A page's image source to a `data:image/png;base64,…` URI ("" = none).
@@ -79,6 +84,7 @@ type
   LayoutCtx = object
     media: bool                       ## `<img>` and charts as bkGraphic blocks
     resolve: ImageResolver
+    caps: FastHtmlCapabilities        ## the add-ons (an inline `<svg>` needs `caps.svg`)
     cellW: int                        ## pixels per cell (media charts)
     form: FhForm
     controlOf: Table[int, int]        ## node identity → control index
@@ -96,6 +102,63 @@ const
   Bullets = ["•", "◦", "▪"]
 
 proc nodeKey(n: FhNode): int = cast[int](n)   # identity of a ref: stable for the doc's lifetime
+
+const MediaTags = ["audio", "video"]
+
+proc posInt(s: string): int =
+  try: max(0, parseInt(s.strip.replace("px", ""))) except ValueError: 0
+
+proc mediaRefOf*(n: FhNode): MediaRef =
+  ## An `<audio>` / `<video>` element as the surfaces need it.
+  result.kind = if n.tag == "video": mkVideo else: mkAudio
+  let own = n.attr("src").strip
+  if own.len > 0: result.sources.add own
+  for c in n.children:
+    if c.kind == fhElement and c.tag == "source" and c.attr("src").strip.len > 0:
+      result.sources.add c.attr("src").strip
+      if result.mime.len == 0 and own.len == 0: result.mime = c.attr("type")
+  if result.sources.len > 0: result.src = result.sources[0]
+  result.poster = n.attr("poster").strip
+  result.controls = n.hasAttr("controls")
+  result.autoplay = n.hasAttr("autoplay")
+  result.loop = n.hasAttr("loop")
+  result.muted = n.hasAttr("muted")
+  result.width = posInt(n.attr("width"))
+  result.height = posInt(n.attr("height"))
+  let title = n.attr("title").strip
+  result.label =
+    if title.len > 0: title
+    elif result.src.len > 0 and not result.src.startsWith("data:"):
+      extractFilename(result.src.split('?')[0].split('#')[0])
+    else: $result.kind
+
+proc mediaFallback*(m: MediaRef): string =
+  ## The card a client without the add-on shows for `m`.
+  if m.kind == mkAudio: audioFallbackText(m.label) else: videoFallbackText(m.label)
+
+proc svgDataUri*(caps: FastHtmlCapabilities; markup: string; maxW: int;
+                 error: var string): string =
+  ## `markup` drawn by the SVG add-on as a PNG data URI ("" with `error`
+  ## set when there is no add-on or it refused).
+  if caps.svg == nil:
+    error = "svg add-on not enabled"
+    return ""
+  let r = caps.svg(markup, max(16, min(maxW, MaxSvgPixels)), MaxSvgPixels)
+  if r.image.isNone:
+    error = r.error
+    return ""
+  let img = r.image.get
+  "data:image/png;base64," & base64.encode(encodePng(img.width, img.height, img.pixels))
+
+proc svgCard(label, why: string): Line =
+  @[Seg(text: "▣ ", style: TextStyle(fg: "yellow")),
+    Seg(text: (if why == "svg add-on not enabled": svgFallbackText(label)
+               else: "[SVG: " & label & " — " & why & "]"),
+        style: TextStyle(fg: "bright_black", italic: true))]
+
+proc isSvgSrc*(src: string): bool =
+  let s = src.split('?')[0].split('#')[0].toLowerAscii
+  s.endsWith(".svg") or s.startsWith("data:image/svg+xml")
 
 proc plainLine*(text: string; style = TextStyle()): Line = @[Seg(text: text, style: style)]
 
@@ -821,8 +884,36 @@ proc layoutNode(n: FhNode; width: int; style: TextStyle; ctx: var LayoutCtx;
       var html = "<img src=\"" & escapeHtmlText(data) & "\" alt=\"" & escapeHtmlText(alt) & "\""
       if n.attr("width").len > 0: html.add " width=\"" & escapeHtmlText(n.attr("width")) & "\""
       result.add Block(kind: bkGraphic, html: html & ">", cols: w, lines: text)
+    elif src.isSvgSrc and ctx.caps.svg == nil:
+      let label = if alt.len > 0: alt else: extractFilename(src.split('?')[0])
+      result.add linesBlock(@[svgCard(label, "svg add-on not enabled")])
     else:
       result.add linesBlock(text)
+  of "svg":
+    # The safe SVG subset drawn by the SVG add-on; a card without it.
+    let label = svgLabel(n)
+    var why = if ctx.caps.svg == nil: "svg add-on not enabled" else: "pictures are off here"
+    var data = ""
+    if ctx.media and ctx.caps.svg != nil:
+      let hint = svgWidthHint(n)
+      let maxW = w * max(1, ctx.cellW) - 16
+      data = svgDataUri(ctx.caps, svgMarkup(n), (if hint > 0: min(hint, maxW) else: maxW), why)
+    let card = @[svgCard(label, why)]
+    if data.len > 0:
+      result.add Block(kind: bkGraphic, html: "<img src=\"" & data & "\" alt=\"" &
+                       escapeHtmlText(label) & "\">", cols: w, lines: card)
+    else:
+      result.add linesBlock(card)
+    result.add blankBlock()
+  of "audio", "video":
+    # The surface draws the add-on's controls in its place; the card is
+    # what a client without the add-on shows.
+    let m = mediaRefOf(n)
+    result.add Block(kind: bkMedia, media: m,
+                     lines: @[@[Seg(text: (if m.kind == mkAudio: "♪ " else: "▶ "),
+                                    style: TextStyle(fg: Accent)),
+                                Seg(text: mediaFallback(m), style: TextStyle(fg: Muted, italic: true))]])
+    result.add blankBlock()
   of "figure":
     if n.hasAttr("data-ah-chart"):
       var spec: JsonNode = nil
@@ -860,11 +951,14 @@ proc layoutNode(n: FhNode; width: int; style: TextStyle; ctx: var LayoutCtx;
       result.add blankBlock()
 
 proc layoutPage*(doc: FhDocument; form: FhForm; width: int; media = false;
-                 resolveImage: ImageResolver = nil; cellW = 10): seq[Block] =
+                 resolveImage: ImageResolver = nil; cellW = 10;
+                 caps = FastHtmlCapabilities()): seq[Block] =
   ## Lay `doc` out at `width` cells. `form` must be `extractForm(doc)`.
   ## `media`: the page's images and charts as `bkGraphic` blocks (§6.3, the
-  ## text-with-cell-graphics mode).
-  var ctx = LayoutCtx(form: form, media: media, resolve: resolveImage, cellW: cellW)
+  ## text-with-cell-graphics mode). `caps`: the add-ons; an `<svg>` is a
+  ## picture only through `caps.svg`, else a card, and `<audio>` / `<video>`
+  ## are `bkMedia` blocks whichever add-ons there are.
+  var ctx = LayoutCtx(form: form, media: media, resolve: resolveImage, cellW: cellW, caps: caps)
   for c in form.controls:
     ctx.controlOf[nodeKey(c.node)] = c.index
     let id = c.node.attr("id")
@@ -888,6 +982,8 @@ proc renderPlain*(blocks: seq[Block]; form: FhForm): string =
       result.add "[submit " & form.controls[b.control].label & "]\n"
     of bkGraphic:
       result.add "[graphic " & $b.html.len & " bytes]\n"
+    of bkMedia:
+      for l in b.lines: result.add lineText(l).strip(leading = false) & "\n"
 
 # ----------------------------------------------------------------------------
 # The hybrid layout: page content for the graphics renderer, controls as blocks
@@ -911,6 +1007,7 @@ type
     refs: seq[(string, string)]
     nextRef: int
     resolve: ImageResolver
+    caps: FastHtmlCapabilities
 
 proc escapeHtmlText(s: string): string =
   result = ""
@@ -923,9 +1020,10 @@ proc escapeHtmlText(s: string): string =
     else: result.add ch
 
 proc containsControl(n: FhNode; ctx: LayoutCtx): bool =
-  if n.kind == fhElement and ctx.controlOf.hasKey(nodeKey(n)): return true
+  ## `n` holds a form control or a media element (each a block of its own).
+  if n.kind == fhElement and (ctx.controlOf.hasKey(nodeKey(n)) or n.tag in MediaTags): return true
   for d in n.descendants:
-    if d.kind == fhElement and ctx.controlOf.hasKey(nodeKey(d)): return true
+    if d.kind == fhElement and (ctx.controlOf.hasKey(nodeKey(d)) or d.tag in MediaTags): return true
   false
 
 proc chartSvg*(spec: JsonNode; widthPx = 560): string =
@@ -1066,11 +1164,29 @@ proc serializeNode(n: FhNode; ctx: LayoutCtx; hx: var HybridCtx; widthPx: int) =
     inc hx.nextRef
     hx.refs.add (id, n.attr("href"))
     extraAttrs.add " id=\"" & id & "\""
+  if n.tag == "svg":
+    let label = svgLabel(n)
+    var why = ""
+    let hint = svgWidthHint(n)
+    let maxW = max(16, widthPx - 40)
+    let data = svgDataUri(hx.caps, svgMarkup(n), (if hint > 0: min(hint, maxW) else: maxW), why)
+    if data.len > 0:
+      hx.html.add "<img src=\"" & data & "\" alt=\"" & escapeHtmlText(label) & "\">"
+    else:
+      hx.html.add "<p style=\"color: #9ca3af; font-style: italic\">" &
+        escapeHtmlText(lineText(svgCard(label, why))) & "</p>"
+    return
   if n.tag == "img":
     let src = n.attr("src")
     let data = if src.startsWith("data:image/png;base64,"): src
                elif hx.resolve != nil: hx.resolve(src)
                else: ""
+    if data.len == 0 and src.isSvgSrc and hx.caps.svg == nil:
+      let alt = n.attr("alt")
+      hx.html.add "<p style=\"color: #9ca3af; font-style: italic\">" &
+        escapeHtmlText(lineText(svgCard((if alt.len > 0: alt else: extractFilename(src.split('?')[0])),
+                                        "svg add-on not enabled"))) & "</p>"
+      return
     hx.html.add "<img src=\"" & escapeHtmlText(data) & "\" alt=\"" & escapeHtmlText(n.attr("alt", "image")) & "\""
     if n.attr("width").len > 0: hx.html.add " width=\"" & escapeHtmlText(n.attr("width")) & "\""
     hx.html.add ">"
@@ -1111,6 +1227,10 @@ proc hybridNode(n: FhNode; ctx: var LayoutCtx; hx: var HybridCtx; widthPx: int;
     flushGraphic(hx, result)
     for b in controlBlocks(n, ctx): result.add b
     return
+  if n.kind == fhElement and n.tag in MediaTags:
+    flushGraphic(hx, result)
+    for b in layoutNode(n, 80, TextStyle(), ctx, depth): result.add b
+    return
   if n.kind == fhElement and n.tag == "label":
     if n.attr("for").len > 0 and n.attr("for") in ctx.labelFor:
       return            # printed with its control
@@ -1127,16 +1247,17 @@ proc pageCss*(doc: FhDocument): string =
     if n.isElement("style"): result.add n.textContent & "\n"
 
 proc layoutPageHybrid*(doc: FhDocument; form: FhForm; widthPx: int;
-                       resolveImage: ImageResolver = nil): seq[Block] =
+                       resolveImage: ImageResolver = nil;
+                       caps = FastHtmlCapabilities()): seq[Block] =
   ## The page as `bkGraphic` fragments (laid out for `widthPx` pixels) and
   ## control blocks, in document order. `form` must be `extractForm(doc)`.
-  var ctx = LayoutCtx(form: form)
+  var ctx = LayoutCtx(form: form, caps: caps)
   for c in form.controls:
     ctx.controlOf[nodeKey(c.node)] = c.index
     let id = c.node.attr("id")
     if id.len > 0: ctx.labelFor.incl id
   computeAuthorStyles(doc, ctx)
-  var hx = HybridCtx(resolve: resolveImage)
+  var hx = HybridCtx(resolve: resolveImage, caps: caps)
   if doc.body != nil:
     hybridNode(doc.body, ctx, hx, widthPx, result, 0)
   flushGraphic(hx, result)

@@ -29,9 +29,9 @@ import ../../events
 import ../../testing/harness
 from nim_termctl/posix_backend import terminalSize
 import ./store, ./core, ./notify, ./server, ./tui, ./handoff, ./client
-import ../graphics
+import ../graphics, ../capabilities
 
-export client.ClientOptions
+export client.ClientOptions, capabilities.FastHtmlCapabilities
 
 type
   AppOptions* = object
@@ -49,6 +49,7 @@ type
     onPriorityCmd*: string       ## `<cmd> <priority>` after the operator sets a session's priority
     noTui*: bool
     graphics*: GraphicsMode      ## `--graphics`, default `$FASTHTML_ASK_GRAPHICS`, else auto
+    caps*: FastHtmlCapabilities  ## the add-ons the client registered (FHA-AREQ24); none by default
 
   AppError* = object of CatchableError
 
@@ -214,7 +215,7 @@ proc runApp*(opts: AppOptions) =
       pollOnce(50)
   else:
     gfx = graphicsFor(opts.graphics)
-  let view = newAskTui(h, core, url, opts.dir, gfx)
+  let view = newAskTui(h, core, url, opts.dir, gfx, opts.caps)
   var lastPaint = 0.0
   var dirty = true
   try:
@@ -246,6 +247,8 @@ proc runApp*(opts: AppOptions) =
           else:
             view.gfx.watchSockets = g.watchSockets
             view.gfx.reason = g.reason
+      # A player that ends by itself is noticed at the next paint.
+      if view.playing.pid > 0 and now - lastPaint >= 0.5: dirty = true
       # Repaint on change at once; the countdown only four times a second.
       if dirty or (view.needsPaint and now - lastPaint >= 0.25):
         view.paint()
@@ -258,6 +261,7 @@ proc runApp*(opts: AppOptions) =
         dirty = false
   finally:
     server.close()                 # first: hand the port over
+    view.shutdownMedia()           # the players this terminal started, by pid
     if followClients:
       # Told to stop, not waited for: a probe stuck on a wedged tmux must
       # not hold up the quit (the process exit ends the thread).

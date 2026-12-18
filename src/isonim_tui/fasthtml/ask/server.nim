@@ -100,13 +100,97 @@ proc sendText(req: Request; code: HttpCode; text: string;
               ctype = "text/plain; charset=utf-8"): Future[void] =
   req.respond(code, text, securityHeaders({"Content-Type": ctype}))
 
-proc questionCsp(portable: bool): string =
+proc questionCsp*(portable: bool; scripted = false): string =
   ## The CSP for question content: no form submissions, no base URL, fetches
-  ## from the page's own origin only; a portable page may run only
-  ## same-origin script (the kit's client).
+  ## from the page's own origin only; audio and video from the question's
+  ## directory or `data:` / `blob:` only (FHA-AREQ24); a portable page
+  ## without script of its own may run only same-origin script (the kit's
+  ## client), a scripted or non-portable one its inline script too.
   "default-src 'self' 'unsafe-inline' data: blob: https:; connect-src 'self'; " &
+    "media-src 'self' blob: data:; " &
     "frame-src 'self' https:; form-action 'none'; base-uri 'none'; " &
-    (if portable: "script-src 'self'" else: "script-src 'self' 'unsafe-inline'")
+    (if portable and not scripted: "script-src 'self'" else: "script-src 'self' 'unsafe-inline'")
+
+const
+  ## Media and SVG types, explicit so playback never depends on the host's
+  ## mime database (iOS Safari refuses audio served as octet-stream).
+  MediaMimes* = [
+    ("mp3", "audio/mpeg"), ("wav", "audio/wav"), ("ogg", "audio/ogg"), ("oga", "audio/ogg"),
+    ("opus", "audio/ogg"), ("m4a", "audio/mp4"), ("aac", "audio/aac"), ("flac", "audio/flac"),
+    ("webm", "video/webm"), ("mp4", "video/mp4"), ("m4v", "video/mp4"), ("ogv", "video/ogg"),
+    ("mov", "video/quicktime"), ("svg", "image/svg+xml"), ("vtt", "text/vtt")]
+  ## An SVG file opened on its own runs nothing and fetches nothing.
+  SvgFileCsp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
+
+proc mimeFor*(s: AskServer; ext: string): string =
+  for (e, m) in MediaMimes:
+    if e == ext: return m
+  s.mimes.getMimetype(ext, "application/octet-stream")
+
+type ByteRange* = object
+  ## A parsed `Range` header: `ok` false when absent, malformed or for
+  ## several ranges (the whole file is served); `satisfiable` false → 416.
+  ok*, satisfiable*: bool
+  first*, last*: int64
+
+proc parseRange*(header: string; size: int64): ByteRange =
+  ## One `bytes=` range (RFC 9110 §14.1.2): `a-b`, `a-` or `-n`.
+  let h = header.strip
+  if not h.toLowerAscii.startsWith("bytes="): return
+  let spec = h[6 .. ^1].strip
+  if ',' in spec or '-' notin spec: return
+  let dash = spec.find('-')
+  let a = spec[0 ..< dash].strip
+  let b = spec[dash + 1 .. ^1].strip
+  try:
+    if a.len == 0:
+      if b.len == 0: return
+      let n = parseBiggestInt(b)
+      if n <= 0: return ByteRange(ok: true, satisfiable: false)
+      return ByteRange(ok: true, satisfiable: size > 0, first: max(0'i64, size - n), last: size - 1)
+    let first = parseBiggestInt(a)
+    var last = if b.len == 0: size - 1 else: parseBiggestInt(b)
+    if first < 0 or (b.len > 0 and last < first): return
+    if first >= size: return ByteRange(ok: true, satisfiable: false)
+    last = min(last, size - 1)
+    ByteRange(ok: true, satisfiable: true, first: first, last: last)
+  except ValueError:
+    ByteRange()
+
+proc readSlice(path: string; first, last: int64): string =
+  var f = open(path, fmRead)
+  defer: f.close()
+  f.setFilePos(first)
+  result = newString(int(last - first + 1))
+  if result.len > 0:
+    let n = f.readBuffer(addr result[0], result.len)
+    result.setLen(n)
+
+proc serveFile*(s: AskServer; req: Request; path, csp: string) {.async.} =
+  ## A file of a question's directory, with `Accept-Ranges: bytes` and one
+  ## `Range` served as `206 Partial Content` (`416` when out of the file),
+  ## so `<audio>` and `<video>` can seek (iOS Safari plays nothing
+  ## without ranges).
+  let ext = splitFile(path).ext.strip(chars = {'.'}).toLowerAscii
+  let mime = s.mimeFor(ext)
+  let size = getFileSize(path)
+  let policy = if ext == "svg": SvgFileCsp else: csp
+  # `HttpHeaders` splits a value at its commas: join them back, so several
+  # ranges are seen as several (and answered with the whole file).
+  let r = if req.headers.hasKey("range"):
+            parseRange(seq[string](req.headers.getOrDefault("range")).join(","), size)
+          else: ByteRange()
+  if r.ok and not r.satisfiable:
+    await req.respond(Http416, "", securityHeaders({
+      "Content-Range": "bytes */" & $size, "Accept-Ranges": "bytes",
+      "Content-Type": mime, "Content-Security-Policy": policy}))
+  elif r.ok:
+    await req.respond(Http206, readSlice(path, r.first, r.last), securityHeaders({
+      "Content-Type": mime, "Content-Security-Policy": policy, "Accept-Ranges": "bytes",
+      "Content-Range": "bytes " & $r.first & "-" & $r.last & "/" & $size}))
+  else:
+    await req.respond(Http200, readFile(path), securityHeaders({
+      "Content-Type": mime, "Content-Security-Policy": policy, "Accept-Ranges": "bytes"}))
 
 proc kitFile(name: string): Option[(string, string)] =
   case name
@@ -251,7 +335,7 @@ proc serveQuestion(s: AskServer; req: Request; id, rest: string) {.async.} =
   if q == nil:
     await req.sendText(Http404, "no such question")
     return
-  let csp = questionCsp(q.portable)
+  let csp = questionCsp(q.portable, q.scripted)
   let entry = q.request.htmlEntry
   if rest == "" and '/' in entry:
     # Serve the entry at its own path so its relative URLs resolve
@@ -283,10 +367,7 @@ proc serveQuestion(s: AskServer; req: Request; id, rest: string) {.async.} =
   if getFileSize(path.get) > MaxServedFileBytes:
     await req.sendText(Http413, "file too large")
     return
-  let ext = splitFile(path.get).ext.strip(chars = {'.'}).toLowerAscii
-  let mime = s.mimes.getMimetype(ext, "application/octet-stream")
-  await req.respond(Http200, readFile(path.get), securityHeaders({
-    "Content-Type": mime, "Content-Security-Policy": csp}))
+  await s.serveFile(req, path.get, csp)
 
 # ----------------------------------------------------------------------------
 # API

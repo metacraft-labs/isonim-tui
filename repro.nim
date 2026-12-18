@@ -605,6 +605,12 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_fasthtml_ask_client"),
   spec("test_fasthtml_ask_sse_tick"),
   spec("test_fasthtml_ask_blocking_ui"),
+  # FHA-M18 (FHA-AREQ24): a client built without add-ons shows media and SVG
+  # as cards (it reads its own binary and its nimcache listing); the add-ons
+  # draw SVG with libresvg (RESVG_LIB_PATH, the dev shell's), play through a
+  # stub player script by pid and serve byte ranges on a loopback port.
+  spec("test_fasthtml_minimal_no_addons"),
+  spec("test_fasthtml_media_audio_svg"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =
