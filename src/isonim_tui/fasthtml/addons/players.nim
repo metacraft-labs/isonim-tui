@@ -16,7 +16,13 @@ type
   PlayerSet* = ref object
     live: Table[int, string]   ## pid → the file it plays
 
-var environ {.importc, header: "<unistd.h>".}: cstringArray
+when defined(macosx):
+  # macOS's <unistd.h> does not declare `environ`; <crt_externs.h> gives it.
+  proc nsGetEnviron(): ptr cstringArray {.importc: "_NSGetEnviron", header: "<crt_externs.h>".}
+  proc currentEnviron(): cstringArray = nsGetEnviron()[]
+else:
+  var environ {.importc, header: "<unistd.h>".}: cstringArray
+  proc currentEnviron(): cstringArray = environ
 
 proc newPlayerSet*(): PlayerSet = PlayerSet(live: initTable[int, string]())
 
@@ -44,7 +50,7 @@ proc spawnArgv*(argv: seq[string]): (int, string) =
   let args = allocCStringArray(argv)
   defer: deallocCStringArray(args)
   var pid: Pid
-  let rc = posix_spawnp(pid, argv[0].cstring, fa, attr, args, environ)
+  let rc = posix_spawnp(pid, argv[0].cstring, fa, attr, args, currentEnviron())
   if rc != 0: return (0, argv[0] & ": " & $strerror(rc))
   (int(pid), "")
 
