@@ -133,6 +133,30 @@
 // falsifying_mutation: in shell.html make parseQuestionId take the text as
 //   it is — "the answered banner" times out for the pasted URL.
 //
+// FHA-M17 (a ninth app, a 15 s undo window; a 390x844 then a 375x812 phone
+// with mobile emulation and real taps): a question with files fills the
+// width with the drawer shut and a 44px `Files (2)` chip; the chip opens the
+// drawer over the whole screen with wrapped lines and a 44px `× Close`, which
+// gives the question back; going to another question closes it; no sideways
+// scrolling in the shell or the page (a ten-column table, a 400-character
+// code line); every control 44px tall and every field 16px, shell and page;
+// pick, Send, Prev to the Undo Send strip, Cancel send, a message, Send again
+// (written) and the Go to box, all by taps; a 1000x760 desktop still opening
+// the drawer by itself beside the question (negative control).
+// falsifying_mutation: in shell.html make isMobileViewport() return false —
+//   "the drawer waits behind a 44px Files (2) chip" fails (the drawer is on).
+// falsifying_mutation: in shell.html drop the `#files.on` overlay rule of the
+//   phone query — "the drawer covers the screen" fails.
+// falsifying_mutation: drop the 16px font-size rules of the phone query
+//   (shell.html) — "every field at least 16px" fails on the comment box.
+// falsifying_mutation: drop the 44px min-height of buttons in both phone
+//   queries (shell.html's and feedback-kit.css's, which the shell links too;
+//   either alone still gives a 390px phone's shell 44px buttons) — "a 44px
+//   Files (2) chip" fails (37px).
+// falsifying_mutation: in feedback-kit.css drop the 44px min-height of a
+//   label holding a radio or checkbox — "every control at least 44px tall"
+//   fails on the page's checkbox label (26px).
+//
 // The CDP client: a tab whose renderer is killed (chrome://kill) fails the call waiting on it
 // at once (not after its 30 s deadline), while another tab's call in flight
 // is answered.
@@ -1259,6 +1283,240 @@ try {
   for (const t of noLocks) await waitFor(`document.getElementById('pending').textContent === '4 pending'`, "live in every heartbeat tab", 8000, t);
   ok("FHA-M15: without Web Locks the tabs elect one leader by heartbeat; all eight load and update live");
   await stopApp(a8);
+
+  // --- FHA-M17: a phone (FHA-AREQ21, §5.6) -------------------------------
+  // A 390x844 phone (mobile emulation, touch, the viewport meta honoured),
+  // then a 375x812 one; real taps (Input.dispatchTouchEvent) at the centre of
+  // what is drawn, so a control covered by another is not hit.
+  const state9 = join(root, "state9");
+  const q9 = (id, title, at, extra, html, files = []) => {
+    const dir = join(state9, "queue", id);
+    mkdirSync(join(dir, "files"), { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, created_at: at, asker: "host-p:w1",
+      ah_session_id: "s-9", ...(html ? { html_entry: "index.html" } : {}), ...extra,
+      referenced_files: files.map((f) => ({ id: f.name, label: f.label, kind: "file", src: "files/" + f.name })) }));
+    if (html) writeFileSync(join(dir, "index.html"), html);
+    for (const f of files) writeFileSync(join(dir, "files", f.name), f.text);
+  };
+  const longLine9 = Array.from({ length: 40 }, (_, i) => "token" + i).join(" ").padEnd(320, "y");
+  q9("q-901", "Phone pick", "2026-12-18T09:01:00Z", { type: "options", options: ["Merge", "Hold"],
+    prompt: "Merge the retry branch now, or hold it until the soak test ends?" }, null, [
+    { name: "f-91-plan", label: "docs/very/long/directory/name/for/a/phone/screen/plan.md",
+      text: "plan line 1\n" + longLine9 + "\nplan line 3\n" },
+    { name: "f-92-notes", label: "notes.txt", text: "notes line 1\n" }]);
+  const wideCells = Array.from({ length: 10 }, (_, i) => "<td>column-" + i + "-with-a-long-unbroken-value</td>").join("");
+  q9("q-902", "Phone wide", "2026-12-18T09:02:00Z", { type: "custom_form" }, kitHead +
+    "<h1>Phone wide</h1><table><tr>" + wideCells + "</tr><tr>" + wideCells + "</tr></table>" +
+    "<pre id=wide>" + "x".repeat(400) + "</pre>" +
+    "<form class=ah-stack><label for=n9>Name</label><input id=n9 type=text name=name value=''>" +
+    "<label for=t9>Why</label><textarea id=t9 name=why></textarea>" +
+    "<label for=s9>Size</label><select id=s9 name=size><option>small</option><option>large</option></select>" +
+    "<label><input type=checkbox name=ok> OK</label><label><input type=radio name=r value=a> A</label>" +
+    "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  q9("q-903", "Phone three", "2026-12-18T09:03:00Z", { type: "options", options: ["Yes", "No"] }, null, [
+    { name: "f-93-other", label: "src/other.nim", text: "other line 1\n" }]);
+  const a9 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state9,
+    "--undo-window-secs", "15"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a9);
+  const url9 = await firstLine(a9.stdout, /(http:\/\/\S+)/, 10000);
+  const tab9 = await newTab();
+  const phone = async (width, height) => {
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 3, mobile: true }, tab9);
+    await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, tab9);
+  };
+  await phone(390, 844);
+  // A tap at the centre of the element `expr` names (in the frame when
+  // `inFrame`), scrolled into view first; in the shell the element drawn
+  // there must be it (or inside it).
+  const tap = async (expr, inFrame = false) => {
+    const c = await evaluate(`(() => { const el = (${expr}); if (!el) return null;
+      el.scrollIntoView({ block: 'center' });
+      const r = el.getBoundingClientRect(), fr = document.getElementById('frame').getBoundingClientRect();
+      const x = r.left + r.width / 2 + (${inFrame} ? fr.left : 0), y = r.top + r.height / 2 + (${inFrame} ? fr.top : 0);
+      const hit = document.elementFromPoint(x, y);
+      return { x, y, hit: ${inFrame} ? hit === document.getElementById('frame') : (hit === el || el.contains(hit)) }; })()`, tab9);
+    assert.ok(c, "nothing to tap: " + expr);
+    assert.ok(c.hit, "something else is drawn over " + expr);
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: c.x, y: c.y }] }, tab9);
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, tab9);
+  };
+  const shows9 = (title) => waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title)} &&
+    ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback && ${FD}.querySelector('h1') &&
+    ${FD}.querySelector('h1').textContent === ${JSON.stringify(title)}`, "phone shows " + title, 8000, tab9);
+  const layout9 = () => evaluate(`(() => { const fr = document.getElementById('frame').getBoundingClientRect();
+    const t = document.getElementById('files-toggle'), tr = t.getBoundingClientRect();
+    const fd = document.getElementById('frame').contentDocument;
+    return { mobile: window.matchMedia('(max-width: 768px)').matches, vw: window.innerWidth, frameW: Math.round(fr.width),
+      filesOn: document.getElementById('files').classList.contains('on'),
+      chip: t.hidden ? null : { text: t.textContent, h: tr.height, visible: tr.width > 0 && tr.right <= window.innerWidth &&
+        tr.bottom <= window.innerHeight, pressed: t.getAttribute('aria-pressed') },
+      shellSW: document.documentElement.scrollWidth, frameSW: fd.documentElement.scrollWidth,
+      frameCW: fd.documentElement.clientWidth }; })()`, tab9);
+
+  await open(url9, "q-901", tab9);
+  await shows9("Phone pick");
+  await sleep(700);                                     // any auto-open would have happened
+  let L = await layout9();
+  assert.equal(L.vw, 390);
+  assert.equal(L.mobile, true);                         // vacuity guard: the phone query matches
+  assert.equal(L.filesOn, false, "the drawer stays shut on a phone: " + JSON.stringify(L));
+  assert.ok(L.frameW >= 360, "the question has the full width: " + JSON.stringify(L));
+  assert.ok(L.chip && L.chip.text === "Files (2)" && L.chip.visible && L.chip.h >= 44 && L.chip.pressed === "false",
+    "the Files (2) chip, visible and 44px tall: " + JSON.stringify(L));
+  ok("FHA-M17: on a 390x844 phone a question with files fills the width; the drawer waits behind a 44px Files (2) chip");
+
+  await tap(`document.getElementById('files-toggle')`);
+  await waitFor(`document.getElementById('files').classList.contains('on') && document.querySelector('#file-view #L2')`,
+    "the files overlay at the first file", 8000, tab9);
+  const ov = await evaluate(`(() => { const f = document.getElementById('files').getBoundingClientRect();
+    const c = document.getElementById('files-close'), cr = c.getBoundingClientRect();
+    const v = document.getElementById('file-view');
+    const l1 = document.getElementById('L1').getBoundingClientRect(), l2 = document.getElementById('L2').getBoundingClientRect();
+    const mid = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+    return { w: f.width, h: f.height, left: f.left, top: f.top, vw: window.innerWidth, vh: window.innerHeight,
+      covers: document.getElementById('files').contains(mid), close: c.textContent, closeH: cr.height,
+      closeIn: cr.left >= 0 && cr.right <= window.innerWidth && cr.top >= 0,
+      one: l1.height, two: l2.height, sw: v.scrollWidth, cw: v.clientWidth,
+      sel: document.querySelector('#file-list button.sel').getAttribute('data-src') }; })()`, tab9);
+  assert.ok(ov.w >= 370 && ov.w >= ov.vw - 1 && ov.left === 0 && ov.top === 0 && ov.h >= ov.vh - 1,
+    "the drawer covers the screen: " + JSON.stringify(ov));
+  assert.ok(ov.covers, "the drawer is drawn on top: " + JSON.stringify(ov));
+  assert.equal(ov.sel, "files/f-91-plan");
+  assert.ok(ov.two > ov.one * 1.5 && ov.sw <= ov.cw + 1, "the long line wraps, no sideways scroll: " + JSON.stringify(ov));
+  assert.ok(/×\s*Close/.test(ov.close) && ov.closeH >= 44 && ov.closeIn, "a 44px × Close button: " + JSON.stringify(ov));
+  await tap(`document.getElementById('files-close')`);
+  await waitFor(`!document.getElementById('files').classList.contains('on')`, "the overlay closed", 4000, tab9);
+  L = await layout9();
+  assert.ok(L.frameW >= 360 && L.chip.pressed === "false", "back to the full-width question: " + JSON.stringify(L));
+  await tap(`document.getElementById('frame')`);       // the question is what is drawn again (tap() checks the hit)
+  ok("FHA-M17: tapping Files (2) opens the drawer over the whole screen, lines wrapped; × Close gives the question back");
+
+  // Another question, reached while the overlay is open, shows at once.
+  await tap(`document.getElementById('files-toggle')`);
+  await waitFor(`document.getElementById('files').classList.contains('on')`, "the overlay open again", 4000, tab9);
+  await evaluate(`(document.getElementById('goto-id').value = 'q-903', document.getElementById('goto').requestSubmit(), true)`, tab9);
+  await shows9("Phone three");
+  await sleep(500);
+  L = await layout9();
+  assert.equal(L.filesOn, false, "moving on closes the overlay: " + JSON.stringify(L));
+  assert.ok(L.chip && L.chip.text === "Files (1)", JSON.stringify(L));
+  ok("FHA-M17: going to another question closes the overlay; that question's drawer stays shut too");
+
+  // Nothing wider than the screen: the shell, the generated page, and a page
+  // with a ten-column table and a 400-character code line.
+  const noOverflow = (L, what) => {
+    assert.ok(L.shellSW <= L.vw, what + ": the shell scrolls sideways " + JSON.stringify(L));
+    assert.ok(L.frameSW <= L.frameCW, what + ": the question scrolls sideways " + JSON.stringify(L));
+  };
+  noOverflow(await layout9(), "Phone three");
+  await evaluate(`(document.getElementById('goto-id').value = 'q-902', document.getElementById('goto').requestSubmit(), true)`, tab9);
+  await shows9("Phone wide");
+  const wide = await evaluate(`(() => { const d = ${FD}; const t = d.querySelector('table'), p = d.getElementById('wide');
+    return { tSW: t.scrollWidth, tCW: t.clientWidth, pSW: p.scrollWidth, pCW: p.clientWidth,
+      tRight: t.getBoundingClientRect().right, pRight: p.getBoundingClientRect().right, vw: d.documentElement.clientWidth }; })()`, tab9);
+  assert.ok(wide.tSW > wide.vw && wide.pSW > wide.vw, "vacuity guard: the table and the code are wider than the phone " + JSON.stringify(wide));
+  assert.ok(wide.tRight <= wide.vw && wide.pRight <= wide.vw, "they scroll inside their own box " + JSON.stringify(wide));
+  noOverflow(await layout9(), "Phone wide");
+  ok("FHA-M17: no sideways scrolling in the shell or the question, a wide table and a 400-character code line included");
+
+  // Touch targets and iOS zoom: 44px controls, 16px fields, shell and page.
+  const sizes = await evaluate(`(() => { const d = ${FD}, h = (el) => el.getBoundingClientRect().height;
+    const fs = (el) => parseFloat(getComputedStyle(el).fontSize);
+    const shell = ['prev', 'next', 'priority', 'goto-id', 'goto-go', 'send-message', 'comment']
+      .map((id) => [id, h(document.getElementById(id))]);
+    const page = Array.from(d.querySelectorAll('button, select, input[type=text], label'))
+      .filter((el) => el.tagName !== 'LABEL' || el.querySelector('input[type=radio], input[type=checkbox]'))
+      .map((el) => [el.outerHTML.slice(0, 40), h(el)]);
+    const fonts = [['comment', fs(document.getElementById('comment'))], ['goto-id', fs(document.getElementById('goto-id'))],
+      ['priority', fs(document.getElementById('priority'))]]
+      .concat(Array.from(d.querySelectorAll('input[type=text], textarea, select')).map((el) => [el.name, fs(el)]));
+    return { shell, page, fonts }; })()`, tab9);
+  assert.ok(sizes.page.length >= 5 && sizes.fonts.length >= 6, "vacuity guard: " + JSON.stringify(sizes));
+  for (const [what, hh] of sizes.shell.concat(sizes.page)) assert.ok(hh >= 44, `${what} is ${hh}px tall, under 44px`);
+  for (const [what, f] of sizes.fonts) assert.ok(f >= 16, `${what} has a ${f}px font: iOS Safari zooms on focus`);
+  ok("FHA-M17: every control is at least 44px tall and every field at least 16px, in the shell and in the page");
+
+  // The whole flow by taps: pick, Send (held 15 s), Prev back to it, Cancel
+  // send, a message, Send again, written; then the Go to box.
+  await evaluate(`(document.getElementById('goto-id').value = 'q-901', document.getElementById('goto').requestSubmit(), true)`, tab9);
+  await shows9("Phone pick");
+  const picks = await evaluate(`Array.from(${FD}.querySelectorAll('label')).filter((l) => l.querySelector('input[type=radio]'))
+    .map((l) => l.getBoundingClientRect().height)`, tab9);
+  assert.ok(picks.length === 2 && picks.every((x) => x >= 44), "the generated page's options are 44px: " + JSON.stringify(picks));
+  await tap(`Array.from(${FD}.querySelectorAll('label')).find((l) => l.textContent.trim() === 'Hold')`, true);
+  await waitFor(`${FD}.querySelector('input[value=Hold]').checked`, "the tap picked Hold", 4000, tab9);
+  await tap(`${FD}.querySelector('[data-ah-submit]')`, true);
+  await waitFor(`/· 1 sending$/.test(document.getElementById('pending').textContent) &&
+    document.getElementById('title').textContent !== 'Phone pick'`, "held, the tab moved on", 8000, tab9);
+  await tap(`document.getElementById('prev')`);
+  await waitFor(`document.getElementById('title').textContent === 'Phone pick' && document.getElementById('held').classList.contains('on')`,
+    "Prev back to the held question", 8000, tab9);
+  const held = await evaluate(`(() => { const s = document.getElementById('held'), r = s.getBoundingClientRect();
+    const b = document.getElementById('cancel-send').getBoundingClientRect();
+    return { text: document.getElementById('held-text').textContent, left: r.left, right: r.right, sw: s.scrollWidth,
+      cw: s.clientWidth, bh: b.height, bIn: b.left >= 0 && b.right <= window.innerWidth && b.bottom <= window.innerHeight,
+      vw: window.innerWidth, shellSW: document.documentElement.scrollWidth }; })()`, tab9);
+  assert.match(held.text, /being sent in 1[0-5] s/);
+  assert.ok(held.left >= 0 && held.right <= held.vw && held.sw <= held.cw && held.shellSW <= held.vw,
+    "the Undo Send strip fits the screen: " + JSON.stringify(held));
+  assert.ok(held.bh >= 44 && held.bIn, "Cancel send is 44px and on screen: " + JSON.stringify(held));
+  await tap(`document.getElementById('cancel-send')`);
+  await waitFor(`!document.getElementById('held').classList.contains('on') && !/sending/.test(document.getElementById('pending').textContent)`,
+    "cancelled", 8000, tab9);
+  await waitFor(`${FD}.querySelector('input[value=Hold]') && ${FD}.querySelector('input[value=Hold]').checked`, "the pick restored", 8000, tab9);
+  assert.equal(existsSync(join(state9, "answers", "q-901.json")), false);
+  await evaluate(`(document.getElementById('comment').value = 'from the phone', true)`, tab9);
+  await tap(`document.getElementById('send-message')`);
+  await waitFor(`Array.from(document.querySelectorAll('#thread .msg.operator .text')).some((t) => t.textContent === 'from the phone')`,
+    "the message in the thread", 8000, tab9);
+  assert.match(readFileSync(join(state9, "queue", "q-901", "comments.jsonl"), "utf8"), /from the phone/);
+  await evaluate(`(document.getElementById('comment').value = 'sent with the answer', true)`, tab9);
+  await tap(`${FD}.querySelector('[data-ah-submit]')`, true);
+  await waitFor(`/· 1 sending$/.test(document.getElementById('pending').textContent)`, "held again", 8000, tab9);
+  const stop9 = Date.now() + 25000;
+  while (!existsSync(join(state9, "answers", "q-901.json")) && Date.now() < stop9) await sleep(200);
+  const ans9 = JSON.parse(readFileSync(join(state9, "answers", "q-901.json"), "utf8"));
+  assert.equal(ans9.surface, "web");
+  assert.deepEqual(ans9.response.selectedOptions, ["Hold"], JSON.stringify(ans9));
+  assert.equal(ans9.comment, "sent with the answer");
+  await tap(`document.getElementById('goto-id')`);
+  await evaluate(`(document.getElementById('goto-id').value = '\`q-903\`', true)`, tab9);
+  await tap(`document.getElementById('goto-go')`);
+  await shows9("Phone three");
+  assert.equal(await evaluate(`location.search`, tab9), "?q=q-903");
+  ok("FHA-M17: by taps on a phone: pick, Send, Prev to the 15 s Undo Send strip, Cancel send, a message, Send again (written), Go to");
+
+  // A 375x812 phone: the same, opened afresh.
+  await phone(375, 812);
+  await open(url9, "q-903", tab9);
+  await shows9("Phone three");
+  await sleep(700);
+  L = await layout9();
+  assert.equal(L.vw, 375);
+  assert.equal(L.filesOn, false, JSON.stringify(L));
+  assert.ok(L.frameW >= 345 && L.chip && L.chip.h >= 44, JSON.stringify(L));
+  noOverflow(L, "375 wide");
+  ok("FHA-M17: on a 375x812 phone too: the drawer shut, the question full width, nothing sideways");
+
+  // Negative control: the same question on a 1000x760 desktop opens the
+  // drawer by itself, beside the question (FHA-AREQ16 unchanged).
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false }, tab9);
+  await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false }, tab9);
+  await open(url9, "q-903", tab9);
+  await shows9("Phone three");
+  await waitFor(`document.getElementById('files').classList.contains('on') && document.querySelector('#file-view #L1')`,
+    "the desktop drawer open by itself", 8000, tab9);
+  const desk = await evaluate(`(() => { const f = document.getElementById('files').getBoundingClientRect(),
+    fr = document.getElementById('frame').getBoundingClientRect();
+    return { mobile: window.matchMedia('(max-width: 768px)').matches, pos: getComputedStyle(document.getElementById('files')).position,
+      fw: f.width, frameW: fr.width, side: fr.right <= f.left + 1,
+      close: getComputedStyle(document.querySelector('#files-close .m-only')).display }; })()`, tab9);
+  assert.equal(desk.mobile, false);
+  assert.equal(desk.pos, "static");
+  assert.ok(desk.side && desk.fw < 520 && desk.frameW > 450, "side by side: " + JSON.stringify(desk));
+  assert.equal(desk.close, "none");
+  ok("FHA-M17: negative control: on a 1000x760 desktop the drawer still opens by itself beside the question");
+  await stopApp(a9);
 
   // --- the CDP client: a killed renderer fails its tab's calls at once ----
   // A renderer that dies never answers; the client must fail the calls

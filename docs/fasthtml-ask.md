@@ -449,7 +449,9 @@ the file list keeps its file name and shortens its directory with `…`. The
 page's links open a file in the drawer too, and the **Files (N)** button in the
 top bar (or **×**) hides and shows it; once hidden, it stays hidden until you
 move to another question. The page is not reloaded, so what was typed into the
-form stays. In the terminal, `[Files (N)]` on the first
+form stays. On a phone the drawer does not open by itself: **Files (N)** opens
+it over the whole screen and **× Close** gives the question back (see
+[On a phone](#on-a-phone)). In the terminal, `[Files (N)]` on the first
 row and `Ctrl+F` open the viewer.
 
 ### Messages to the asker
@@ -667,6 +669,21 @@ The kit is served without a token at `/api/v1/feedback-kit.css`,
 `/api/v1/feedback-client.js`, `/api/v1/feedback-kit.md` and
 `/api/v1/feedback-portable-subset.json`, and next to each question page.
 
+### On a phone
+
+The page works in a phone's browser (iOS Safari, Android Chrome) at any width
+up to 768 px. The top bar wraps onto a few rows with the question's title
+first; nothing is wider than the screen, so there is no sideways scrolling,
+and wide tables and code in a question scroll inside their own box. Every
+button, option and field is at least 44 px tall, and fields use a 16 px font,
+so iOS does not zoom in when you tap one. The comment box and its button stay
+above the browser's toolbar and the home indicator. A question with files
+shows full width with a **Files (N)** button in the top bar; tapping it opens
+the files over the whole screen, with **× Close** to go back, and moving to
+another question closes them. On a desktop (wider than 768 px) nothing
+changes. To reach the app from a phone, serve its URL over HTTPS, for example
+through a tunnel; the app itself only listens on the address `--host` gives.
+
 ### Restarting
 
 The URL token is kept in `DIR/.web-token`, so a restart on the same
@@ -705,7 +722,8 @@ client` in a real pty beside the running app. `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty, also with `--graphics=kitty` and
 `--graphics=unicode`. `just test-fasthtml-ask-browser`
-drives the web surface in headless Chromium. It runs the app and the browser
+drives the web surface in headless Chromium, on a desktop viewport and on
+emulated 390x844 and 375x812 phones with touch taps. It runs the app and the browser
 in a network namespace of their own with only loopback (`unshare`, then `lo`
 up with `ip`), so the host's network cannot disturb the browser; where no such
 namespace can be made (macOS, Linux with user namespaces off) it prints a

@@ -6,6 +6,13 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask`'s browser page works on a phone (FHA-AREQ21): at 768 px and
+  narrower the top bar wraps with no sideways scrolling, controls are 44 px
+  tall and fields 16 px (no iOS zoom on focus), the page fills `100dvh` inside
+  the safe-area insets, and the files drawer no longer opens by itself — the
+  **Files (N)** button opens it over the whole screen with **× Close**. The
+  kit's stylesheet makes question pages fit a phone too (tables and code
+  scroll in their own box, 44 px options and buttons). Desktop is unchanged.
 - `fasthtml-ask` ranks **blocking** questions above urgent ones (FHA-AREQ20): a
   live native question dialog that the asking side queued (`request.json`
   `session_priority: "blocking"` beside a `native_question` object) comes first

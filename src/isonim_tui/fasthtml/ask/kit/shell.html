@@ -2,11 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FastHTML Ask</title>
 <link rel="stylesheet" href="api/v1/feedback-kit.css">
 <style>
-  body { padding: 0; max-width: none; display: flex; flex-direction: column; height: 100vh; }
+  /* The whole window; 100dvh where it exists, so a phone's address bar never
+     hides the comment strip (FHA-AREQ21). The safe-area insets are 0 off a
+     notched phone. */
+  body { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    max-width: none; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
   #bar { display: flex; align-items: center; gap: 10px; padding: 8px 16px;
     background: var(--ah-surface); border-bottom: 1px solid var(--ah-border); flex-wrap: wrap; }
   #bar .title { font-weight: 600; flex: 1; min-width: 12em; overflow: hidden;
@@ -33,7 +37,7 @@
   .msg.operator .who { color: var(--ah-brand); }
   .msg.agent .who { color: var(--ah-accent); }
   .msg .when { color: var(--ah-fg-muted); font-size: .85em; margin-right: 6px; }
-  #foot { display: flex; gap: 10px; align-items: flex-start; padding: 8px 16px;
+  #foot { display: flex; gap: 10px; align-items: flex-start; padding: 8px 16px max(8px, env(safe-area-inset-bottom));
     border-top: 1px solid var(--ah-border); background: var(--ah-surface); }
   #foot textarea { min-height: 2.4em; height: 2.4em; flex: 1; }
   #foot .hint { align-self: center; }
@@ -149,6 +153,39 @@
   #answer-card dd.failed { color: var(--ah-danger); font-weight: 600; }
   #missing.compact { padding: 10px 16px; text-align: left; }
   #missing.compact #missing-title { margin-bottom: 6px; }
+  .m-only { display: none; }
+  /* A phone (FHA-AREQ21, §5.6): the same controls, reflowed for one narrow
+     column and a finger. isMobileViewport() in the script below uses this
+     same query: the files drawer does not open by itself here, and opened
+     from its chip it covers the whole screen. */
+  @media (max-width: 768px) {
+    #bar { gap: 6px; padding: 6px 10px; }
+    #bar .title { flex: 1 1 100%; order: -1; min-width: 0; }
+    #right { flex-wrap: wrap; gap: 6px; min-width: 0; }
+    #prio-why { flex: 1 1 100%; max-width: 100%; white-space: normal; }
+    #blocking { white-space: normal; }
+    #goto { flex: 1 1 12em; min-width: 0; }
+    #goto-id { flex: 1 1 auto; width: auto; min-width: 0; }
+    button, select, #goto-id, #files-toggle, #file-wrap, #files-close {
+      min-height: 44px; padding: 8px 14px; }
+    #file-list button { min-height: 44px; align-items: center; }
+    /* At 16px or more, iOS Safari does not zoom the page on focus. */
+    input, textarea, select, #goto-id, #priority, #comment { font-size: max(16px, 1rem); }
+    #held.on, #commit.on, #srv-error.on { flex-wrap: wrap; }
+    #held, #commit, #srv-error { padding: 8px 10px; }
+    #commit pre { flex: 1 1 100%; }
+    #foot { gap: 8px; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); align-items: stretch; }
+    #foot label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    #foot textarea { min-height: 44px; height: 44px; min-width: 0; }
+    #missing { padding: 20px 10px; }
+    #answer-card { margin: 8px 10px 0; }
+    #files.on { position: fixed; inset: 0; z-index: 50; width: 100%; min-width: 0; max-width: none;
+      border-left: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    #files header { padding: 6px 10px; }
+    #files-close { font-weight: 600; color: var(--ah-fg); border-color: var(--ah-fg-muted); }
+    .m-only { display: inline; }
+  }
 </style>
 </head>
 <body>
@@ -195,7 +232,7 @@
       <button id="send-message" title="Message the asker without answering (Ctrl+Enter)">Send message</button></div>
   </div>
   <aside id="files" aria-label="Referenced files">
-    <header><h2 id="files-title">Referenced files</h2><button id="file-wrap" class="chip" aria-pressed="true" title="Wrap long lines">Wrap</button><button id="files-close" class="chip" title="Close">×</button></header>
+    <header><h2 id="files-title">Referenced files</h2><button id="file-wrap" class="chip" aria-pressed="true" title="Wrap long lines">Wrap</button><button id="files-close" class="chip" title="Close" aria-label="Close the files">×<span class="m-only"> Close</span></button></header>
     <ul id="file-list"></ul>
     <div id="file-meta"></div>
     <div id="file-view"></div>
@@ -226,6 +263,14 @@
   // stays closed until the tab moves to another question.
   var filesOpen = false, fileSel = null, fileCache = {}, threadKey = "";
   var filesForId = null, filesAutoOpenedFor = null;
+  // A phone (FHA-AREQ21): the drawer would take the whole screen, so it
+  // opens only from its chip and closes when the tab moves on. The query is
+  // the stylesheet's.
+  var MOBILE_QUERY = "(max-width: 768px)";
+  function isMobileViewport() {
+    try { return !!(window.matchMedia && window.matchMedia(MOBILE_QUERY).matches); } catch (e) { return false; }
+  }
+  window.__ahIsMobileViewport = isMobileViewport;
   var $ = function (id) { return document.getElementById(id); };
   var frame = $("frame");
 
@@ -852,8 +897,9 @@
   function renderFiles(cur) {
     var list = refs(cur);
     var id = cur ? cur.id : null;
-    if (id !== filesForId) { filesForId = id; filesAutoOpenedFor = null; fileSel = null; }
-    if (id && list.length && filesAutoOpenedFor !== id) { filesAutoOpenedFor = id; filesOpen = true; }
+    var mobile = isMobileViewport();
+    if (id !== filesForId) { filesForId = id; filesAutoOpenedFor = null; fileSel = null; if (mobile) filesOpen = false; }
+    if (id && list.length && filesAutoOpenedFor !== id) { filesAutoOpenedFor = id; if (!mobile) filesOpen = true; }
     var toggle = $("files-toggle");
     toggle.hidden = list.length === 0;
     toggle.textContent = "Files (" + list.length + ")";
@@ -1053,6 +1099,13 @@
     $("file-wrap").setAttribute("aria-pressed", unwrapped ? "false" : "true");
   };
   $("files-close").onclick = function () { filesOpen = false; renderFiles(shown()); };
+  // Turned to a phone's width with the drawer open (a rotation, a narrowed
+  // window): close it rather than cover the question.
+  try {
+    var mq = window.matchMedia(MOBILE_QUERY);
+    var onMq = function () { if (mq.matches && filesOpen) { filesOpen = false; renderFiles(shown()); } };
+    if (mq.addEventListener) mq.addEventListener("change", onMq); else if (mq.addListener) mq.addListener(onMq);
+  } catch (e) { /* no matchMedia: never a phone */ }
   $("goto").onsubmit = function (ev) { ev.preventDefault(); goTo($("goto-id").value); };
   $("goto-id").addEventListener("input", function () { $("goto-id").classList.remove("bad"); });
   $("comment").addEventListener("keydown", function (ev) {
