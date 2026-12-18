@@ -189,27 +189,40 @@ suite "FHA-AREQ17: the tier under tmux follows the attached clients":
   let kitty = TmuxClient(pid: 13, termname: "xterm-kitty", termtype: "kitty(0.42.0)",
                          features: PlainFeatures)
 
-  test "stale TERM_PROGRAM=iTerm.app with a mosh client: text":
-    check chooseTier(gmAuto, underTmux(@[mosh]))[0] == gtAsciiFallback
+  proc isMedia(c: (GraphicsTier, bool, string)): bool = c[0] == gtHalfBlock and c[1]
+
+  test "only mosh clients: media mode (text prose, images and charts as half blocks)":
+    check chooseGraphics(gmAuto, underTmux(@[mosh])).isMedia
     check "mosh" in chooseTier(gmAuto, underTmux(@[mosh]))[1]
-    # A Sixel client beside the mosh one: still text, for both to read it.
-    check chooseTier(gmAuto, underTmux(@[iterm, mosh]))[0] == gtAsciiFallback
+    # m4's `terminal-features *:sixel` makes a mosh client claim Sixel: still mosh.
+    var forced = mosh
+    forced.features = SixelFeatures
+    check chooseGraphics(gmAuto, underTmux(@[forced, mosh])).isMedia
+
+  test "FHA-AREQ18: one Sixel client beside a stale mosh client: native Sixel":
+    # tmux decodes the Sixel and sends it only to the client that shows it.
+    let c = chooseGraphics(gmAuto, underTmux(@[iterm, mosh]))
+    check c[0] == gtSixelNative and not c[1]
+    check "not to the mosh clients" in c[2]
+    check chooseGraphics(gmAuto, underTmux(@[mosh, mosh, iterm]))[0] == gtSixelNative
+    # A tmux without Sixel support cannot: media mode then.
+    check chooseGraphics(gmAuto, underTmux(@[iterm, mosh], sixel = false)).isMedia
 
   test "a client with the sixel feature: native Sixel, never passthrough":
     check chooseTier(gmAuto, underTmux(@[iterm])) == (gtSixelNative,
           "auto: under tmux, which draws Sixel for each of its clients")
     # A tmux built without Sixel cannot draw it: iTerm2's own images then.
     check chooseTier(gmAuto, underTmux(@[iterm], sixel = false))[0] == gtITerm2Direct
-    # A client without the feature beside it: text.
+    # A client without the feature beside it: Sixel for the one that shows it.
     let plain = TmuxClient(pid: 14, termname: "xterm-256color", features: PlainFeatures)
-    check chooseTier(gmAuto, underTmux(@[iterm, plain]))[0] == gtAsciiFallback
-    check chooseTier(gmAuto, underTmux(@[plain]))[0] == gtAsciiFallback
+    check chooseTier(gmAuto, underTmux(@[iterm, plain]))[0] == gtSixelNative
+    check chooseGraphics(gmAuto, underTmux(@[plain])).isMedia
 
   test "direct iTerm2 outside tmux: iTerm2 images":
     check chooseTier(gmAuto, GraphicsEnv(term: "xterm-256color", termProgram: "iTerm.app",
                                          lcTerminal: "iTerm2"))[0] == gtITerm2Direct
 
-  test "nested tmux: native Sixel when its own clients show it, text when one is mosh":
+  test "nested tmux: native Sixel when one of its own clients shows it, media when only mosh":
     check chooseTier(gmAuto, underTmux(@[nested]))[0] == gtSixelNative     # outer not read
     var viaITerm = nested
     viaITerm.outerProbed = true
@@ -218,23 +231,30 @@ suite "FHA-AREQ17: the tier under tmux follows the attached clients":
     var viaMosh = nested
     viaMosh.outerProbed = true
     viaMosh.outer = @[mosh]
-    check chooseTier(gmAuto, underTmux(@[viaMosh]))[0] == gtAsciiFallback
+    check chooseGraphics(gmAuto, underTmux(@[viaMosh])).isMedia
+    var viaBoth = nested
+    viaBoth.outerProbed = true
+    viaBoth.outer = @[mosh, iterm]
+    check chooseTier(gmAuto, underTmux(@[viaBoth]))[0] == gtSixelNative
     var detachedOuter = nested
     detachedOuter.outerProbed = true
-    check chooseTier(gmAuto, underTmux(@[detachedOuter]))[0] == gtAsciiFallback
+    check chooseGraphics(gmAuto, underTmux(@[detachedOuter])).isMedia
     # A nested tmux never gets single-hop passthrough, whatever is behind it.
     var nestedKitty = TmuxClient(pid: 15, termname: "tmux-256color", termtype: "tmux 3.8",
                                  features: PlainFeatures, nested: true, outerProbed: true,
                                  outer: @[kitty])
-    check chooseTier(gmAuto, underTmux(@[nestedKitty]))[0] == gtAsciiFallback
-    check chooseTier(gmAuto, underTmux(@[viaITerm], sixel = false))[0] == gtAsciiFallback
+    check chooseGraphics(gmAuto, underTmux(@[nestedKitty])).isMedia
+    check chooseGraphics(gmAuto, underTmux(@[viaITerm], sixel = false)).isMedia
 
-  test "Kitty clients: placeholders; no client, or tmux unreadable: text":
+  test "Kitty clients: placeholders; no client, or tmux unreadable: media":
     check chooseTier(gmAuto, underTmux(@[kitty]))[0] == gtKittyPlaceholder
-    check chooseTier(gmAuto, underTmux(@[]))[0] == gtAsciiFallback
-    check chooseTier(gmAuto, underTmux(@[iterm], probed = false))[0] == gtAsciiFallback
+    check chooseTier(gmAuto, underTmux(@[kitty, mosh]))[0] != gtKittyPlaceholder
+    check chooseGraphics(gmAuto, underTmux(@[])).isMedia
+    check chooseGraphics(gmAuto, underTmux(@[iterm], probed = false)).isMedia
     # Explicit modes are the user's: kept under tmux too.
     check chooseTier(gmITerm2, underTmux(@[mosh]))[0] == gtITerm2Direct
+    check chooseGraphics(gmMedia, underTmux(@[iterm])).isMedia
+    check not chooseGraphics(gmHalfBlock, underTmux(@[mosh]))[1]   # whole-page half blocks
 
   test "list-clients output parsed, filtered to the app's sessions":
     let listing = "101\t$1\txterm-256color\tiTerm2 3.6.1\t" & SixelFeatures & "\n" &
@@ -267,10 +287,15 @@ suite "FHA-M6: choosing the tier":
           gtITerm2Direct
     check chooseTier(gmAuto, GraphicsEnv(term: "foot"))[0] == gtSixelNative
     # Outside tmux, mosh shows no picture escape whatever LC_TERMINAL says.
-    check chooseTier(gmAuto, GraphicsEnv(term: "xterm-256color", lcTerminal: "iTerm2",
-                                         underMosh: true))[0] == gtAsciiFallback
+    check chooseGraphics(gmAuto, GraphicsEnv(term: "xterm-256color", lcTerminal: "iTerm2",
+                                             underMosh: true)) ==
+          (gtHalfBlock, true, "auto: under mosh, which shows no picture escape: " &
+                              "text, images and charts as half-block cells")
+    # No pixel protocol: media mode on a 24-bit colour terminal, text otherwise.
+    check chooseGraphics(gmAuto, GraphicsEnv(term: "xterm-256color", colorTerm: "truecolor"))[1]
+    check chooseTier(gmAuto, GraphicsEnv(term: "xterm-256color", colorTerm: ""))[0] == gtAsciiFallback
     for s in ["auto", "kitty", "kitty-direct", "sixel", "iterm2", "unicode", "octant", "sextant",
-              "halfblock", "off"]:
+              "halfblock", "media", "off"]:
       check parseGraphicsMode(s)[0]
     check not parseGraphicsMode("bogus")[0]
     # No TrueType font anywhere: every mode is text, and says why.

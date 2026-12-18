@@ -28,8 +28,22 @@
 ##   from iTerm2: no client → text; a nested tmux whose own client is a
 ##   Sixel terminal (a pty here that answers DA1 with 4 and XTVERSION as
 ##   iTerm2) → Sixel, which reaches that terminal through both tmuxes; that
-##   client replaced by a real `mosh-server` / `mosh-client` → text again
+##   client replaced by a real `mosh-server` / `mosh-client` → media mode:
+##   the prose as text, the chart as half-block cells, no picture escape
 ##   (skipped, said so, when mosh is not installed).
+## test_real_tmux_sixel_beside_mosh (FHA-AREQ18): a Sixel terminal and a
+##   real mosh client attached to the app's session at once: native Sixel,
+##   in bands, reaching the Sixel terminal; the mosh client's screen keeps
+##   the text and shows no escape debris.
+## test_real_tmux_self_nested_mosh (FHA-AREQ18, the m4 layout): the app's
+##   window linked into a second session whose only client is a tmux client
+##   running in a pane of the SAME server, that pane's session viewed over
+##   mosh: never Sixel (nobody would see it) — media mode.
+## test_real_tmux_wedged_server_http_prompt: the tmux server the app asks
+##   about is stopped (SIGSTOP on our own private server): the app starts,
+##   and every HTTP request in the next 9 s is answered within a second —
+##   the probing runs on its own thread, each command killed after
+##   `ProbeTimeoutMs`.
 ##
 ## falsifying_mutation: in `overlayBytes`, write the iTerm2 picture as one
 ##   `iterm2Inline` escape under tmux again — the iterm2 test finds base64
@@ -42,6 +56,15 @@
 ## falsifying_mutation: make `showsSixel` skip a nested client's own clients
 ##   AND `anyMosh` ignore them (each guards the mosh case alone) — the mosh
 ##   phase keeps Sixel.
+## falsifying_mutation: in `chooseUnderTmux`, drop the `anySixel` branch
+##   (back to "every client must show Sixel") — sixel_beside_mosh finds no
+##   Sixel.
+## falsifying_mutation: in `probeTmux`, stop at a client nested in our own
+##   server (`outerSock == here: break`, as a73fe97 did) — self_nested_mosh
+##   finds Sixel.
+## falsifying_mutation: in `runApp`, read `tmuxClientsSignature` on the loop
+##   again (synchronously, every 2 s) — wedged_server finds requests that
+##   take the whole probe timeout.
 
 import std/[os, osproc, strutils, times, monotimes, unittest, posix, sequtils, termios]
 import nim_pty
@@ -111,7 +134,9 @@ proc writeQuestion(state: string) =
       "manifest, checks every shard and reports progress to the coordinator. ".repeat(3) &
       "</p><ul><li>alpha</li><li>beta</li><li>gamma</li></ul>"
   writeFile(dir / "index.html", "<!doctype html><html><head><title>t</title></head><body>" &
-    "<h1>Deploy plan</h1><p>Pick how the build rolls out.</p>" & body &
+    "<h1>Deploy plan</h1><p>Pick how the build rolls out.</p>" &
+    """<figure data-ah-chart='{"type":"bar","x":["mon","tue","wed"],"series":[{"name":"errors",""" &
+    """"values":[3,7,5]}]}'><figcaption>Errors per day</figcaption></figure>""" & body &
     """<form><label for="r">Region</label><input id="r" type="text" name="region" value="eu-1">
 <fieldset><legend>Strategy</legend>
 <label><input type="radio" name="strategy" value="rolling" checked> Rolling</label>
@@ -305,6 +330,7 @@ suite "real tmux: fasthtml-ask pictures (FHA-AREQ17)":
       var output = readFile(raw)
       check not hasGraphicsEscape(output)
       check "1337" notin output
+      check waitUntil(proc (): bool = "▀" in a.run("capture-pane", "-p", "-t", "q"), 10)  # media: the chart
       # A nested tmux whose client is a Sixel terminal: Sixel.
       var mark = output.len
       discard o.run("new-session", "-d", "-s", "outer", "-x", $Cols, "-y", $(Rows + 1),
@@ -312,7 +338,7 @@ suite "real tmux: fasthtml-ask pictures (FHA-AREQ17)":
                       " attach -t q")
       var env: seq[(string, string)] = @[]
       for k, v in envPairs():
-        if k notin ["TMUX", "TMUX_PANE"]: env.add (k, v)
+        if k notin ["TMUX", "TMUX_PANE", "TERM"]: env.add (k, v)   # TERM set below, once
       env.add ("TERM", "xterm-256color")
       outerTerm = spawnPty(findExe("tmux", followSymlinks = false), ["-S", o.sock, "-f", o.conf, "attach", "-t", "outer"], env,
                            SpawnOptions(cols: Cols, rows: Rows + 2))
@@ -366,6 +392,10 @@ suite "real tmux: fasthtml-ask pictures (FHA-AREQ17)":
         output = readFile(raw)[mark .. ^1]
         check not hasGraphicsEscape(output)
         check longestBase64Run(a.pane) < 64
+        # Media mode: the prose is text, the chart half-block cells — and
+        # the mosh client's own screen shows both.
+        check waitUntil(proc (): bool = "▀" in a.run("capture-pane", "-p", "-t", "q"), 10)
+        check waitUntil(proc (): bool = "Pick how the build rolls out." in m.run("capture-pane", "-p"), 10)
     finally:
       if termUp:
         outerTerm.terminate()
@@ -374,3 +404,219 @@ suite "real tmux: fasthtml-ask pictures (FHA-AREQ17)":
       o.kill()
       a.kill()
       if moshPid > 0: discard posix.kill(Pid(moshPid), SIGTERM)
+
+# ----------------------------------------------------------------------------
+# FHA-AREQ18: mixed clients, self-nesting, a wedged server
+# ----------------------------------------------------------------------------
+
+proc haveMosh(): bool = findExe("mosh-server").len > 0 and findExe("mosh-client").len > 0
+
+proc startMosh(root, name, command: string; m: Tmux; rows: int): int =
+  ## A real mosh session on loopback: `mosh-server` running `command`, its
+  ## `mosh-client` in a session of `m`. The server's pid (ours to stop).
+  let outFile = root / (name & ".mosh.out")
+  discard execShellCmd("mosh-server new -i 127.0.0.1 -- env TERM=xterm-256color " & command &
+                       " < /dev/null > " & quoteShell(outFile) & " 2>&1")
+  var port, key = ""
+  for line in readFile(outFile).splitLines:
+    let f = line.splitWhitespace
+    if f.len >= 4 and f[0] == "MOSH" and f[1] == "CONNECT": (port, key) = (f[2], f[3])
+    let p = line.find("pid = ")
+    if p >= 0: result = parseInt(line[p + 6 .. ^1].strip(chars = {' ', ']'}))
+  doAssert port.len > 0 and key.len > 0, "mosh-server did not start: " & readFile(outFile)
+  discard m.run("new-session", "-d", "-s", name, "-x", $Cols, "-y", $rows,
+                "MOSH_KEY=" & key & " mosh-client 127.0.0.1 " & port)
+
+type SixelTerm = object
+  ## A pty running `tmux attach` whose terminal answers DA1 with Sixel and
+  ## XTVERSION as iTerm2, as iTerm2 does; what it was sent is kept.
+  pty: PtySession
+  log: string
+
+proc attachSixelTerm(t: Tmux; session: string; rows: int): SixelTerm =
+  var env: seq[(string, string)] = @[]
+  for k, v in envPairs():
+    if k notin ["TMUX", "TMUX_PANE", "TERM"]: env.add (k, v)   # TERM set below, once
+  env.add ("TERM", "xterm-256color")
+  result.pty = spawnPty(findExe("tmux", followSymlinks = false),
+                        ["-S", t.sock, "-f", t.conf, "attach", "-t", session], env,
+                        SpawnOptions(cols: Cols, rows: rows))
+  var ws = IOctl_WinSize(ws_row: uint16(rows), ws_col: uint16(Cols),
+                         ws_xpixel: uint16(Cols * 10), ws_ypixel: uint16(rows * 20))
+  discard ioctl(result.pty.fileDescriptor, TiocSWinSz, addr ws)
+
+proc pump(st: var SixelTerm; secs: float) =
+  let stop = getMonoTime() + initDuration(milliseconds = int(secs * 1000))
+  var buf = newSeq[byte](65536)
+  while getMonoTime() < stop:
+    let n = st.pty.read(buf, initDuration(milliseconds = 50))
+    if n <= 0: continue
+    let tail = st.log[max(0, st.log.len - 16) .. ^1]
+    var chunk = newString(n)
+    for i in 0 ..< n: chunk[i] = char(buf[i])
+    st.log.add chunk
+    let look = tail & chunk
+    var answer = ""
+    if "\x1b[c" in look or "\x1b[0c" in look: answer.add "\x1b[?62;4;22c"
+    if "\x1b[>q" in look or "\x1b[>0q" in look: answer.add "\x1bP>|iTerm2 3.6.1\x1b\\"
+    if "\x1b[16t" in look: answer.add "\x1b[6;20;10t"
+    if answer.len > 0: st.pty.write(answer.toOpenArrayByte(0, answer.high))
+
+suite "real tmux: FHA-AREQ18 mixed clients":
+  test "test_real_tmux_sixel_beside_mosh":
+    if not haveMosh():
+      echo "  SKIPPED: mosh-server / mosh-client not installed"
+      skip()
+    else:
+      let root = newRoot("mixed")
+      let state = root / "state"
+      writeQuestion(state)
+      let a = tmuxAt(root, "a")
+      let m = tmuxAt(root, "m")
+      var term: SixelTerm
+      var termUp = false
+      var moshPid = 0
+      try:
+        discard a.run("new-session", "-d", "-s", "q", "-x", $Cols, "-y", $Rows,
+                      askCommand(state, "auto") & "; sleep 600")
+        let raw = root / "pane.raw"
+        discard a.run("pipe-pane", "-O", "-t", "q", "cat >> " & quoteShell(raw))
+        # First the stale mosh client alone: media mode, no escape.
+        moshPid = startMosh(root, "viewer", "tmux -S " & quoteShell(a.sock) & " -f " &
+                            quoteShell(a.conf) & " attach -t q", m, Rows)
+        check waitUntil(proc (): bool = "Pick how the build rolls out." in m.run("capture-pane", "-p", "-t", "viewer"), 25)
+        sleep(2500)
+        check not hasGraphicsEscape(readFile(raw))
+        check "▀" in a.run("capture-pane", "-p", "-t", "q")
+        # A Sixel terminal attaches beside it: Sixel, for that terminal.
+        let mark = readFile(raw).len
+        term = a.attachSixelTerm("q", Rows)
+        termUp = true
+        var sawSixel = false
+        let stop = getMonoTime() + initDuration(seconds = 25)
+        while getMonoTime() < stop and not sawSixel:
+          term.pump(0.5)
+          sawSixel = stringEscapes(readFile(raw)[mark .. ^1]).len > 0
+        if not sawSixel:
+          echo "  a's clients: ", a.run("list-clients", "-F", "#{client_pid} #{client_termname} [#{client_termtype}] #{client_termfeatures}")
+        check sawSixel
+        term.pump(3.0)
+        let output = readFile(raw)[mark .. ^1]
+        check hasSixel(output)
+        check stringEscapes(output).allIt(it.len <= MaxEscapeBytes + 64)
+        check "\x1bPtmux;" notin output and "1337" notin output
+        check term.log.count("\x1bP") > 0 and "q\"" in term.log      # it reached the Sixel terminal
+        # The mosh viewer: the title as text, no escape debris.
+        var longest = 0
+        for e in stringEscapes(output): longest = max(longest, e.len)
+        echo "  beside mosh: ", stringEscapes(output).len, " Sixel escapes, the longest ", longest, " bytes"
+        # The mosh viewer: the text, and in the picture areas tmux's own
+        # placeholder for a client without Sixel (`SIXEL IMAGE (WxH)+++`) —
+        # never escape debris.
+        let mv = m.run("capture-pane", "-p", "-t", "viewer")
+        check "Deploy plan" in mv
+        check "SIXEL IMAGE (" in mv
+        var rest = ""
+        for line in mv.splitLines:
+          if not line.startsWith("SIXEL IMAGE ("): rest.add line & "\n"
+        if longestBase64Run(rest) >= 64 or longestSixelRun(rest) >= 64: echo "  the mosh viewer:\n", mv
+        check longestBase64Run(rest) < 64 and longestSixelRun(rest) < 64
+      finally:
+        if termUp:
+          term.pty.terminate()
+          term.pty.close()
+        m.kill()
+        a.kill()
+        if moshPid > 0: discard posix.kill(Pid(moshPid), SIGTERM)
+
+  test "test_real_tmux_self_nested_mosh":
+    if not haveMosh():
+      echo "  SKIPPED: mosh-server / mosh-client not installed"
+      skip()
+    else:
+      let root = newRoot("selfnest")
+      let state = root / "state"
+      writeQuestion(state)
+      let a = tmuxAt(root, "a")
+      let m = tmuxAt(root, "m")
+      var moshPid = 0
+      try:
+        discard a.run("new-session", "-d", "-s", "q", "-x", $Cols, "-y", $Rows,
+                      askCommand(state, "auto") & "; sleep 600")
+        let raw = root / "pane.raw"
+        discard a.run("pipe-pane", "-O", "-t", "q", "cat >> " & quoteShell(raw))
+        # The app's window linked into a second session, q2, …
+        discard a.run("new-session", "-d", "-s", "q2", "-x", $Cols, "-y", $Rows, "sleep 600")
+        discard a.run("link-window", "-s", "q:0", "-t", "q2:5")
+        discard a.run("select-window", "-t", "q2:5")
+        # … whose only client is a tmux client in a pane of this same server
+        # (it claims Sixel: `tmux*:sixel`), …
+        discard a.run("new-session", "-d", "-s", "viewer", "-x", $Cols, "-y", $(Rows + 2),
+                      "env -u TMUX TERM=tmux-256color tmux -S " & quoteShell(a.sock) & " -f " &
+                        quoteShell(a.conf) & " attach -t q2")
+        # … and that pane's session is watched over mosh.
+        moshPid = startMosh(root, "mv", "tmux -S " & quoteShell(a.sock) & " -f " &
+                            quoteShell(a.conf) & " attach -t viewer", m, Rows + 4)
+        check waitUntil(proc (): bool = "Pick how the build rolls out." in m.run("capture-pane", "-p", "-t", "mv"), 25)
+        let clients = a.run("list-clients", "-F", "#{session_name} #{client_termname} #{client_termfeatures}")
+        check "q2 tmux-256color" in clients and "sixel" in clients     # the trap is set
+        sleep(6000)                    # past two probes
+        check not hasGraphicsEscape(readFile(raw))
+        check "▀" in a.run("capture-pane", "-p", "-t", "q")
+      finally:
+        m.kill()
+        a.kill()
+        if moshPid > 0: discard posix.kill(Pid(moshPid), SIGTERM)
+
+  test "test_real_tmux_wedged_server_http_prompt":
+    let root = newRoot("wedged")
+    let state = root / "state"
+    writeQuestion(state)
+    let w = tmuxAt(root, "w")
+    discard w.run("new-session", "-d", "-s", "x", "-x", $Cols, "-y", $Rows, "sleep 600")
+    let serverPid = parseInt(w.run("display-message", "-p", "-t", "x", "#{pid}").strip)
+    let paneId = w.run("display-message", "-p", "-t", "x", "#{pane_id}").strip
+    check serverPid > 1 and paneId.startsWith("%")
+    var app: PtySession
+    var appUp = false
+    discard posix.kill(Pid(serverPid), SIGSTOP)        # our own private server: wedged
+    try:
+      var env: seq[(string, string)] = @[]
+      for k, v in envPairs():
+        if k notin ["TMUX", "TMUX_PANE", "TERM", "TERM_PROGRAM", "LC_TERMINAL", "FASTHTML_ASK_GRAPHICS"]:
+          env.add (k, v)
+      env.add ("TMUX", w.sock & "," & $serverPid & ",0")
+      env.add ("TMUX_PANE", paneId)
+      env.add ("TERM", "xterm-256color")
+      app = spawnPty(askBin, ["--dir", state, "--host", "127.0.0.1", "--no-token", "--graphics=auto"],
+                     env, SpawnOptions(cols: Cols, rows: Rows))
+      appUp = true
+      var buf0 = newSeq[byte](65536)
+      check waitUntil(proc (): bool =
+                        while app.read(buf0, initDuration(milliseconds = 5)) > 0: discard
+                        fileExists(state / "url"), 15)
+      let url = readFile(state / "url").strip
+      var slowest = 0.0
+      var answered = 0
+      let stop = getMonoTime() + initDuration(seconds = 9)
+      var buf = newSeq[byte](65536)
+      proc drain() =
+        ## Keep the app's terminal output flowing (a full pty would block it).
+        while app.read(buf, initDuration(milliseconds = 5)) > 0: discard
+      while getMonoTime() < stop:
+        drain()
+        let t0 = getMonoTime()
+        let (body, code) = execCmdEx("curl -s -m 5 " & quoteShell(url & "api/state"))
+        let took = float((getMonoTime() - t0).inMilliseconds) / 1000.0
+        slowest = max(slowest, took)
+        if code == 0 and "questions" in body: inc answered
+        sleep(150)
+      echo "  wedged tmux: ", answered, " requests answered, the slowest in ", slowest, " s"
+      check answered >= 20
+      check slowest < 1.0
+    finally:
+      discard posix.kill(Pid(serverPid), SIGCONT)
+      if appUp:
+        app.terminate()
+        app.close()
+      w.kill()

@@ -598,6 +598,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # TrueType font found on the machine or in FASTHTML_FONT_DIR), the form's
   # controls native between them; every graphics tier's bytes.
   spec("test_fasthtml_ask_tui_graphics"),
+  # FHA-M14 (FHA-AREQ18): one comment field, whole card borders, file chips,
+  # the status row, clicks inside cards at any scroll offset, digit choices,
+  # media mode (a TrueType font, as above).
+  spec("test_fasthtml_ask_tui_ux"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

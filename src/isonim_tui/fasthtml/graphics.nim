@@ -19,6 +19,12 @@
 ## gtAsciiFallback      nothing: the semantic text renderer         none
 ## ```
 ##
+## **Media mode** (`textProse`, `--graphics=media`): the page is laid out by
+## the text renderer — prose, headings and forms stay crisp terminal text —
+## and only its `<img>`s and `<figure data-ah-chart>`s are pictures, drawn in
+## a Unicode cell tier (`gtHalfBlock` by default): 24-bit colour SGR and
+## text, which every terminal and multiplexer carries, mosh included.
+##
 ## The cell tiers (placeholder and Unicode) are ordinary text cells, so the
 ## compositor diffs, scrolls and clips them like any other row, inside tmux
 ## too (the Kitty upload goes through tmux's DCS passthrough; the
@@ -31,20 +37,24 @@
 ## sextant|halfblock|off`, else `$FASTHTML_ASK_GRAPHICS`) and the
 ## environment. `auto` picks a pixel protocol the terminal is known to speak
 ## (Kitty / Ghostty → placeholders; iTerm2 / WezTerm → iTerm2; foot / mlterm
-## / a `*sixel*` TERM → Sixel) and otherwise the semantic text renderer:
-## Unicode block pictures of text are shapes, not reading matter, and the
-## sextant / octant glyphs need a font that has them, which no probe can
-## detect — they are reached by asking for them. Under tmux the environment
-## is the server's, not the viewers': `auto` reads the clients attached to
-## the app's session (`probeTmux`: features, mosh among their parents, a
-## nested tmux's own clients) and picks a tier every one of them shows —
-## native Sixel, which tmux redraws for each client, Kitty, iTerm2 — or text.
+## / a `*sixel*` TERM → Sixel) and otherwise media mode (text prose, images
+## and charts in half blocks) on a 24-bit colour terminal or under mosh,
+## else the text renderer alone: Unicode block pictures of text are shapes,
+## not reading matter, so prose is never drawn that way automatically. Under
+## tmux the environment is the server's, not the viewers': `auto` reads the
+## clients attached to the app's session (`probeTmux`: features, mosh among
+## their parents, a nested tmux's own clients). Every client a Kitty or
+## iTerm2 terminal: that tier. Otherwise native Sixel as soon as ONE client
+## that is not mosh shows Sixel — tmux 3.4+ decodes the Sixel itself and
+## sends it only to the clients that can show it, so a stale mosh client
+## does not take the pictures away from the others. Otherwise media mode.
 ## No picture escape is longer than `MaxEscapeBytes`: tmux turns one that
-## has not ended five seconds after it began into pane text. Without a
+## has not ended five seconds after it began into pane text; a Sixel band of
+## one row still too long is cut into column pieces. Without a
 ## TrueType font (`truetype_raster.loadDefaultFontPack`) every mode falls
 ## back to text.
 
-import std/[base64, hashes, math, os, osproc, posix, strutils]
+import std/[base64, hashes, math, os, osproc, posix, streams, strutils]
 import ./layout
 import ./rich_html/[layout_engine, rgba_raster, truetype_raster, raster, png, tiers, aspect,
                     cell_render, emit]
@@ -72,6 +82,7 @@ type
     gmOctant = "octant"
     gmSextant = "sextant"
     gmHalfBlock = "halfblock"
+    gmMedia = "media"            ## text prose; images and charts as half-block cells
     gmOff = "off"
 
   TmuxClient* = object
@@ -91,6 +102,7 @@ type
     ## The environment `chooseTier` reads (a value, so tests sweep it).
     term*, termProgram*, kittyWindowId*, tmux*, lcTerminal*, weztermPane*: string
     underMosh*: bool             ## outside tmux: the app runs under `mosh-server`
+    colorTerm*: string           ## `$COLORTERM` (`truecolor` / `24bit`: 24-bit SGR)
     tmuxProbed*: bool            ## under tmux: its clients were read
     tmuxSixel*: bool             ## under tmux: the server decodes Sixel (`#{sixel_support}`)
     tmuxClients*: seq[TmuxClient] ## under tmux: the clients of the app's session
@@ -102,6 +114,7 @@ type
     cellW*, cellH*: int          ## pixels per cell the pictures are drawn at
     theme*: RichThemeKind
     fonts*: FontPack
+    textProse*: bool             ## media mode: text layout, only images and charts drawn in `tier`
     reason*: string              ## why this tier (diagnostics)
     watchSockets*: seq[string]   ## outer tmux servers whose clients also decide the tier
 
@@ -124,7 +137,7 @@ const
   DefaultCellH* = 20
   KittyChunkRows* = 96           ## rows per Kitty image (within the diacritics table)
   KittyIdBase = 0x4A0000'u32     ## image ids: 24-bit, so a placeholder's fg colour carries them
-  MaxEscapeBytes* = 32_768       ## the longest picture escape written (a one-row Sixel band excepted)
+  MaxEscapeBytes* = 32_768       ## the longest picture escape written
   ITerm2PartBytes* = 4096        ## base64 per iTerm2 `FilePart`, as Kitty's chunks
   SixelBandPixels = 60_000       ## first guess at a Sixel band's pixels before measuring
 
@@ -148,14 +161,32 @@ proc graphicsModeNames*(): string =
   for m in GraphicsMode: names.add $m
   names.join("|")
 
+const ProbeTimeoutMs* = 3000
+  ## The longest a probe command (`tmux`, `ps`) may run: a wedged tmux
+  ## server never answers `list-clients`; past this the child is killed and
+  ## the probe reads as failed.
+
+var probeTimeoutMs* {.threadvar.}: int   ## 0: ProbeTimeoutMs (tests lower it)
+
 proc runQuiet(exe: string; args: openArray[string]): (string, bool) =
-  ## `exe args…`'s output, and whether it exited 0.
+  ## `exe args…`'s output, and whether it exited 0 within the probe timeout
+  ## (killed, and failed, past it).
+  let limit = if probeTimeoutMs > 0: probeTimeoutMs else: ProbeTimeoutMs
+  var p: Process = nil
   try:
-    var cmd = quoteShell(exe)
-    for a in args: cmd.add " " & quoteShell(a)
-    let (output, code) = execCmdEx(cmd, options = {poUsePath, poStdErrToStdOut})
+    p = startProcess(exe, args = @args, options = {poUsePath, poStdErrToStdOut})
+    let code = p.waitForExit(limit)
+    if p.running:
+      p.kill()                       # our own child, never anything else
+      discard p.waitForExit(500)
+      p.close()
+      return ("", false)
+    let output = p.outputStream.readAll()
+    p.close()
     (output.strip, code == 0)
   except CatchableError, OSError:
+    if p != nil:
+      try: p.close() except CatchableError, OSError: discard
     ("", false)
 
 proc tmuxQuery(args: openArray[string]; socket = ""): string =
@@ -236,6 +267,7 @@ proc probeTmux(socket, pane: string; depth: int; seen: seq[string] = @[];
     let f = line.splitWhitespace
     if f.len == 2 and f[1] == window and f[0] notin sessions: sessions.add f[0]
   let sixel = tmuxQuery(["display-message", "-p", "#{sixel_support}"], socket) == "1"
+  let serverPid = try: parseInt(tmuxQuery(["display-message", "-p", "#{pid}"], socket)) except ValueError: -1
   var clients = parseTmuxClients(tmuxQuery(["list-clients", "-F", ClientFormat], socket), sessions)
   let here = if socket.len > 0: socket else: getEnv("TMUX").split(',')[0]
   for c in clients.mitems:
@@ -246,16 +278,20 @@ proc probeTmux(socket, pane: string; depth: int; seen: seq[string] = @[];
     if not c.nested or c.mosh or depth <= 0: continue
     for i, (pid, comm) in chain:
       if not comm.startsWith("tmux"): continue
-      let outerSock = tmuxSocketOf(pid, here)
-      if outerSock.len == 0 or outerSock == here or outerSock in seen: break
+      # A client nested in a pane of this very server (a session viewing
+      # another) reaches whoever views that pane here: its "outer" clients
+      # are read from this server, once (`seen` stops the loop).
+      let outerSock = if pid == serverPid: here else: tmuxSocketOf(pid, here)
+      if outerSock.len == 0 or outerSock in seen: break
       let panePid = if i > 0: chain[i - 1][0] else: c.pid
       var outerPane = ""
       for line in tmuxQuery(["list-panes", "-a", "-F", "#{pane_pid} #{pane_id}"], outerSock).splitLines:
         let f = line.splitWhitespace
         if f.len == 2 and f[0] == $panePid: outerPane = f[1]
-      if outerSock notin visited: visited.add outerSock
+      if outerSock notin visited and outerSock != here: visited.add outerSock
       if outerPane.len > 0:
-        let (ok, _, outer) = probeTmux(outerSock, outerPane, depth - 1, seen & @[here], visited)
+        let (ok, _, outer) = probeTmux((if outerSock == here and socket.len == 0: "" else: outerSock),
+                                       outerPane, depth - 1, seen & @[here], visited)
         c.outerProbed = ok
         c.outer = outer
       break
@@ -274,7 +310,8 @@ proc tmuxClientsSignature*(outer: openArray[string] = []): string =
 proc graphicsEnvFromProcess*(): GraphicsEnv =
   result = GraphicsEnv(term: getEnv("TERM"), termProgram: getEnv("TERM_PROGRAM"),
                        kittyWindowId: getEnv("KITTY_WINDOW_ID"), tmux: getEnv("TMUX"),
-                       lcTerminal: getEnv("LC_TERMINAL"), weztermPane: getEnv("WEZTERM_PANE"))
+                       lcTerminal: getEnv("LC_TERMINAL"), weztermPane: getEnv("WEZTERM_PANE"),
+                       colorTerm: getEnv("COLORTERM"))
   if result.tmux.len > 0:
     var visited: seq[string] = @[]
     let (ok, sixel, clients) = probeTmux("", getEnv("TMUX_PANE"), depth = 3, visited = visited)
@@ -303,87 +340,133 @@ proc anyMosh(cs: seq[TmuxClient]): bool =
     if c.mosh or c.nested and anyMosh(c.outer): return true
   false
 
-proc showsSixel(c: TmuxClient): bool =
+proc showsSixel*(c: TmuxClient): bool =
   ## Whether a Sixel picture tmux sends this client reaches a screen: the
   ## client says it decodes Sixel (DA1, or `terminal-features`), is not
-  ## mosh, and, when it is another tmux whose clients were read, every one
-  ## of those shows it too.
+  ## mosh, and, when it is another tmux whose clients were read, at least
+  ## one of those shows it (that tmux, too, sends Sixel only to the clients
+  ## that show it).
+  if c.mosh or not c.hasFeature("sixel"): return false
+  if c.nested and c.outerProbed:
+    for o in c.outer:
+      if o.showsSixel: return true
+    return false
+  true
+
+proc showsEverySixel(c: TmuxClient): bool =
+  ## `showsSixel`, and a nested client's outer clients all of them.
   if c.mosh or not c.hasFeature("sixel"): return false
   if c.nested and c.outerProbed:
     if c.outer.len == 0: return false
     for o in c.outer:
-      if not o.showsSixel: return false
+      if not o.showsEverySixel: return false
   true
 
 proc terminalName(c: TmuxClient): string = (c.termtype & " " & c.termname).toLowerAscii
 
-proc chooseUnderTmux(env: GraphicsEnv): (GraphicsTier, string) =
+type Choice = object
+  tier: GraphicsTier
+  textProse: bool
+  why: string
+
+const MediaTier = gtHalfBlock    ## the cell tier of media mode: ▀ is in every font
+
+proc media(why: string): Choice =
+  Choice(tier: MediaTier, textProse: true,
+         why: why & ": text, images and charts as half-block cells")
+
+proc chooseUnderTmux(env: GraphicsEnv): Choice =
   ## `auto` inside tmux. `TERM_PROGRAM`, `LC_TERMINAL` and `KITTY_WINDOW_ID`
   ## are the environment of whoever started the tmux server, long ago and
   ## maybe elsewhere; what decides is the clients attached to this pane's
-  ## session now. Every one of them has to be able to show the picture, or
-  ## the content is drawn as text for all.
+  ## session now. Kitty and iTerm2 need every client to speak them (tmux
+  ## passes the escapes to all); Sixel needs one (tmux decodes it and sends
+  ## it to those that show it); else media mode, text cells every client
+  ## shows, mosh included.
   if not env.tmuxProbed:
-    return (gtAsciiFallback, "auto: under tmux, its clients could not be read")
+    return media("auto: under tmux, its clients could not be read")
   let cs = env.tmuxClients
   if cs.len == 0:
-    return (gtAsciiFallback, "auto: under tmux, no client attached")
-  if anyMosh(cs):
-    return (gtAsciiFallback, "auto: under tmux, a mosh client (no picture escape reaches it)")
+    return media("auto: under tmux, no client attached")
+  let mosh = anyMosh(cs)
   var allSixel = env.tmuxSixel
+  var anySixel = false
   var allKitty, allITerm2 = true
   for c in cs:
-    if not c.showsSixel: allSixel = false
+    if not c.showsEverySixel: allSixel = false
+    if c.showsSixel: anySixel = true
     let name = c.terminalName
-    if c.nested or not ("kitty" in name or "ghostty" in name): allKitty = false
-    if c.nested or not ("iterm2" in name or "wezterm" in name): allITerm2 = false
+    if c.mosh or c.nested or not ("kitty" in name or "ghostty" in name): allKitty = false
+    if c.mosh or c.nested or not ("iterm2" in name or "wezterm" in name): allITerm2 = false
   if allSixel:
-    return (gtSixelNative, "auto: under tmux, which draws Sixel for each of its clients")
+    return Choice(tier: gtSixelNative, why: "auto: under tmux, which draws Sixel for each of its clients")
   if allKitty:
-    return (gtKittyPlaceholder, "auto: under tmux, Kitty clients (Unicode placeholders)")
+    return Choice(tier: gtKittyPlaceholder, why: "auto: under tmux, Kitty clients (Unicode placeholders)")
   if allITerm2:
-    return (gtITerm2Direct, "auto: under tmux, iTerm2 clients (inline images, in parts)")
-  (gtAsciiFallback, "auto: under tmux, a client that shows no pictures")
+    return Choice(tier: gtITerm2Direct, why: "auto: under tmux, iTerm2 clients (inline images, in parts)")
+  if anySixel and env.tmuxSixel:
+    return Choice(tier: gtSixelNative,
+                  why: "auto: under tmux, a client that shows Sixel (tmux sends it to those that can" &
+                       (if mosh: "; not to the mosh clients)" else: ")"))
+  if mosh:
+    return media("auto: under tmux, a mosh client (no picture escape reaches it)")
+  media("auto: under tmux, no client shows pixel pictures")
+
+proc chooseGraphics*(mode: GraphicsMode; env: GraphicsEnv): (GraphicsTier, bool, string) =
+  ## The tier for `mode` in `env`, whether the prose stays text (media
+  ## mode), and why.
+  var c: Choice
+  case mode
+  of gmOff: c = Choice(tier: gtAsciiFallback, why: "--graphics=off")
+  of gmKitty: c = Choice(tier: gtKittyPlaceholder, why: "--graphics=kitty")
+  of gmKittyDirect: c = Choice(tier: gtKittyDirect, why: "--graphics=kitty-direct")
+  of gmSixel: c = Choice(tier: gtSixelNative, why: "--graphics=sixel")
+  of gmITerm2: c = Choice(tier: gtITerm2Direct, why: "--graphics=iterm2")
+  of gmUnicode, gmOctant: c = Choice(tier: gtUnicodeOctant, why: "--graphics=" & $mode)
+  of gmSextant: c = Choice(tier: gtUnicodeSextant, why: "--graphics=sextant")
+  of gmHalfBlock: c = Choice(tier: gtHalfBlock, why: "--graphics=halfblock")
+  of gmMedia: c = media("--graphics=media")
+  of gmAuto:
+    let term = env.term.toLowerAscii
+    let prog = env.termProgram.toLowerAscii
+    let truecolor = env.colorTerm.toLowerAscii in ["truecolor", "24bit"] or "direct" in term
+    if env.tmux.len > 0: c = chooseUnderTmux(env)
+    elif env.underMosh:
+      c = media("auto: under mosh, which shows no picture escape")
+    elif term == "dumb" or term.len == 0 and prog.len == 0 and env.kittyWindowId.len == 0:
+      c = Choice(tier: gtAsciiFallback, why: "auto: no terminal type")
+    elif env.kittyWindowId.len > 0 or "kitty" in term or "ghostty" in term or
+         prog in ["kitty", "ghostty"]:
+      c = Choice(tier: gtKittyPlaceholder, why: "auto: Kitty graphics (Unicode placeholders)")
+    elif prog in ["iterm.app", "iterm2", "wezterm"] or env.lcTerminal.toLowerAscii == "iterm2" or
+         env.weztermPane.len > 0:
+      c = Choice(tier: gtITerm2Direct, why: "auto: iTerm2 inline images")
+    elif term in ["foot", "foot-extra", "mlterm", "yaft-256color", "contour"] or "sixel" in term:
+      c = Choice(tier: gtSixelNative, why: "auto: Sixel")
+    elif truecolor:
+      c = media("auto: no pixel graphics protocol, 24-bit colour")
+    else:
+      c = Choice(tier: gtAsciiFallback, why: "auto: no pixel graphics protocol detected")
+  (c.tier, c.textProse, c.why)
 
 proc chooseTier*(mode: GraphicsMode; env: GraphicsEnv): (GraphicsTier, string) =
-  ## The tier for `mode` in `env`, and why.
-  case mode
-  of gmOff: return (gtAsciiFallback, "--graphics=off")
-  of gmKitty: return (gtKittyPlaceholder, "--graphics=kitty")
-  of gmKittyDirect: return (gtKittyDirect, "--graphics=kitty-direct")
-  of gmSixel: return (gtSixelNative, "--graphics=sixel")
-  of gmITerm2: return (gtITerm2Direct, "--graphics=iterm2")
-  of gmUnicode, gmOctant: return (gtUnicodeOctant, "--graphics=" & $mode)
-  of gmSextant: return (gtUnicodeSextant, "--graphics=sextant")
-  of gmHalfBlock: return (gtHalfBlock, "--graphics=halfblock")
-  of gmAuto: discard
-  if env.tmux.len > 0: return chooseUnderTmux(env)
-  if env.underMosh:
-    return (gtAsciiFallback, "auto: under mosh, which shows no picture escape")
-  let term = env.term.toLowerAscii
-  let prog = env.termProgram.toLowerAscii
-  if term == "dumb" or term.len == 0 and prog.len == 0 and env.kittyWindowId.len == 0:
-    return (gtAsciiFallback, "auto: no terminal type")
-  if env.kittyWindowId.len > 0 or "kitty" in term or "ghostty" in term or
-     prog in ["kitty", "ghostty"]:
-    return (gtKittyPlaceholder, "auto: Kitty graphics (Unicode placeholders)")
-  if prog in ["iterm.app", "iterm2", "wezterm"] or env.lcTerminal.toLowerAscii == "iterm2" or
-     env.weztermPane.len > 0:
-    return (gtITerm2Direct, "auto: iTerm2 inline images")
-  if term in ["foot", "foot-extra", "mlterm", "yaft-256color", "contour"] or "sixel" in term:
-    return (gtSixelNative, "auto: Sixel")
-  (gtAsciiFallback, "auto: no pixel graphics protocol detected")
+  ## The tier for `mode` in `env`, and why (`chooseGraphics` without the
+  ## media flag).
+  let (tier, _, why) = chooseGraphics(mode, env)
+  (tier, why)
 
 proc resolveGraphics*(mode: GraphicsMode; env: GraphicsEnv; fonts: FontPack;
                       cellW = DefaultCellW; cellH = DefaultCellH;
                       theme = rtkDark): GraphicsConfig =
   ## The configuration the view draws with: `chooseTier`, then the text
   ## fallback when no TrueType font was found.
-  let (tier, why) = chooseTier(mode, env)
-  result = GraphicsConfig(tier: tier, reason: why, tmux: env.tmux.len > 0, watchSockets: env.tmuxSockets,
+  let (tier, prose, why) = chooseGraphics(mode, env)
+  result = GraphicsConfig(tier: tier, textProse: prose, reason: why, tmux: env.tmux.len > 0,
+                          watchSockets: env.tmuxSockets,
                           cellW: max(4, cellW), cellH: max(8, cellH), theme: theme, fonts: fonts)
   if tier != gtAsciiFallback and (fonts.isNil or not fonts.hasTrueType):
     result.tier = gtAsciiFallback
+    result.textProse = false
     result.reason = why & "; no TrueType font found (set FASTHTML_FONT_DIR): text"
 
 proc graphical*(cfg: GraphicsConfig): bool {.inline.} = cfg.tier != gtAsciiFallback
@@ -498,7 +581,7 @@ proc rasterKey*(cfg: GraphicsConfig; qid, html, css: string; cols: int): string 
   ## What a picture depends on: the question, its content, the pixel width
   ## (so a resize draws it again), the cell size, the theme and the tier.
   qid & "|" & $hash(html & "\0" & css) & "|" & $cfg.pixelWidth(cols) & "x" & $cfg.cellH & "|" &
-    $cfg.theme & "|" & $cfg.tier
+    $cfg.theme & "|" & $cfg.tier & (if cfg.textProse: "|media" else: "")
 
 proc cropRows*(img: RgbaImage; y0, h: int): RgbaImage =
   ## Rows `[y0, y0 + h)` of `img`.
@@ -506,6 +589,17 @@ proc cropRows*(img: RgbaImage; y0, h: int): RgbaImage =
   let b = max(a, min(y0 + h, img.height))
   let stride = img.width * 4
   initRgbaImage(img.width, b - a, img.pixels[a * stride ..< b * stride])
+
+proc cropCols*(img: RgbaImage; x0, w: int): RgbaImage =
+  ## Columns `[x0, x0 + w)` of `img`.
+  let a = max(0, min(x0, img.width))
+  let b = max(a, min(x0 + w, img.width))
+  var px = newSeq[uint8]((b - a) * img.height * 4)
+  for y in 0 ..< img.height:
+    let src = (y * img.width + a) * 4
+    let dst = y * (b - a) * 4
+    for i in 0 ..< (b - a) * 4: px[dst + i] = img.pixels[src + i]
+  initRgbaImage(b - a, img.height, px)
 
 proc pixelVariance*(img: RgbaImage): float =
   ## The variance of the pixels' luminance: zero for a blank picture.
@@ -650,16 +744,29 @@ proc iterm2Multipart*(png: string; cols, rows: int): string =
 
 proc sixelBands*(cfg: GraphicsConfig; s: GraphicSlice): string =
   ## Slice `s` as Sixel bands of whole rows, top to bottom, each a Sixel of
-  ## at most `MaxEscapeBytes` (a band of one row however long): tmux
-  ## decodes a Sixel only when the whole sequence arrived within five
-  ## seconds and fits its `input-buffer-size`, and re-sends it to each
-  ## client, a nested tmux applying the same limits again.
+  ## at most `MaxEscapeBytes`: tmux decodes a Sixel only when the whole
+  ## sequence arrived within five seconds and fits its `input-buffer-size`,
+  ## and re-sends it to each client, a nested tmux applying the same limits
+  ## again. A band is halved by rows while too long; a one-row band still
+  ## too long is cut into column pieces, each placed at its own cell.
+  proc piece(r0, c0, nc: int; res: var string) =
+    let rows = cropRows(s.g.img, (s.first + r0) * cfg.cellH, cfg.cellH)
+    let crop = cropCols(rows, c0 * cfg.cellW, nc * cfg.cellW)
+    let em = emitSixelImage(crop, nc, 1, cfg.cellW, cfg.cellH, wrapForTmux = false)
+    if em.bytes.len > MaxEscapeBytes and nc > 1:
+      piece(r0, c0, nc div 2, res)
+      piece(r0, c0 + nc div 2, nc - nc div 2, res)
+    else:
+      res.add "\x1b7\x1b[" & $(s.screenRow + r0 + 1) & ";" & $(s.screenCol + c0 + 1) & "H" &
+              em.bytes & "\x1b8"
   proc band(r0, n: int; res: var string) =
     let crop = cropRows(s.g.img, (s.first + r0) * cfg.cellH, n * cfg.cellH)
     let em = emitSixelImage(crop, s.g.cols, n, cfg.cellW, cfg.cellH, wrapForTmux = false)
     if em.bytes.len > MaxEscapeBytes and n > 1:
       band(r0, n div 2, res)
       band(r0 + n div 2, n - n div 2, res)
+    elif em.bytes.len > MaxEscapeBytes:
+      piece(r0, 0, s.g.cols, res)
     else:
       res.add "\x1b7\x1b[" & $(s.screenRow + r0 + 1) & ";" & $(s.screenCol + 1) & "H" & em.bytes & "\x1b8"
   # Start from bands of about SixelBandPixels, halved while too long.

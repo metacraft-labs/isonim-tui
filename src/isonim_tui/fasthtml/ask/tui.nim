@@ -12,16 +12,24 @@
 ## body       the question laid out by `fasthtml/layout`, scrolled, its
 ##            message thread, the comment field, [ Send Message (^O) ] —
 ##            or, while open (Ctrl+F), the referenced-files viewer
-## last row   the latest notice, else the key help for the focused control
+## rows-2     the status row: the latest message or notice (else blank)
+## last row   the key help for the focused control, always shown
 ## ```
+##
+## **One comment field.** A page with its own control named `comment`
+## (every `fleet-ask quick` page) gets no second, shell comment field: that
+## control is the comment, `Send Message (^O)` sends it as a message, and
+## the Send Message button follows the page's submit button.
 ##
 ## **Rows, not widget trees.** Each form control is an isonim-tui widget
 ## (`Input`, `TextArea`, `Checkbox`, `RadioSet`, `Select`, `Button`) that
 ## holds the control's state and edits it from keys, but the view draws
 ## every row itself from that state: a two-column focus gutter (`▶` on the
-## focused row, `┃` beside the rest of the focused control), the control's
-## frame in the accent colour while focused, a reverse-video caret in text
-## fields, and reverse-video buttons. Every drawn row is recorded with what
+## focused row), the control's frame in the accent colour while focused, a
+## reverse-video caret in text fields, a dimmed placeholder, and
+## reverse-video buttons. A control inside a card is drawn inside the
+## card's side borders (`layout.frameLine`). File links in the text are
+## chips (`[name]`) that a click, or Tab then Enter, opens. Every drawn row is recorded with what
 ## it shows (which field, which option, which text column), so a mouse
 ## click is resolved against exactly what is on the screen — the same map,
 ## at any scroll offset, with or without a held question's Cancel send line.
@@ -60,7 +68,9 @@ import ./core, ./question, ./store
 type
   FieldKind* = enum
     fkInput, fkTextArea, fkCheckbox, fkRadios, fkSelect, fkMultiCheck, fkButton, fkComment,
-    fkSendMessage
+    fkSendMessage,
+    fkLink,                      ## a file link in the page's text (a Tab stop; Enter opens it)
+    fkFiles                      ## row 0's [Files (N)] (a Tab stop; Enter opens the viewer)
 
   Field = ref object
     kind: FieldKind
@@ -78,6 +88,10 @@ type
     cursor: int                  ## the option under the keyboard (radios, multi-select, open select)
     open: bool                   ## a select's option list is shown
     hscroll: int                 ## first cell of an input shown
+    isComment: bool              ## the page's own `comment` control: the one comment field
+    placeholder: string          ## a textarea's placeholder (an input's is in its widget)
+    frames: seq[Frame]           ## the card borders around its rows, innermost first
+    href: string                 ## fkLink: the file it opens
 
   PartKind = enum pkLine, pkLabel, pkField, pkGraphic
 
@@ -87,6 +101,8 @@ type
     field: int                   ## index into QuestionView.fields
     graphic: PageGraphic         ## pkGraphic: the picture
     grow: int                    ## pkGraphic: its row
+    frames: seq[Frame]           ## pkGraphic: the card borders around it
+    links: seq[(int, int)]       ## pkLine: (segment, fkLink field) of its file links
 
   QuestionView = ref object
     q: Question
@@ -122,6 +138,9 @@ type
     sub: int                     ## option index (vrOption), text row (vrAreaText), picture row (vrGraphic)
     textCol: int                 ## screen column of the first text cell (vrInputText, vrAreaText)
     graphic: PageGraphic         ## vrGraphic: the picture
+    xoff: int                    ## cells of card border left of the content
+    marker: bool                 ## the focus row (`▶`, or a focused link chip)
+    col0, col1: int              ## vrButton: the button's face, [col0, col1)
 
   ScreenRow* = object
     ## What one body row of the screen shows (tests, diagnostics, clicks).
@@ -238,6 +257,10 @@ proc cellsOf(cs: seq[string]; a, b: int): int =
 
 proc fieldWidth(width: int): int = max(10, min(MaxFieldWidth, width - Gutter - 2))
 
+proc innerWidth(width: int; frames: seq[Frame]): int =
+  ## The cells a framed block's rows have (the innermost frame's).
+  if frames.len > 0: frames[0].innerW else: width
+
 proc addField(v: QuestionView; f: Field): int =
   v.fields.add f
   v.fields.high
@@ -301,20 +324,32 @@ proc imageResolver(q: Question): ImageResolver =
     except CatchableError, OSError:
       ""
 
+proc blockCols(b: Block; cols: int): int =
+  ## The cells a picture block is drawn in: its own (media mode, inside its
+  ## frames), else the page's.
+  if b.cols > 0: min(b.cols, cols) else: cols
+
 proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
   ## The page as pictures and control blocks, each picture drawn once per
   ## (question, content, pixel width, cell size, theme, tier) and cached.
-  ## Raises when the renderer fails (the caller falls back to text).
-  result = layoutPageHybrid(q.doc, q.form, t.gfx.pixelWidth(cols), imageResolver(q))
+  ## In media mode the page is laid out as text and only its images and
+  ## charts are pictures. Raises when the renderer fails (the caller falls
+  ## back to text).
+  result = if t.gfx.textProse:
+             layoutPage(q.doc, q.form, cols, media = true, resolveImage = imageResolver(q),
+                        cellW = t.gfx.cellW)
+           else:
+             layoutPageHybrid(q.doc, q.form, t.gfx.pixelWidth(cols), imageResolver(q))
   let css = pageCss(q.doc)
   for b in result:
     if b.kind != bkGraphic: continue
-    let key = t.gfx.rasterKey(q.id, b.html, css, cols)
+    let bc = blockCols(b, cols)
+    let key = t.gfx.rasterKey(q.id, b.html, css, bc)
     if t.rasterCache.hasKey(key): continue
     if t.rasterCache.len >= MaxRasterCache:
       t.rasterCache.clear()
       t.kittySent.clear()
-    let g = rasterizeFragment(t.gfx, b.html, css, cols, b.refs, key)
+    let g = rasterizeFragment(t.gfx, b.html, (if t.gfx.textProse: "" else: css), bc, b.refs, key)
     inc t.rasterCount
     if g != nil: g.prepareCells(t.gfx)
     t.rasterCache[key] = g
@@ -324,7 +359,6 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
   let r = t.h.renderer
   let v = QuestionView(q: q, width: width, focus: -1, shownHeld: readOnly,
                        commentsKey: commentsKeyOf(q))
-  let fw = fieldWidth(width)
   proc addLines(lines: seq[Line]) =
     for l in lines: v.parts.add Part(kind: pkLine, line: l, field: -1)
   if not q.portable:
@@ -364,20 +398,48 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
   for b in submitButtons:
     if b.name.len > 0: inc named
   let ctrlSTarget = if submitButtons.len > 0 and named <= 1: submitButtons[0].index else: -1
+  # The page's own comment control, when it has one, is the comment field.
+  var commentCtl = -1
+  for c in form.controls:
+    if c.name.toLowerAscii == "comment" and c.kind in {fcTextarea, fcText}:
+      commentCtl = c.index
+      break
+  var lastSubmitBlock = -1
+  for i, b in blocks:
+    if b.kind == bkSubmit: lastSubmitBlock = i
   proc state(i: int): FieldState = (if i < st.len: st[i] else: FieldState())
   proc labelPart(fi: int) = v.parts.add Part(kind: pkLabel, field: fi)
   proc fieldPart(fi: int) = v.parts.add Part(kind: pkField, field: fi)
-  for b in blocks:
+  proc addSendMessage() =
+    let mf = Field(kind: fkSendMessage, label: "Send Message", text: "[ Send Message (^O) ]")
+    mf.button = newButton(r, mf.text)
+    fieldPart(v.addField(mf))
+  for bi, b in blocks:
+    let fw = fieldWidth(innerWidth(width, b.frames))
     case b.kind
-    of bkLines: addLines(b.lines)
+    of bkLines:
+      for l in b.lines:
+        var p = Part(kind: pkLine, line: l, field: -1)
+        for si, sg in l:
+          if sg.href.len > 0:
+            let lf = Field(kind: fkLink, label: sg.text, href: sg.href)
+            p.links.add (si, v.addField(lf))
+        v.parts.add p
     of bkGraphic:
-      let g = t.rasterCache.getOrDefault(t.gfx.rasterKey(q.id, b.html, pageCss(q.doc), gcols))
+      let g = t.rasterCache.getOrDefault(t.gfx.rasterKey(q.id, b.html, pageCss(q.doc), blockCols(b, gcols)))
       if g != nil:
-        for r in 0 ..< g.rows: v.parts.add Part(kind: pkGraphic, field: -1, graphic: g, grow: r)
+        for r in 0 ..< g.rows:
+          v.parts.add Part(kind: pkGraphic, field: -1, graphic: g, grow: r, frames: b.frames)
+      else:
+        addLines(b.lines)            # media mode: the text rendering when it draws nothing
     of bkControl:
       let c = form.controls[b.control]
       let s = state(c.index)
-      var f = Field(controls: @[c.index], label: c.label, required: c.required)
+      var f = Field(controls: @[c.index], label: c.label, required: c.required, frames: b.frames,
+                    placeholder: c.placeholder)
+      if c.index == commentCtl:
+        f.isComment = true
+        f.label = "Comment — sent with the answer (^S), or alone as a message (^O)"
       case c.kind
       of fcText, fcNumber, fcRange:
         f.kind = fkInput
@@ -418,7 +480,7 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
     of bkRadioGroup:
       let first = form.controls[b.radios[0]]
       var f = Field(kind: fkRadios, controls: b.radios, label: first.name,
-                    required: first.required)
+                    required: first.required, frames: b.frames)
       f.radios = newRadioSet(r)
       for ci in b.radios:
         let c = form.controls[ci]
@@ -429,22 +491,26 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
     of bkSubmit:
       let c = form.controls[b.control]
       let label = if isGenericSend(c.label): "Send Answer" else: c.label
-      var f = Field(kind: fkButton, controls: @[c.index], label: label)
+      var f = Field(kind: fkButton, controls: @[c.index], label: label, frames: b.frames)
       f.text = "[ " & label & (if c.index == ctrlSTarget: " (^S)" else: "") & " ]"
       f.button = newButton(r, f.text)
       fieldPart(v.addField(f))
-  # The message thread, then the comment field and its Send Message button.
-  addLines(@[newSeq[Seg]()])
-  addLines(threadLines(q, width))
-  var cf = Field(kind: fkComment,
-                 label: "Comment — sent with the answer, or alone with Send Message (^O)")
-  cf.input = newInput(r, value = comment, placeholder = "a note or a message for the asker", width = fw)
-  let ci = v.addField(cf)
-  labelPart(ci)
-  fieldPart(ci)
-  let mf = Field(kind: fkSendMessage, label: "Send Message", text: "[ Send Message (^O) ]")
-  mf.button = newButton(r, mf.text)
-  fieldPart(v.addField(mf))
+      # One comment field: Send Message sits right after the page's (last)
+      # submit button.
+      if commentCtl >= 0 and bi == lastSubmitBlock: addSendMessage()
+  let fw = fieldWidth(width)
+  if commentCtl < 0:
+    # The message thread, then the shell's comment field and its Send
+    # Message button.
+    addLines(@[newSeq[Seg]()])
+    addLines(threadLines(q, width))
+    var cf = Field(kind: fkComment,
+                   label: "Comment — sent with the answer, or alone with Send Message (^O)")
+    cf.input = newInput(r, value = comment, placeholder = "a note or a message for the asker", width = fw)
+    let ci = v.addField(cf)
+    labelPart(ci)
+    fieldPart(ci)
+    addSendMessage()
   # A page without a submit button still has one, at the end.
   var hasSubmit = false
   for f in v.fields:
@@ -454,9 +520,23 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
                    text: "[ Send Answer (^S) ]")
     bf.button = newButton(r, bf.text)
     fieldPart(v.addField(bf))
+    if commentCtl >= 0: addSendMessage()
+  if commentCtl >= 0:
+    # The thread under the buttons (the comment field is the page's).
+    addLines(@[newSeq[Seg]()])
+    addLines(threadLines(q, width))
   for p in v.parts:
     if p.kind == pkField: v.stops.add p.field
-  if v.stops.len > 0: v.focus = v.stops[0]
+    elif p.kind == pkLine:
+      for (_, fi) in p.links: v.stops.add fi
+  if q.files.len > 0:
+    v.stops.add v.addField(Field(kind: fkFiles, label: "Files"))
+  # The first stop that is not a link (the page's first control).
+  for fi in v.stops:
+    if v.fields[fi].kind notin {fkLink, fkFiles}:
+      v.focus = fi
+      break
+  if v.focus < 0 and v.stops.len > 0: v.focus = v.stops[0]
   v
 
 proc formState(v: QuestionView): FormState =
@@ -477,9 +557,23 @@ proc formState(v: QuestionView): FormState =
       for i, c in f.checks:
         if c.value: sel.add i
       result[f.controls[0]].selected = sel
-    of fkButton, fkComment, fkSendMessage: discard
+    of fkButton, fkComment, fkSendMessage, fkLink, fkFiles: discard
+
+proc commentField(v: QuestionView): int =
+  ## The comment field: the shell's, or the page's own `comment` control.
+  for i, f in v.fields:
+    if f.kind == fkComment or f.isComment: return i
+  -1
+
+proc fieldText(f: Field): string =
+  case f.kind
+  of fkTextArea: f.area.text
+  of fkInput, fkComment: f.input.value
+  else: ""
 
 proc comment(v: QuestionView): string =
+  ## The shell comment field's text ("" when the comment is a page control:
+  ## its text travels with the page's values).
   for f in v.fields:
     if f.kind == fkComment: return f.input.value
 
@@ -562,10 +656,12 @@ proc forgetGone(t: AskTui) =
 proc gutter(mark: string): Seg =
   Seg(text: mark, style: TextStyle(fg: Accent, bold: true))
 
+const PlaceholderStyle = TextStyle(fg: Muted, italic: true, dim: true)
+
 proc frameRows(f: Field; inner: int; focused: bool): (Line, Line) =
   let g = bordersGlyphs(bsRound)
   let st = TextStyle(fg: (if focused: Accent else: Muted), bold: focused)
-  let mark = gutter(if focused: "┃ " else: "  ")
+  let mark = gutter("  ")
   (@[mark, Seg(text: topBorderRow(g, inner), style: st)],
    @[mark, Seg(text: bottomBorderRow(g, inner), style: st)])
 
@@ -575,21 +671,21 @@ proc inputTextRow(f: Field; focused: bool): Line =
   let w = f.input
   let inner = max(1, w.width)
   let frame = TextStyle(fg: (if focused: Accent else: Muted), bold: focused)
-  let mark = gutter(if focused: "┃ " else: "  ")
+  let mark = gutter("  ")
   result = @[mark, Seg(text: "│", style: frame)]
   if w.value.len == 0:
     let ph = w.placeholder
-    let phStyle = TextStyle(fg: Muted, italic: true)
+    let phStyle = PlaceholderStyle
     if focused:
-      let cs = clusters(ph)
-      let first = if cs.len > 0: cs[0] else: " "
-      result.add Seg(text: first, style: TextStyle(reverse: true))
+      # The caret on an empty cell, the placeholder dimmed after it: never
+      # mistaken for typed text, gone at the first key.
+      result.add Seg(text: " ", style: TextStyle(reverse: true))
       var restCut = ""
-      var used = clusterDisplayWidth(first)
-      for i in 1 ..< cs.len:
-        if used + clusterDisplayWidth(cs[i]) > inner: break
-        restCut.add cs[i]
-        used += clusterDisplayWidth(cs[i])
+      var used = 1
+      for c in clusters(ph):
+        if used + clusterDisplayWidth(c) > inner: break
+        restCut.add c
+        used += clusterDisplayWidth(c)
       result.add Seg(text: restCut, style: phStyle)
       result.add Seg(text: spaces(max(0, inner - used)))
     else:
@@ -647,8 +743,9 @@ proc areaTextRows(f: Field; focused: bool): seq[Line] =
   let a = f.area
   let inner = max(1, a.width)
   let frame = TextStyle(fg: (if focused: Accent else: Muted), bold: focused)
-  let mark = gutter(if focused: "┃ " else: "  ")
+  let mark = gutter("  ")
   let rows = a.allDisplayRows
+  let empty = a.text.len == 0
   a.areaClampScroll(rows)
   let curRow = if rows.len > 0: a.displayRowOf(a.selection.cursor, rows) else: -1
   for k in 0 ..< a.viewportHeight:
@@ -673,6 +770,13 @@ proc areaTextRows(f: Field; focused: bool): seq[Line] =
       l.add Seg(text: before)
       if caret.len > 0: l.add Seg(text: caret, style: TextStyle(reverse: true))
       l.add Seg(text: after)
+    if empty and k == 0 and f.placeholder.len > 0:
+      var ph = ""
+      for c in clusters(f.placeholder):
+        if used + clusterDisplayWidth(c) > inner: break
+        ph.add c
+        used += clusterDisplayWidth(c)
+      l.add Seg(text: ph, style: PlaceholderStyle)
     l.add Seg(text: spaces(max(0, inner - used)))
     l.add Seg(text: "│", style: frame)
     result.add l
@@ -681,18 +785,20 @@ proc optionRow(mark, glyph, label: string; current, focused, selected: bool): Li
   let st = if focused and current: TextStyle(bg: FocusBg, fg: "bright_white", bold: true)
            elif selected: TextStyle(bold: true)
            else: TextStyle()
-  let g = if focused and current: "▶ " elif focused: "┃ " else: "  "
+  let g = if focused and current: "▶ " else: "  "
   @[gutter(mark & g), Seg(text: glyph & " " & label & " ", style: st)]
 
 proc fieldRows(v: QuestionView; fi: int; focused: bool): seq[VRow] =
   let f = v.fields[fi]
-  let base = VRow(field: fi, sub: -1)
+  let xoff = frameOffset(f.frames)
+  let base = VRow(field: fi, sub: -1, xoff: xoff)
   proc row(kind: RowKind; line: Line; sub = -1; textCol = 0): VRow =
     result = base
     result.kind = kind
-    result.line = line
+    result.marker = line.len > 0 and line[0].text.startsWith("▶")
+    result.line = if f.frames.len > 0: frameLine(line, f.frames) else: line
     result.sub = sub
-    result.textCol = textCol
+    result.textCol = if textCol > 0: textCol + xoff else: 0
   case f.kind
   of fkInput, fkComment:
     let (top, bottom) = frameRows(f, max(1, f.input.width), focused)
@@ -729,7 +835,7 @@ proc fieldRows(v: QuestionView; fi: int; focused: bool): seq[VRow] =
     let face = padOrTruncate(shownLabel, w - 2) & (if f.open: " ▴" else: " ▾")
     let st = if focused: TextStyle(bg: FocusBg, fg: "bright_white", bold: true)
              else: TextStyle(bg: ButtonBg, fg: "white")
-    result.add row(vrSelect, @[gutter(if focused: "┃ " else: "  "),
+    result.add row(vrSelect, @[gutter(if focused and not f.open: "▶ " else: "  "),
                                Seg(text: "[ " & face & " ]", style: st)])
     if f.open:
       for k, c in s.choices:
@@ -739,7 +845,11 @@ proc fieldRows(v: QuestionView; fi: int; focused: bool): seq[VRow] =
   of fkButton, fkSendMessage:
     let st = if focused: TextStyle(bg: Accent, fg: "black", bold: true)
              else: TextStyle(bg: ButtonBg, fg: "bright_white", bold: true)
-    result.add row(vrButton, @[gutter(if focused: "▶ " else: "  "), Seg(text: f.text, style: st)])
+    var b = row(vrButton, @[gutter(if focused: "▶ " else: "  "), Seg(text: f.text, style: st)])
+    b.col0 = xoff + Gutter
+    b.col1 = b.col0 + displayWidth(f.text)
+    result.add b
+  of fkLink, fkFiles: discard
 
 proc hasOptionCursor(f: Field): bool =
   ## The focus marker sits on the option under the keyboard, not the label.
@@ -747,28 +857,40 @@ proc hasOptionCursor(f: Field): bool =
 
 proc labelRow(v: QuestionView; fi: int; focused: bool): VRow =
   let f = v.fields[fi]
-  VRow(kind: vrLabel, field: fi, sub: -1, line: @[
-    gutter(if focused and f.hasOptionCursor: "┃ " elif focused: "▶ " else: "  "),
+  let marker = focused and not f.hasOptionCursor and f.kind != fkSelect
+  let line = @[
+    gutter(if marker: "▶ " else: "  "),
     Seg(text: f.label, style: TextStyle(bold: true, fg: (if focused: Accent else: ""))),
-    Seg(text: (if f.required: " *" else: ""), style: TextStyle(fg: "bright_red"))])
+    Seg(text: (if f.required: " *" else: ""), style: TextStyle(fg: "bright_red"))]
+  VRow(kind: vrLabel, field: fi, sub: -1, marker: marker, xoff: frameOffset(f.frames),
+       line: (if f.frames.len > 0: frameLine(line, f.frames) else: line))
 
-proc lineRefAt(l: Line): string =
-  ## The `files/…` link a layout line shows (` ⟨files/…⟩`), else "".
+proc hrefAt(l: Line; col: int): string =
+  ## The file link drawn at cell `col` of `l`, else "".
+  var c = 0
   for s in l:
-    let a = s.text.find("⟨files/")
-    if a >= 0:
-      let b = s.text.find("⟩", a)
-      if b > a: return s.text[a + "⟨".len ..< b]
+    let w = displayWidth(s.text)
+    if col >= c and col < c + w: return s.href
+    c += w
   ""
 
 proc virtualRows(v: QuestionView): seq[VRow] =
   ## Every row of the question's body, top to bottom.
   for p in v.parts:
     case p.kind
-    of pkLine: result.add VRow(kind: vrText, line: p.line, field: -1, sub: -1)
+    of pkLine:
+      var vr = VRow(kind: vrText, line: p.line, field: -1, sub: -1)
+      for (si, fi) in p.links:
+        if fi == v.focus and not v.shownHeld:
+          # The focused link chip, in reverse colours.
+          vr.line[si].style = TextStyle(bg: Accent, fg: "black", bold: true, underline: true)
+          vr.marker = true
+          vr.field = fi
+      result.add vr
     of pkGraphic:
-      result.add VRow(kind: vrGraphic, line: p.graphic.rowLine(p.grow), field: -1,
-                      sub: p.grow, graphic: p.graphic)
+      let l = p.graphic.rowLine(p.grow)
+      result.add VRow(kind: vrGraphic, line: (if p.frames.len > 0: frameLine(l, p.frames) else: l),
+                      field: -1, sub: p.grow, graphic: p.graphic, xoff: frameOffset(p.frames))
     of pkLabel:
       result.add labelRow(v, p.field, p.field == v.focus and not v.shownHeld)
     of pkField:
@@ -804,8 +926,12 @@ proc headerLine(t: AskTui): Line =
   if q != nil and q.files.len > 0:
     add("   ")
     let f0 = col
+    let v = t.views.getOrDefault(q.id)
+    let focused = v != nil and v.focus >= 0 and v.focus < v.fields.len and
+                  v.fields[v.focus].kind == fkFiles and not t.filesOpen
     add("[Files (" & $q.files.len & ")]",
-        TextStyle(bg: (if t.filesOpen: "bright_black" else: HeaderBg), fg: "bright_cyan", bold: true))
+        if focused: TextStyle(bg: Accent, fg: "black", bold: true)
+        else: TextStyle(bg: (if t.filesOpen: "bright_black" else: HeaderBg), fg: "bright_cyan", bold: true))
     t.hits.add Hit(row: 0, col0: f0, col1: col, action: haFiles)
   add(spaces(max(0, t.h.cols - col)))
   l
@@ -890,10 +1016,16 @@ proc focusedField(t: AskTui): Field =
   if v == nil or v.shownHeld or v.focus < 0 or v.focus >= v.fields.len: return nil
   v.fields[v.focus]
 
-proc helpLine(t: AskTui): Line =
+proc statusLine*(t: AskTui): Line =
+  ## The status row above the key help: the latest message (a refusal, in
+  ## red) or notice (in yellow), else blank. It never covers the key help.
   let msg = if t.message.len > 0: t.message else: t.core.notice
-  if msg.len > 0:
-    return plainLine(" " & msg, TextStyle(fg: (if t.message.len > 0: "bright_red" else: "bright_yellow")))
+  if msg.len == 0: return @[]
+  plainLine(" " & msg, TextStyle(fg: (if t.message.len > 0: "bright_red" else: "bright_yellow"),
+                                bold: t.message.len > 0))
+
+proc helpLine(t: AskTui): Line =
+  ## The key help, always on the last row.
   if t.filesOpen:
     return keyHelp([("[ ] ↑↓", "switch file"), ("PgUp/PgDn j/k", "scroll"), ("←→", "pan"),
                     ("Esc", "back"), ("^S", "send"), ("^Q", "quit")])
@@ -905,22 +1037,26 @@ proc helpLine(t: AskTui): Line =
   let f = t.focusedField
   if f != nil:
     case f.kind
-    of fkInput: pairs.add [("type", "to edit"), ("Enter", "next")]
-    of fkComment: pairs.add [("type", "a message"), ("Enter", "next")]
-    of fkTextArea: pairs.add [("type", "to edit"), ("Enter", "new line")]
+    of fkInput: pairs.add [("type", "to edit"), ("Enter", "next"), ("Esc", "back")]
+    of fkComment: pairs.add [("type", "a message"), ("Enter", "next"), ("Esc", "back")]
+    of fkTextArea: pairs.add [("type", "to edit"), ("Enter", "new line"), ("Esc", "back")]
     of fkCheckbox: pairs.add [("Space", "toggle"), ("Enter", "next")]
-    of fkRadios: pairs.add [("↑↓", "choose"), ("Space", "select")]
-    of fkMultiCheck: pairs.add [("↑↓", "move"), ("Space", "toggle")]
+    of fkRadios: pairs.add [("↑↓", "choose"), ("1-9/Space", "select")]
+    of fkMultiCheck: pairs.add [("↑↓", "move"), ("1-9/Space", "toggle")]
+    of fkLink: pairs.add ("Enter", "open file")
+    of fkFiles: pairs.add ("Enter", "open files")
     of fkSelect:
       if f.open: pairs.add [("↑↓", "move"), ("Enter", "pick"), ("Esc", "close")]
       else: pairs.add [("Enter", "open"), ("←→", "change")]
     of fkButton: pairs.add ("Enter", "send answer")
     of fkSendMessage: pairs.add ("Enter", "send message")
-  pairs.add [("Tab", "next"), ("^S", "send"), ("^O", "msg")]
+  pairs.add [("Tab", "next"), ("^S", "send"), ("^O", "msg"), ("^Q", "quit")]
   if q != nil and q.files.len > 0: pairs.add ("^F", "files")
   pairs.add ("^P/^N", "prev/next")
-  pairs.add ("^Q", "quit")
-  pairs.add ("M-1..4", "priority")     # last: cut first on a narrow screen
+  pairs.add ("PgUp/PgDn", "scroll")
+  pairs.add ("M-1..4", "priority")     # last: dropped first on a narrow screen
+  # Whole entries are dropped from the end until the line fits.
+  while pairs.len > 1 and lineWidth(keyHelp(pairs)) > t.h.cols: discard pairs.pop()
   keyHelp(pairs)
 
 # ----------------------------------------------------------------------------
@@ -1188,10 +1324,12 @@ proc bodyAvail(t: AskTui; v: QuestionView): int =
 proc markerRow(rows: seq[VRow]; fi: int): int =
   ## The row of field `fi` that carries the focus marker `▶` (-1: none).
   for i, r in rows:
-    if r.field == fi and r.line.len > 0 and r.line[0].text.startsWith("▶"): return i
+    if r.field == fi and r.marker: return i
   -1
 
 proc focusVisible(t: AskTui; v: QuestionView): bool =
+  if v.focus >= 0 and v.focus < v.fields.len and v.fields[v.focus].kind == fkFiles:
+    return true                    # on row 0, always on screen
   let rows = v.virtualRows
   let m = markerRow(rows, v.focus)
   let (n, _, _) = contentRows(rows.len, v.scrollTop, t.bodyAvail(v))
@@ -1257,7 +1395,7 @@ proc paint*(t: AskTui) =
     r.appendChild(root, rowNode(r, t.errorLine(top), w))
     inc top
   t.bodyTop = top
-  t.bodyHeight = max(1, t.h.rows - top - 1)
+  t.bodyHeight = max(1, t.h.rows - top - 2)   # the status row and the key help below
   t.shown.setLen(0)
   t.listRows.setLen(0)
   var slices: seq[GraphicSlice] = @[]
@@ -1340,6 +1478,7 @@ proc paint*(t: AskTui) =
   while used < t.bodyHeight:
     r.appendChild(root, rowNode(r, @[], w))
     inc used
+  r.appendChild(root, rowNode(r, t.statusLine, w))
   r.appendChild(root, rowNode(r, t.helpLine, w))
   # Pixel tiers draw over blank cells: when what is on screen moved, the
   # cells are all written again (erasing the old pictures) and the visible
@@ -1461,6 +1600,8 @@ proc fieldValue*(t: AskTui; label: string): string =
         if c.value: sel.add c.label
       return sel.join(",")
     of fkButton, fkSendMessage: return f.text
+    of fkLink: return f.href
+    of fkFiles: return ""
   ""
 
 proc caretCol*(t: AskTui): int =
@@ -1468,8 +1609,9 @@ proc caretCol*(t: AskTui): int =
   ## (-1 when none is drawn).
   let f = t.focusedField
   if f == nil or f.kind notin {fkInput, fkComment, fkTextArea}: return -1
+  let v = t.currentView
   for (row, vr) in t.shown:
-    if vr.kind notin {vrInputText, vrAreaText}: continue
+    if vr.kind notin {vrInputText, vrAreaText} or vr.field != v.focus: continue
     var col = 0
     for s in vr.line:
       if s.style.reverse: return col
@@ -1618,20 +1760,18 @@ proc sendMessage*(t: AskTui): CommentResult =
   ## the question stays pending and the rest of the form is untouched.
   let v = t.currentView
   if v == nil: return CommentResult(message: "no question")
-  var cf: Field = nil
-  var cfi = -1
-  for i, f in v.fields:
-    if f.kind == fkComment:
-      cf = f
-      cfi = i
-  if cf == nil: return CommentResult(message: "no comment field")
-  if cf.input.value.strip.len == 0:
+  let cfi = v.commentField
+  if cfi < 0: return CommentResult(message: "no comment field")
+  let cf = v.fields[cfi]
+  let text = cf.fieldText
+  if text.strip.len == 0:
     t.message = "Type a message in the comment field first."
     if not v.shownHeld: v.focusField(cfi)
     return CommentResult(message: "empty")
-  result = t.core.comment(v.q.id, cf.input.value, sfTui)
+  result = t.core.comment(v.q.id, text, sfTui)
   if result.ok:
-    cf.input.setValue("")
+    if cf.kind == fkTextArea: cf.area.setText("")
+    else: cf.input.setValue("")
     t.message = ""
   else:
     t.message = result.message
@@ -1670,12 +1810,63 @@ proc selectChoose(f: Field; idx: int) =
   s.selectedIndex = idx
   s.renderTree()
 
+proc escapeText(t: AskTui; v: QuestionView) =
+  ## `Esc` in a text field: back to the nearest choice before it (the radio
+  ## group an "Other" field follows), else the previous field.
+  let k = v.stops.find(v.focus)
+  if k < 0: return
+  var i = k - 1
+  while i >= 0:
+    let f = v.fields[v.stops[i]]
+    if f.kind in {fkRadios, fkMultiCheck, fkCheckbox, fkSelect}:
+      v.focusField(v.stops[i])
+      if f.kind in {fkRadios}: f.cursor = max(0, f.radios.selectedIndex)
+      return
+    dec i
+  t.moveFocus(-1)
+
+proc chooseOption(f: Field; k: int): bool =
+  ## Digit `k + 1` on a choice group: select (radio) or toggle (multi-select)
+  ## option `k`. False when there is no such option.
+  case f.kind
+  of fkRadios:
+    if k >= f.radios.buttons.len: return false
+    f.cursor = k
+    f.radios.selectIndex(k)
+  of fkMultiCheck:
+    if k >= f.checks.len: return false
+    f.cursor = k
+    f.checks[k].toggle()
+  of fkSelect:
+    if k >= f.select.choices.len: return false
+    f.cursor = k
+    f.selectChoose(k)
+    f.open = false
+  else: return false
+  true
+
+proc optionDigit(ev: TerminalEvent): int =
+  ## `1`..`9` without Ctrl / Alt as the option index 0..8, else -1.
+  if ev.kind != ekKey or ev.key.modifiers * {modCtrl, modAlt} != {}: return -1
+  let k = ev.keyName
+  if k.len == 1 and k[0] in {'1'..'9'}: ord(k[0]) - ord('1') else: -1
+
 proc fieldKey(t: AskTui; v: QuestionView; ev: TerminalEvent) =
   ## A key for the focused field.
   let f = v.fields[v.focus]
   let up = ev.isKey("up")
   let down = ev.isKey("down")
+  if ev.isKey("escape") and f.kind in {fkInput, fkTextArea, fkComment}:
+    t.escapeText(v)
+    v.reveal = true
+    return
   case f.kind
+  of fkLink:
+    if ev.isEnter or ev.isSpace: t.openRef(f.href)
+    elif up or down: t.moveFocus(if down: 1 else: -1, entering = (if down: 1 else: -1))
+  of fkFiles:
+    if ev.isEnter or ev.isSpace: t.openFiles()
+    elif up or down: t.moveFocus(if down: 1 else: -1, entering = (if down: 1 else: -1))
   of fkButton:
     if ev.isEnter or ev.isSpace: discard t.submitCurrent(if f.controls.len > 0: f.controls[0] else: -1)
     elif up or down: t.moveFocus(if down: 1 else: -1, entering = (if down: 1 else: -1))
@@ -1744,20 +1935,23 @@ proc clickBody(t: AskTui; v: QuestionView; vr: VRow; col: int) =
     t.scrollBy(max(1, t.bodyHeight - 2), keepFocus = true)
     return
   of vrText:
-    # A line showing an `a.ah-file-ref` link opens that file.
-    let href = lineRefAt(vr.line)
+    # A file link chip opens that file — on its own cells only.
+    let href = hrefAt(vr.line, col)
     if href.len > 0: t.openRef(href)
     return
   of vrGraphic:
     # A file link drawn in a picture opens that file.
     if vr.graphic != nil:
+      let pc = col - vr.xoff
       for rf in vr.graphic.refs:
-        if rf.row == vr.sub and col >= rf.col0 and col < rf.col1:
+        if rf.row == vr.sub and pc >= rf.col0 and pc < rf.col1:
           t.openRef(rf.href)
           return
     return
   else: discard
   if v.shownHeld or vr.field < 0: return
+  # The card's border left of the control is not the control.
+  if col < vr.xoff: return
   let f = v.fields[vr.field]
   # The row is on screen: focusing it must not scroll under the pointer.
   v.focusField(vr.field, reveal = false)
@@ -1793,6 +1987,8 @@ proc clickBody(t: AskTui; v: QuestionView; vr: VRow; col: int) =
     f.open = not f.open
     if f.open: f.cursor = max(0, f.select.selectedIndex)
   of vrButton:
+    # Pressed on its face only; beside it the click just focuses it.
+    if col < vr.col0 or col >= vr.col1: return
     if f.kind == fkButton: discard t.submitCurrent(if f.controls.len > 0: f.controls[0] else: -1)
     else: discard t.sendMessage()
   of vrLabel:
@@ -1812,6 +2008,15 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
       t.dismissError()
     elif altLevel.len > 0:
       discard t.setPriority(altLevel)
+    elif not t.filesOpen and ev.optionDigit >= 0 and t.focusedField != nil and
+         t.focusedField.kind in {fkRadios, fkMultiCheck} or
+         (not t.filesOpen and ev.optionDigit >= 0 and t.focusedField != nil and
+          t.focusedField.kind == fkSelect and t.focusedField.open):
+      # 1..9 on a choice group pick its option (priority stays on M-1..4).
+      let v = t.currentView
+      if not t.focusedField.chooseOption(ev.optionDigit):
+        t.message = "No option " & $(ev.optionDigit + 1) & " here."
+      v.reveal = true
     elif digitLevel.len > 0 and not t.textFocused:
       discard t.setPriority(digitLevel)
     elif t.filesOpen and t.viewerKey(ev):

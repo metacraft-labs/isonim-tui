@@ -31,6 +31,7 @@
 import std/[unittest, asyncdispatch, httpclient, json, os, strutils, sequtils, options]
 import isonim_tui
 import isonim_tui/events
+import isonim_tui/text/width
 import isonim_tui/fasthtml/ask/[store, question, core, server, tui]
 import ./fasthtml_ask_fixtures
 
@@ -293,6 +294,10 @@ suite "FastHTML Ask: referenced files over HTTP":
 # ----------------------------------------------------------------------------
 
 proc anyRow(t: AskTui; needle: string): bool = t.screenText.anyIt(needle in it)
+proc colOf(t: AskTui; row: int; needle: string): int =
+  let s = t.screenText[row]
+  let b = s.find(needle)
+  if b < 0: -1 else: displayWidth(s[0 ..< b])
 proc rowOf(t: AskTui; needle: string): int =
   for i, r in t.screenText:
     if needle in r: return i
@@ -376,11 +381,15 @@ suite "FastHTML Ask: the referenced-files viewer in the terminal":
     check t.fileIdx == 1
     t.click(0, col + 2)
     check not t.filesOpen
-    # The page's `a.ah-file-ref` is drawn with its target; clicking that row
-    # opens the file at the link's range.
-    let linkRow = t.rowOf("⟨files/f-01-retry-md#L12-L15⟩")
+    # The page's `a.ah-file-ref` is drawn as a chip, `[retry.md]`, never its
+    # raw target; a click beside the chip opens nothing (FHA-AREQ18), a click
+    # on it opens the file at the link's range.
+    check not t.anyRow("⟨files/")
+    let linkRow = t.rowOf("[retry.md]")
     check linkRow > 0
-    t.click(linkRow, 5)
+    t.click(linkRow, 1)                                     # "The loop is in"
+    check not t.filesOpen
+    t.click(linkRow, t.colOf(linkRow, "[retry.md]") + 3)
     check t.filesOpen
     check t.fileIdx == 0
     check t.anyRow("12▌retry line 12")

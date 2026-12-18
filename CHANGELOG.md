@@ -13,6 +13,25 @@ section expands the commit summary into 1–3 sentences of context.
   terminal and badged "BLOCKING · native question — answering unblocks
   notifications" in the browser. It is never a session's level: no override,
   boost or priority setting reaches or removes it.
+- `fasthtml-ask`'s terminal (FHA-M14, FHA-AREQ18): a page with its own
+  `comment` control (every `fleet-ask quick` page) shows that one comment box,
+  with **Send Message** right under its Send button, instead of a second one;
+  cards are whole boxes (both side borders on every row, the controls inside,
+  the legend in the top border); words wrap across inline elements, so `(` and
+  a link stay together; file links read `[name]` and open on a click or
+  Tab + Enter; placeholders are dimmed; messages have a status row of their
+  own above the always-visible key help. Clicks hit the control drawn under
+  them inside cards at any scroll offset (never the card border; buttons on
+  their face only); `1`…`9` choose an option of the focused choice (the
+  priority keys stay on `Alt+1`…`4` there), `Esc` leaves a text field, and Tab
+  reaches the file links and `[Files (N)]`.
+- `fasthtml-ask --graphics=media`, and `auto` over mosh: the prose stays sharp
+  text while the page's images and charts are drawn as 24-bit half-block cells.
+  Under tmux, one client that shows Sixel gets native Sixel even beside mosh
+  clients (tmux sends it only to those that can show it); a tmux client nested
+  in a pane of the same server counts by whoever views that pane. The tmux
+  probing runs on its own thread, every `tmux` / `ps` killed after 3 s, so a
+  slow tmux server never stalls the web server or the terminal.
 - `fasthtml-ask --graphics=auto|kitty|kitty-direct|sixel|iterm2|unicode|sextant|halfblock|off`
   (and `$FASTHTML_ASK_GRAPHICS`) draws a question's content as pictures in the
   terminal while its form controls stay interactive widgets between them. The
