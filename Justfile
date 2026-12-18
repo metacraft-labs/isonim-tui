@@ -383,7 +383,30 @@ test-asan: grammars
       done; \
     done
 
+# UndefinedBehaviorSanitizer.
+#
+# Clang's default handler prints the report and returns, so a binary exits
+# 0 whatever UBSan saw and this recipe cannot fail the CI sanitizers job.
+# `-fno-sanitize-recover=undefined` selects the aborting handlers, on both
+# the compile and the link line: each translation unit emits the check, and
+# the link still pulls in the sanitizer runtime.
+#
+# The `function` check is excluded on purpose. Nim's code generator calls
+# through mismatched function-pointer types by design: ORC stores a
+# destructor or trace proc as `pointer` and system.nim invokes it through
+# `cast[DestructorProc]` / `cast[TraceProc]`, whose parameter is `pointer`
+# while the generated function takes a concrete object pointer. The report
+# is that one check, from system.nim, on functions the worker and animator
+# modules generate. It is how Nim lowers those calls, not a defect in this
+# repository. Every other check in `-fsanitize=undefined` stays on.
+#
+# The command before the loop is the gate's own proof.
+# `tests/test_ubsan_fatal.nim` compiles a signed overflow with the
+# passC/passL flags of the loop and requires a non-zero exit, so a
+# recover-mode flag set fails here before the suite.
 test-ubsan: grammars
+    @{{rq}} nim c {{nim-flags}} --mm:orc -d:release -d:useMalloc --threads:on \
+        -r tests/test_ubsan_fatal.nim
     @mkdir -p test-logs
     @for t in {{tests}}; do \
       echo "[ubsan] $t"; \
@@ -391,7 +414,12 @@ test-ubsan: grammars
       {{rq}} nim c {{nim-flags}} {{src-paths}} \
         --mm:orc -d:release -d:useMalloc --threads:on \
         --cc:clang \
-        --passC:-fsanitize=undefined --passL:-fsanitize=undefined \
+        --passC:-fsanitize=undefined \
+        --passC:-fno-sanitize=function \
+        --passC:-fno-sanitize-recover=undefined \
+        --passL:-fsanitize=undefined \
+        --passL:-fno-sanitize=function \
+        --passL:-fno-sanitize-recover=undefined \
         -r $t 2>&1 | tee -a test-logs/ubsan.log; \
     done
 

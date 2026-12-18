@@ -258,7 +258,8 @@ cases=(
   "test-cross-emulator||1"
   "lint-nim||$((n_tests + 1))"
   "test-asan||$((2 * n_tests))"
-  "test-ubsan||${n_tests}"
+  # One extra command: the fatal-UB probe runs before the suite loop.
+  "test-ubsan||$((n_tests + 1))"
   "test-tsan||${n_tests}"
   "test-lsan||${n_tests}"
   "test-valgrind||$((2 * n_tests))"
