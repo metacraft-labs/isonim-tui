@@ -192,13 +192,27 @@ proc choiceFields*(q: Question): seq[string] =
     if c.choice and c.name.len > 0 and c.kind != fcSubmit and c.name notin result:
       result.add c.name
 
+proc choiceValueEmpty(q: Question; values: JsonNode; name: string): bool =
+  ## Whether `name`'s value says nothing. A group whose choice is Other
+  ## (`__other__`, spec §4.4) says what its Other text field says.
+  let v = values.getOrDefault(name)
+  if not picksOther(v): return isEmptyValue(v)
+  if v.kind == JArray:
+    # A multi-choice group: any real option picked says something.
+    for e in v:
+      if not (e.kind == JString and e.str == OtherValue) and not isEmptyValue(e): return false
+  let of0 = q.form.otherField(name)
+  if of0 < 0: return false                      # an `__other__` with no text field is a pick
+  isEmptyValue(values.getOrDefault(q.form.controls[of0].name))
+
 proc emptyChoice*(q: Question; values: JsonNode; comment: string): bool =
   ## Whether an answer says nothing (spec §4.4). A page that marks its choice
   ## with `data-ah-choice`, of any type: every marked value empty, and the
   ## comment (the strip and a page field named `comment`) blank. Otherwise an
   ## `options` question: every typed value empty — the page's own `comment`
-  ## field included — and the comment strip blank. An empty choice with a
-  ## comment is a valid answer.
+  ## field included — and the comment strip blank. Other (`__other__`) with
+  ## its text field blank is empty. An empty choice with a comment is a
+  ## valid answer.
   if comment.strip.len > 0: return false
   let obj = values != nil and values.kind == JObject
   let marked = q.choiceFields
@@ -206,12 +220,12 @@ proc emptyChoice*(q: Question; values: JsonNode; comment: string): bool =
     if obj:
       if not isEmptyValue(values.getOrDefault("comment")): return false
       for name in marked:
-        if not isEmptyValue(values.getOrDefault(name)): return false
+        if not q.choiceValueEmpty(values, name): return false
     return true
   if q.qtype != "options": return false
   if not obj: return true
-  for _, v in values:
-    if not isEmptyValue(v): return false
+  for k, _ in values:
+    if not q.choiceValueEmpty(values, k): return false
   true
 
 proc composePage(authorHtml, form, title: string): string =

@@ -98,3 +98,28 @@ button[data-ah-submit] { background: var(--ah-brand); color: #10151c; border-col
 .ah-error { color: var(--ah-danger); font-weight: 600; }
 .ah-chart svg { max-width: 100%; height: auto; }
 .ah-chart text { fill: var(--ah-fg-muted); font: 11px var(--ah-font); }
+/* A phone (FHA-AREQ21): one column, nothing wider than the screen, targets
+ * a finger can hit, and 16px fields so iOS Safari does not zoom on focus.
+ * The query is the frame's own width: a phone's (up to 480px), or up to
+ * 768px with a touch pointer. A desktop frame beside the files drawer
+ * (about 540px) keeps the desktop look.
+ */
+@media (max-width: 480px), (max-width: 768px) and (pointer: coarse) {
+  body { padding: 14px 14px 24px; max-width: 100%; overflow-wrap: break-word; }
+  img, svg, canvas, video { max-width: 100%; height: auto; }
+  table { display: block; max-width: 100%; overflow-x: auto; }
+  pre { max-width: 100%; overflow-x: auto; }
+  input[type=text], input[type=number], input[type=email], input[type=url], input[type=date],
+  select, textarea { min-width: 0; max-width: 100%; font-size: max(16px, 1rem); }
+  input, textarea, select { font-size: max(16px, 1rem); }
+  input[type=range] { width: 100%; }
+  input[type=checkbox], input[type=radio] { width: 20px; height: 20px; flex: none; }
+  label:has(> input[type=checkbox]), label:has(> input[type=radio]) {
+    display: flex; align-items: center; min-height: 44px; margin: 0; }
+  button { min-height: 44px; }
+  select, input[type=text], input[type=number], input[type=email], input[type=url], input[type=date] {
+    min-height: 44px; }
+  .ah-compare { grid-auto-flow: row; grid-auto-columns: auto; }
+  .ah-actions { flex-wrap: wrap; }
+  .ah-hint { margin-left: 0; }
+}

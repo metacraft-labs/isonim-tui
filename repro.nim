@@ -608,6 +608,7 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_fasthtml_ask_tui_ux"),
   spec("test_fasthtml_ask_client"),
   spec("test_fasthtml_ask_sse_tick"),
+  spec("test_fasthtml_ask_blocking_ui"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

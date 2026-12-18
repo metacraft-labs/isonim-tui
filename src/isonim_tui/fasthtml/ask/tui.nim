@@ -117,6 +117,7 @@ type
     draftEpoch: int
     shownHeld: bool              ## built from the held values (read-only)
     recorded: bool               ## built read-only for a client lock (`ClientLock.readOnly`)
+    blocking: bool               ## a blocking native question: no comment, Send Message or thread
     lockEpoch: int               ## the `ClientLock.epoch` it was built with
     commentsKey: string          ## the thread it was built with
 
@@ -153,7 +154,7 @@ type
     sub*: int
 
   HitAction = enum haPrev, haNext, haCancelSend, haDismissError, haFiles, haFilePrev, haFileNext,
-                   haFileClose
+                   haFileClose, haBlocking
 
   Hit = object
     row, col0, col1: int
@@ -422,12 +423,18 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
   for b in submitButtons:
     if b.name.len > 0: inc named
   let ctrlSTarget = if submitButtons.len > 0 and named <= 1: submitButtons[0].index else: -1
+  # A blocking native question (FHA-AREQ20) takes no messages: no comment
+  # field of the shell's, no Send Message, no thread. A page's own field
+  # named `comment` stays one of its fields, sent with the answer.
+  let blocking = t.core.priorityOf(q).blocking
+  v.blocking = blocking
   # The page's own comment control, when it has one, is the comment field.
   var commentCtl = -1
-  for c in form.controls:
-    if c.name.toLowerAscii == "comment" and c.kind in {fcTextarea, fcText}:
-      commentCtl = c.index
-      break
+  if not blocking:
+    for c in form.controls:
+      if c.name.toLowerAscii == "comment" and c.kind in {fcTextarea, fcText}:
+        commentCtl = c.index
+        break
   var lastSubmitBlock = -1
   for i, b in blocks:
     if b.kind == bkSubmit: lastSubmitBlock = i
@@ -524,7 +531,7 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
       # submit button.
       if commentCtl >= 0 and bi == lastSubmitBlock: addSendMessage()
   let fw = fieldWidth(width)
-  if commentCtl < 0:
+  if commentCtl < 0 and not blocking:
     # The message thread, then the shell's comment field and its Send
     # Message button (none on a recorded, read-only view).
     addLines(@[newSeq[Seg]()])
@@ -1074,13 +1081,42 @@ proc focusedField(t: AskTui): Field =
   if v == nil or v.shownHeld or v.focus < 0 or v.focus >= v.fields.len: return nil
   v.fields[v.focus]
 
+proc blockingChip(t: AskTui): string =
+  ## "[ N blocking ▶ ^G ]" while the question on screen is not blocking and
+  ## blocking ones wait unheld (FHA-AREQ20); "" otherwise and in a client
+  ## pane, which shows one question only.
+  if t.lock != nil: return ""
+  let q = t.core.currentQuestion
+  if q != nil and t.core.priorityOf(q).blocking: return ""
+  let n = t.core.blockingWaiting.len
+  if n == 0: "" else: "[ " & $n & " blocking ▶ ^G ]"
+
 proc statusLine*(t: AskTui): Line =
   ## The status row above the key help: the latest message (a refusal, in
-  ## red) or notice (in yellow), else blank. It never covers the key help.
+  ## red) or notice (in yellow), else blank, and at its right end the
+  ## blocking chip when blocking questions wait. It never covers the key help.
   let msg = if t.message.len > 0: t.message else: t.core.notice
-  if msg.len == 0: return @[]
-  plainLine(" " & msg, TextStyle(fg: (if t.message.len > 0: "bright_red" else: "bright_yellow"),
-                                bold: t.message.len > 0))
+  if msg.len > 0:
+    result = plainLine(" " & msg, TextStyle(fg: (if t.message.len > 0: "bright_red" else: "bright_yellow"),
+                                            bold: t.message.len > 0))
+  let chip = t.blockingChip
+  if chip.len == 0: return
+  let w = t.h.cols
+  let used = lineWidth(result)
+  let cw = displayWidth(chip)
+  if used + cw + 2 > w: return               # a message that fills the row wins
+  let col = w - cw - 1
+  result.add Seg(text: spaces(col - used))
+  result.add Seg(text: chip, style: TextStyle(fg: "bright_red", bold: true))
+  t.hits.add Hit(row: t.h.rows - 2, col0: col, col1: col + cw, action: haBlocking)
+
+proc goToBlocking*(t: AskTui) =
+  ## Show the first blocking question waiting (the chip, `Ctrl+G`).
+  let bw = t.core.blockingWaiting
+  if bw.len == 0:
+    t.message = "No blocking question is waiting."
+    return
+  discard t.core.select(bw[0])
 
 proc helpLine(t: AskTui): Line =
   ## The key help, always on the last row.
@@ -1114,7 +1150,9 @@ proc helpLine(t: AskTui): Line =
       else: pairs.add [("Enter", "open"), ("←→", "change")]
     of fkButton: pairs.add ("Enter", "send answer")
     of fkSendMessage: pairs.add ("Enter", "send message")
-  pairs.add [("Tab", "next"), ("^S", "send"), ("^O", "msg"), ("^Q", (if t.lock != nil: "close" else: "quit"))]
+  pairs.add [("Tab", "next"), ("^S", "send")]
+  if v == nil or not v.blocking: pairs.add ("^O", "msg")
+  pairs.add ("^Q", (if t.lock != nil: "close" else: "quit"))
   if q != nil and q.files.len > 0: pairs.add ("^F", "files")
   if t.lock == nil: pairs.add ("^P/^N", "prev/next")
   pairs.add ("PgUp/PgDn", "scroll")
@@ -1832,6 +1870,7 @@ proc doHit(t: AskTui; a: HitAction) =
   of haFilePrev: t.stepFile(-1)
   of haFileNext: t.stepFile(1)
   of haFileClose: t.closeFiles()
+  of haBlocking: t.goToBlocking()
 
 proc sendMessage*(t: AskTui): CommentResult =
   ## Send the comment field as a message to the asker, without answering:
@@ -1841,6 +1880,10 @@ proc sendMessage*(t: AskTui): CommentResult =
     return CommentResult(message: t.lock.readOnlyWhy)
   let v = t.currentView
   if v == nil: return CommentResult(message: "no question")
+  if v.blocking:
+    # `^O` does nothing on a blocking native question (FHA-AREQ20).
+    t.message = "A blocking native question takes no messages — answer it (^S)."
+    return CommentResult(message: BlockingNoMessages)
   let cfi = v.commentField
   if cfi < 0: return CommentResult(message: "no comment field")
   let cf = v.fields[cfi]
@@ -1906,6 +1949,51 @@ proc escapeText(t: AskTui; v: QuestionView) =
     dec i
   t.moveFocus(-1)
 
+proc otherTextField(v: QuestionView; group: string): int =
+  ## The field that is `group`'s Other text (`data-ah-other-for`), or -1.
+  for i, f in v.fields:
+    if f.kind in {fkInput, fkTextArea} and f.controls.len > 0 and
+       v.q.form.controls[f.controls[0]].otherFor == group: return i
+  -1
+
+proc pickedOther(t: AskTui; v: QuestionView; f: Field) =
+  ## After a pick in a radio group, or checking a checkbox: Other
+  ## (`__other__`) takes the focus to its text field, where typing goes
+  ## (spec §4.4, §6.2).
+  var ci = -1
+  if f.kind == fkRadios:
+    let k = f.radios.selectedIndex
+    if k >= 0 and k < f.controls.len: ci = f.controls[k]
+  elif f.kind == fkCheckbox and f.check.value and f.controls.len > 0:
+    ci = f.controls[0]
+  if ci < 0: return
+  let c = v.q.form.controls[ci]
+  if c.value != OtherValue: return
+  let fi = v.otherTextField(c.name)
+  if fi >= 0: v.focusField(fi)
+
+proc typedOther(v: QuestionView; f: Field) =
+  ## Typing into an Other text field picks its group's `__other__`: a radio
+  ## unselects every other option of the group; a checkbox (a multi-choice
+  ## group) is checked beside the others.
+  if f.controls.len == 0: return
+  let group = v.q.form.controls[f.controls[0]].otherFor
+  if group.len == 0: return
+  for g in v.fields:
+    if g.kind == fkCheckbox and g.controls.len > 0:
+      let c = v.q.form.controls[g.controls[0]]
+      if c.name == group and c.value == OtherValue:
+        if not g.check.value: g.check.toggle()
+        return
+    if g.kind != fkRadios: continue
+    for k, ci in g.controls:
+      let c = v.q.form.controls[ci]
+      if c.name == group and c.value == OtherValue:
+        if g.radios.selectedIndex != k:
+          g.radios.selectIndex(k)
+          g.cursor = k
+        return
+
 proc chooseOption(f: Field; k: int): bool =
   ## Digit `k + 1` on a choice group: select (radio) or toggle (multi-select)
   ## option `k`. False when there is no such option.
@@ -1958,13 +2046,19 @@ proc fieldKey(t: AskTui; v: QuestionView; ev: TerminalEvent) =
     if ev.isEnter or up or down:
       t.moveFocus(if up: -1 else: 1, entering = (if up: -1 else: 1))
     else:
+      let before = f.input.value
       f.forward(f.input.node, ev)
+      if f.input.value != before: v.typedOther(f)
       v.reveal = true
   of fkTextArea:
+    let before = f.area.text
     f.forward(f.area.node, ev)
+    if f.area.text != before: v.typedOther(f)
     v.reveal = true
   of fkCheckbox:
-    if ev.isSpace: f.check.toggle()
+    if ev.isSpace:
+      f.check.toggle()
+      t.pickedOther(v, f)
     elif ev.isEnter: t.moveFocus(1, entering = 1)
     elif up or down: t.moveFocus(if down: 1 else: -1, entering = (if down: 1 else: -1))
     v.reveal = true
@@ -1975,7 +2069,9 @@ proc fieldKey(t: AskTui; v: QuestionView; ev: TerminalEvent) =
     elif down: t.moveFocus(1, entering = 1)
     elif up: t.moveFocus(-1, entering = -1)
     elif ev.isSpace or (ev.isEnter and f.kind == fkRadios):
-      if f.kind == fkRadios: f.radios.selectIndex(f.cursor)
+      if f.kind == fkRadios:
+        f.radios.selectIndex(f.cursor)
+        t.pickedOther(v, f)
       else: f.checks[f.cursor].toggle()
     elif ev.isEnter: t.moveFocus(1, entering = 1)
     v.reveal = true
@@ -2055,10 +2151,13 @@ proc clickBody(t: AskTui; v: QuestionView; vr: VRow; col: int) =
       a.moveCursorTo(Caret(line: a.lines.high, column: clusters(a.lines[^1]).len))
   of vrCheck:
     f.check.toggle()
+    t.pickedOther(v, f)
   of vrOption:
     f.cursor = vr.sub
     case f.kind
-    of fkRadios: f.radios.selectIndex(vr.sub)
+    of fkRadios:
+      f.radios.selectIndex(vr.sub)
+      t.pickedOther(v, f)
     of fkMultiCheck: f.checks[vr.sub].toggle()
     of fkSelect:
       f.selectChoose(vr.sub)
@@ -2101,8 +2200,10 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
           t.focusedField.kind == fkSelect and t.focusedField.open):
       # 1..9 on a choice group pick its option (priority stays on M-1..4).
       let v = t.currentView
-      if not t.focusedField.chooseOption(ev.optionDigit):
+      let ff = t.focusedField
+      if not ff.chooseOption(ev.optionDigit):
         t.message = "No option " & $(ev.optionDigit + 1) & " here."
+      else: t.pickedOther(v, ff)
       v.reveal = true
     elif digitLevel.len > 0 and not t.textFocused:
       discard t.setPriority(digitLevel)
@@ -2110,6 +2211,8 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
       discard
     elif ev.isKey("f", {modCtrl}):
       t.toggleFiles()
+    elif ev.isKey("g", {modCtrl}) and t.lock == nil:
+      t.goToBlocking()
     elif ev.isKey("o", {modCtrl}):
       discard t.sendMessage()
     elif ev.isKey("p", {modCtrl}) or ev.isKey("left", {modAlt}):

@@ -12,6 +12,11 @@
  *   - data-ah-required (and required) blocks submit until filled: the
  *     message is shown above the actions, the first missing field scrolled
  *     into view and focused, and `ah.fasthtml.invalid {missing}` posted;
+ *   - "Other" in a choice: a radio <input type=radio name=Q value="__other__">
+ *     and its text <input name=Q_other data-ah-other-for=Q>. Focusing or
+ *     typing into the text picks Other (unselecting the group's other
+ *     options); picking Other focuses the text; the text is sent only while
+ *     Other is picked (another pick leaves it in the field, unsent);
  *   - <figure data-ah-chart='{…}'> is drawn as inline SVG;
  *   - a click on <a class="ah-file-ref" href="files/…"> posts
  *     ah.fasthtml.openFile to the parent (its referenced-files sidebar)
@@ -93,9 +98,49 @@
         values[name] = v;
       }
     });
+    // An Other text field counts only while its group's choice is Other.
+    list.forEach(function (el) {
+      var g = el.getAttribute("data-ah-other-for");
+      if (!g || !otherRadio(g) || typeof values[el.name] !== "string") return;
+      if (!picksOther(values[g])) values[el.name] = "";
+    });
     if (submitter && submitter.name) values[submitter.name] = submitter.value;
     return values;
   }
+
+  /* --- "Other" as one of a choice's radios (spec §4.4) ------------------- */
+  var OTHER = "__other__";
+  function picksOther(v) { return v === OTHER || (Array.isArray(v) && v.indexOf(OTHER) >= 0); }
+  function otherRadio(group) {
+    var rs = document.querySelectorAll('input[type="radio"], input[type="checkbox"]');
+    for (var i = 0; i < rs.length; i++) if (rs[i].name === group && rs[i].value === OTHER) return rs[i];
+    return null;
+  }
+  function otherText(group) {
+    var ts = document.querySelectorAll("[data-ah-other-for]");
+    for (var i = 0; i < ts.length; i++) if (ts[i].getAttribute("data-ah-other-for") === group) return ts[i];
+    return null;
+  }
+  function pickOther(textEl) {
+    var r = otherRadio(textEl.getAttribute("data-ah-other-for"));
+    if (!r || r.checked || r.disabled) return;
+    r.checked = true;                       // a radio: the group's other options go unselected
+    r.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  document.addEventListener("focusin", function (ev) {
+    var t = ev.target;
+    if (t && t.hasAttribute && t.hasAttribute("data-ah-other-for")) pickOther(t);
+  });
+  document.addEventListener("input", function (ev) {
+    var t = ev.target;
+    if (t && t.hasAttribute && t.hasAttribute("data-ah-other-for")) pickOther(t);
+  });
+  document.addEventListener("change", function (ev) {
+    var r = ev.target;
+    if (!r || (r.type !== "radio" && r.type !== "checkbox") || r.value !== OTHER || !r.checked || !ev.isTrusted) return;
+    var t = otherText(r.name);
+    if (t && !t.disabled && document.activeElement !== t) t.focus();
+  });
 
   function isEmpty(v) {
     return v === null || v === undefined || v === false ||

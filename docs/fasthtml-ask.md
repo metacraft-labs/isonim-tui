@@ -41,7 +41,8 @@ of pending questions. The question is rendered below it.
 - `--on-answer-cmd CMD`: run `CMD <id>` after an answer is written (see
   below).
 - `--on-answer-timeout-secs S`: kill that command after S seconds (default
-  60; also used for `--on-comment-cmd`).
+  60; also used for `--on-comment-cmd`). The app never waits for a killed
+  command to exit.
 - `--on-comment-cmd CMD`: run `CMD <id> <comment-id>` after a message is sent
   without answering (see [Messages to the asker](#messages-to-the-asker)).
 - `--on-priority-cmd CMD`: run `CMD <priority>` after you set a session's
@@ -300,9 +301,16 @@ question in the list, on Next and after a Send. Its `request.json` has
 `session_priority: "blocking"` and a `native_question` object; without that
 object "blocking" is ignored (and named on the status line), and no setting,
 boost or `session-priorities.json` entry makes a question blocking or demotes
-one. The terminal tags it `[BLOCKING · native]` in red on row 1; the browser
-shows a red badge, "BLOCKING · native question — answering unblocks
-notifications", in place of the explanation line. Its answer is delivered by
+one. The terminal tags it `[BLOCKING · native]` in red on row 1; the browser's
+priority selector reads **Blocking**, in red, and is locked (keys `1`–`4` set
+nothing there). There is no banner. Such a session reads nothing until its
+dialog is answered, so a blocking question takes no messages: no comment box,
+no **Send message** and no thread, in the browser, the terminal and a client
+pane, and `Ctrl+Enter` / `Ctrl+O` send nothing (`POST api/comment` answers
+409). While you look at another question and blocking ones are waiting, the
+browser's top bar shows a `N blocking ▶` chip and the terminal's status row
+`[ N blocking ▶ ^G ]`; a click (or `Ctrl+G`) goes to the first of them.
+Nothing moves by itself. Its answer is delivered by
 the same `--on-answer-cmd`; the asking side types it into the dialog. The
 state's question entries carry `blocking`, and for a blocking one `badge`,
 `native_source` and `native_tool`, with `effective_priority: "blocking"`.
@@ -449,7 +457,9 @@ the file list keeps its file name and shortens its directory with `…`. The
 page's links open a file in the drawer too, and the **Files (N)** button in the
 top bar (or **×**) hides and shows it; once hidden, it stays hidden until you
 move to another question. The page is not reloaded, so what was typed into the
-form stays. In the terminal, `[Files (N)]` on the first
+form stays. On a phone the drawer does not open by itself: **Files (N)** opens
+it over the whole screen and **× Close** gives the question back (see
+[On a phone](#on-a-phone)). In the terminal, `[Files (N)]` on the first
 row and `Ctrl+F` open the viewer.
 
 ### Messages to the asker
@@ -457,7 +467,8 @@ row and `Ctrl+F` open the viewer.
 The comment strip under a question sends a message on its own: **Send message**
 (or `Ctrl+Enter`) in the browser, `Ctrl+O` or the **Send message** button in
 the terminal. The question stays pending, no undo window starts, and the form
-keeps its values. The message is appended to `queue/<id>/comments.jsonl`:
+keeps its values. A blocking question (see [Priority](#priority)) has no
+comment strip and takes no messages. The message is appended to `queue/<id>/comments.jsonl`:
 
 ```json
 {"id": "c-20261216T143200123Z-9f3a01bc", "ts": "2026-12-16T14:32:00.123Z",
@@ -559,6 +570,22 @@ count. The question's JSON lists the marked names as `choice_fields`. The
 browser checks the same rule before it sends, and shows the reason without
 posting.
 
+**Other.** Give a choice an "Other" option as one of its radios (a checkbox
+in a multi-choice group) with the value `__other__`, and its text a field
+marked with the group's name:
+
+```html
+<label><input type="radio" name="answer" value="Flat"> Flat</label>
+<label><input type="radio" name="answer" value="__other__"> Other</label>
+<input type="text" name="answer_other" data-ah-other-for="answer">
+```
+
+Clicking or typing into the text picks Other (and unselects the other radio);
+picking Other puts the caret in its text; picking another option unselects
+Other, and its text, kept in the field, is sent as `""`. The terminal does the
+same. Other picked with a blank text is an empty choice. The question's JSON
+lists the pairs as `other_fields`.
+
 The portable subset is the elements, attributes and CSS that render without a
 browser:
 
@@ -568,7 +595,7 @@ browser:
   textarea button`.
 - **Input types:** `text number range checkbox radio email url date`.
 - **Attributes:** `name value type min max step checked selected multiple
-  placeholder required data-ah-required data-ah-choice data-ah-submit data-ah-chart id for
+  placeholder required data-ah-required data-ah-choice data-ah-other-for data-ah-submit data-ah-chart id for
   class alt src href colspan rowspan open style`.
 - **CSS:** `display` (`block inline flex grid none`), flex and grid layout,
   `gap`, margins, paddings, borders, sizes, `color`, `background-color`,
@@ -667,6 +694,21 @@ The kit is served without a token at `/api/v1/feedback-kit.css`,
 `/api/v1/feedback-client.js`, `/api/v1/feedback-kit.md` and
 `/api/v1/feedback-portable-subset.json`, and next to each question page.
 
+### On a phone
+
+The page works in a phone's browser (iOS Safari, Android Chrome) at any width
+up to 768 px. The top bar wraps onto a few rows with the question's title
+first; nothing is wider than the screen, so there is no sideways scrolling,
+and wide tables and code in a question scroll inside their own box. Every
+button, option and field is at least 44 px tall, and fields use a 16 px font,
+so iOS does not zoom in when you tap one. The comment box and its button stay
+above the browser's toolbar and the home indicator. A question with files
+shows full width with a **Files (N)** button in the top bar; tapping it opens
+the files over the whole screen, with **× Close** to go back, and moving to
+another question closes them. On a desktop (wider than 768 px) nothing
+changes. To reach the app from a phone, serve its URL over HTTPS, for example
+through a tunnel; the app itself only listens on the address `--host` gives.
+
 ### Restarting
 
 The URL token is kept in `DIR/.web-token`, so a restart on the same
@@ -705,7 +747,8 @@ client` in a real pty beside the running app. `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty, also with `--graphics=kitty` and
 `--graphics=unicode`. `just test-fasthtml-ask-browser`
-drives the web surface in headless Chromium. It runs the app and the browser
+drives the web surface in headless Chromium, on a desktop viewport and on
+emulated 390x844 and 375x812 phones with touch taps. It runs the app and the browser
 in a network namespace of their own with only loopback (`unshare`, then `lo`
 up with `ip`), so the host's network cannot disturb the browser; where no such
 namespace can be made (macOS, Linux with user namespaces off) it prints a

@@ -11,7 +11,7 @@
 ## browser's submission with it. The bundled `feedback-client.js`
 ## implements the same rules in the browser.
 
-import std/[json, strutils, tables]
+import std/[json, strutils, tables, sequtils]
 import ./dom
 
 type
@@ -42,6 +42,7 @@ type
     multiple*: bool        ## select multiple
     required*: bool        ## `required` or `data-ah-required`
     choice*: bool          ## part of the page's choice: `data-ah-choice` on it or an ancestor
+    otherFor*: string      ## `data-ah-other-for`: the radio group whose "Other" this text field is
     placeholder*: string
     min*, max*, step*: string
     options*: seq[FhOption]
@@ -129,6 +130,7 @@ proc extractForm*(doc: FhDocument): FhForm =
       c.name = n.attr("name")
       c.required = n.hasAttr("required") or n.hasAttr("data-ah-required")
       c.choice = marked
+      if c.kind in {fcText, fcTextarea}: c.otherFor = n.attr("data-ah-other-for")
       if c.kind != fcSubmit:
         let id = n.attr("id")
         c.label =
@@ -144,6 +146,38 @@ proc extractForm*(doc: FhDocument): FhForm =
     for ch in n.children:
       visit(ch, lt, marked, f)
   visit(doc.root, "", false, result)
+
+const OtherValue* = "__other__"
+  ## The value of the radio (or, in a multi-choice group, the checkbox) that
+  ## stands for "Other" in a choice group: its text is the field marked
+  ## `data-ah-other-for="<group>"` (spec §4.4).
+
+proc otherField*(f: FhForm; group: string): int =
+  ## The index of the text field that is `group`'s "Other", or -1.
+  for c in f.controls:
+    if c.otherFor.len > 0 and c.otherFor == group and c.name.len > 0: return c.index
+  -1
+
+proc otherRadio*(f: FhForm; group: string): int =
+  ## The index of `group`'s `__other__` radio or checkbox, or -1.
+  for c in f.controls:
+    if c.kind in {fcRadio, fcCheckbox} and c.name == group and c.value == OtherValue: return c.index
+  -1
+
+proc picksOther*(v: JsonNode): bool =
+  ## Whether a group's value picks Other: `"__other__"`, or an array (a
+  ## multi-choice group) holding it.
+  if v == nil: return false
+  case v.kind
+  of JString: v.str == OtherValue
+  of JArray: v.elems.anyIt(it.kind == JString and it.str == OtherValue)
+  else: false
+
+proc otherFields*(f: FhForm): seq[(string, string)] =
+  ## (group, the name of its Other text field) for every paired group.
+  for c in f.controls:
+    if c.otherFor.len > 0 and c.name.len > 0 and f.otherRadio(c.otherFor) >= 0:
+      result.add (c.otherFor, c.name)
 
 proc initialState*(f: FhForm): FormState =
   ## The state the page declares: values, `checked`, `selected` (a single
@@ -224,6 +258,13 @@ proc collectValues*(f: FhForm; st: FormState; submitter = -1): JsonNode =
           result[c.name].add v
     elif v != nil:
       result[c.name] = v
+  # An "Other" text field counts only while its group's choice is Other:
+  # picking another option leaves the typed text in the field, unsent.
+  for c in f.controls:
+    if c.otherFor.len == 0 or c.name.len == 0 or not result.hasKey(c.name): continue
+    if f.otherRadio(c.otherFor) < 0: continue
+    if not picksOther(result.getOrDefault(c.otherFor)):
+      if result[c.name].kind == JString: result[c.name] = newJString("")
   if submitter >= 0 and submitter < f.controls.len:
     let b = f.controls[submitter]
     if b.kind == fcSubmit and b.name.len > 0:

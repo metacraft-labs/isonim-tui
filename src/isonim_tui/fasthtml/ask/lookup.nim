@@ -170,6 +170,7 @@ proc recordJson*(l: Lookup; store: Store; core: AskCore = nil): JsonNode =
       result["effective_priority"] = %($p.effective)
       result["boosted"] = %p.boosted
       result["priority_explanation"] = %p.explanation
+      result["blocking"] = %p.blocking     # FHA-AREQ20: no thread, no comment strip
       result["held"] = %false
     result["priority"] = result{"session_priority"}
     result["asker"] = %req.asker
