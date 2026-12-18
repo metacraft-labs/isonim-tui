@@ -6,8 +6,13 @@
 ## its SSE streams) for at most 50 ms, drains the PosixDriver's input
 ## events, ticks the send queue, rescans the queue directory every 500 ms
 ## and repaints when the state changed. The PosixDriver reads stdin on its
-## own reader thread and hands events over a channel; nothing else crosses
-## a thread, so the state needs no lock.
+## own reader thread and hands events over a channel. Under tmux with
+## `--graphics=auto`, a probe thread (`probeLoop`) reads the attached
+## clients — `tmux` and `ps` commands, each killed after
+## `ProbeTimeoutMs` — and hands each new `GraphicsEnv` over a channel the
+## loop only `tryRecv`s: a slow or wedged tmux server never stalls the
+## HTTP server or the terminal. Nothing else crosses a thread, so the
+## state needs no lock.
 ##
 ## SIGINT, SIGTERM and SIGHUP end the loop instead of the process. The
 ## listening socket is closed first, so a successor started on the same
@@ -17,7 +22,7 @@
 ## it closes), the running notify hooks are given their timeout, the
 ## terminal is restored and `<dir>/url` is removed.
 
-import std/[asyncdispatch, os, posix, strutils]
+import std/[asyncdispatch, os, posix, strutils, atomics]
 from std/termios import IOctl_WinSize, TIOCGWINSZ, ioctl
 import ../../drivers/posix_driver
 import ../../events
@@ -83,17 +88,53 @@ proc cellPixels(): (int, int) =
     if w >= 4 and h >= 8: return (w, h)
   (DefaultCellW, DefaultCellH)
 
-proc graphicsFor*(mode: GraphicsMode): GraphicsConfig =
-  ## The terminal's graphics configuration for `--graphics mode`: the tier
-  ## from the mode and the environment, fonts loaded only when a picture
-  ## tier is wanted (no font: text).
-  let env = graphicsEnvFromProcess()
+proc graphicsFrom*(mode: GraphicsMode; env: GraphicsEnv): GraphicsConfig =
+  ## The graphics configuration for `--graphics mode` in `env`: fonts loaded
+  ## only when a picture tier is wanted (no font: text). Runs no command.
   let (tier, _) = chooseTier(mode, env)
   let fonts = if tier != gtAsciiFallback: loadDefaultFontPack() else: nil
   let (cw, ch) = cellPixels()
-  result = resolveGraphics(mode, env, fonts, cw, ch)
+  resolveGraphics(mode, env, fonts, cw, ch)
+
+proc graphicsFor*(mode: GraphicsMode): GraphicsConfig =
+  ## `graphicsFrom` with the environment probed now (on the calling thread).
+  let env = graphicsEnvFromProcess()
+  result = graphicsFrom(mode, env)
   if result.tmux and result.tier in {gtKittyPlaceholder, gtKittyDirect, gtITerm2Direct}:
     enableTmuxPassthrough()
+
+const
+  ClientsCheckSecs = 2.0
+    ## How often `auto` under tmux looks at the attached clients again.
+  FirstProbeWaitSecs = 2.0
+    ## How long the start waits (serving HTTP meanwhile) for the first probe.
+
+var
+  probeChan: Channel[GraphicsEnv]   ## probe thread → loop: each new client set's environment
+  probeStop: Atomic[bool]
+  probeNow: Atomic[bool]            ## the loop asks for a check now (after a resize)
+  prober: Thread[GraphicsMode]      ## global: it may outlive `runApp` (never joined)
+
+proc probeLoop(mode: GraphicsMode) {.thread.} =
+  ## Off the loop's thread: fingerprint the attached clients every
+  ## `ClientsCheckSecs` (or when asked), and on a change read them whole
+  ## and send the environment. Every command has a hard timeout.
+  var sig = "\0never"
+  var sockets: seq[string] = @[]
+  while not probeStop.load:
+    let now = tmuxClientsSignature(sockets)
+    if now != sig:
+      let env = graphicsEnvFromProcess()
+      sockets = env.tmuxSockets
+      sig = tmuxClientsSignature(sockets)
+      let (tier, _) = chooseTier(mode, env)
+      if tier in {gtKittyPlaceholder, gtKittyDirect, gtITerm2Direct}: enableTmuxPassthrough()
+      probeChan.send(env)
+    var waited = 0
+    while waited < int(ClientsCheckSecs * 1000) and not probeStop.load and not probeNow.load:
+      sleep(50)
+      waited += 50
+    probeNow.store(false)
 
 proc pollOnce(ms: int) =
   try:
@@ -150,7 +191,28 @@ proc runApp*(opts: AppOptions) =
   let drv = newPosixDriver(size.cols, size.rows)
   drv.start()
   installQuitHandlers()
-  let view = newAskTui(h, core, url, opts.dir, graphicsFor(opts.graphics))
+  # Under tmux `auto` follows the attached clients (a mosh client attaching
+  # turns pictures into text, its leaving brings them back), read on the
+  # probe thread; the first reading is waited for a moment, serving HTTP.
+  let followClients = opts.graphics == gmAuto and getEnv("TMUX").len > 0
+  var gfx: GraphicsConfig
+  if followClients:
+    probeChan.open()
+    probeStop.store(false)
+    probeNow.store(false)
+    createThread(prober, probeLoop, opts.graphics)
+    gfx = graphicsFrom(gmOff, GraphicsEnv())
+    gfx.reason = "auto: under tmux, the clients not read yet"
+    let stop = monoSeconds() + FirstProbeWaitSecs
+    while monoSeconds() < stop:
+      let (got, env) = probeChan.tryRecv()
+      if got:
+        gfx = graphicsFrom(opts.graphics, env)
+        break
+      pollOnce(50)
+  else:
+    gfx = graphicsFor(opts.graphics)
+  let view = newAskTui(h, core, url, opts.dir, gfx)
   var lastPaint = 0.0
   var dirty = true
   try:
@@ -161,6 +223,7 @@ proc runApp*(opts: AppOptions) =
         dirty = true
         if ev.kind == ekResize:
           drv.resize(ev.resize.cols, ev.resize.rows)
+          if followClients: probeNow.store(true)
         if view.pendingOutput.len > 0:
           # A resize: the screen is cleared and the next paint is whole.
           drv.writeRaw(view.pendingOutput)
@@ -169,6 +232,18 @@ proc runApp*(opts: AppOptions) =
       core.rescanIfDue()
       server.pump()
       let now = monoSeconds()
+      if followClients:
+        # Never blocks: the probe thread did the reading.
+        let (got, env) = probeChan.tryRecv()
+        if got:
+          let g = graphicsFrom(opts.graphics, env)
+          if g.tier != view.gfx.tier or g.textProse != view.gfx.textProse or
+             g.cellW != view.gfx.cellW or g.cellH != view.gfx.cellH:
+            drv.writeRaw(view.switchGraphics(g))
+            dirty = true
+          else:
+            view.gfx.watchSockets = g.watchSockets
+            view.gfx.reason = g.reason
       # Repaint on change at once; the countdown only four times a second.
       if dirty or (view.needsPaint and now - lastPaint >= 0.25):
         view.paint()
@@ -181,6 +256,10 @@ proc runApp*(opts: AppOptions) =
         dirty = false
   finally:
     server.close()                 # first: hand the port over
+    if followClients:
+      # Told to stop, not waited for: a probe stuck on a wedged tmux must
+      # not hold up the quit (the process exit ends the thread).
+      probeStop.store(true)
     drv.stop()
     core.flushAll()
     removeUrlFile(urlFile)

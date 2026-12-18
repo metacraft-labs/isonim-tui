@@ -70,19 +70,63 @@ text mode. A file link drawn in a picture opens the file when clicked.
   upload per picture). Works in tmux: the upload goes through tmux's
   passthrough, the cells are text.
 - `kitty-direct`: Kitty placements, made again when the view scrolls.
-- `sixel`: one Sixel per visible slice (in tmux when tmux has Sixel).
-- `iterm2`: one iTerm2 inline PNG per visible slice.
-- `unicode` (octants), `sextant`, `halfblock`: 24-bit coloured block
-  characters; no escape sequences, so they work anywhere.
+- `sixel`: the visible slices as Sixel bands of whole rows (in tmux when tmux
+  has Sixel: tmux draws them, for each client that shows Sixel).
+- `iterm2`: one iTerm2 inline PNG per visible slice; in tmux sent as iTerm2's
+  multipart file (`MultipartFile`, 4 KB `FilePart`s, `FileEnd`).
+- `unicode` (octants), `sextant`, `halfblock`: the whole page as 24-bit
+  coloured block characters; no escape sequences, so they work anywhere.
+- `media`: the text renderer for everything that reads — prose, headings,
+  tables, the form — and the page's images and charts as 24-bit half-block
+  cells (`▀`). Only colours and text are written, so it works over mosh.
 - `off`: the text renderer.
 
 `auto` uses a protocol the terminal is known to speak — Kitty or Ghostty
 (placeholders), iTerm2 or WezTerm (iTerm2 images), foot, mlterm or a `*sixel*`
-`TERM` (Sixel) — and the text renderer otherwise. Under tmux it looks at the
-client terminal (`#{client_termname}`) and turns on `allow-passthrough` for its
-own pane. The Unicode modes are only used when asked for: pictures of text at
-two by four dots per cell are shapes rather than reading matter, and the
-sextant and octant characters need a font that has them.
+`TERM` (Sixel) — and `media` under mosh, which shows no picture escape, and on
+any other terminal with 24-bit colour (`COLORTERM=truecolor`); the text
+renderer otherwise.
+
+Under tmux, `TERM_PROGRAM`, `LC_TERMINAL` and `KITTY_WINDOW_ID` describe the
+terminal that started the tmux server, not the ones looking at it now, so
+`auto` reads the clients attached to its session instead (`list-clients`):
+
+- every client says it shows Sixel (`#{client_termfeatures}`, from its DA1
+  answer or `terminal-features`, e.g. `tmux*:sixel` for a nested tmux) and
+  this tmux has Sixel: Sixel, drawn by tmux for each client (split panes,
+  redraws, a nested tmux and several clients are tmux's job);
+- else every client is Kitty / Ghostty: Kitty placeholders; every client
+  iTerm2 / WezTerm: iTerm2 images;
+- else at least one client that is not mosh shows Sixel: Sixel all the same.
+  tmux decodes it and sends it only to the clients that show Sixel, so a
+  stale mosh session does not take the pictures away from the others (the
+  mosh clients keep the text, the picture areas blank);
+- else — only mosh clients, no client, or none that shows pictures — `media`:
+  sharp text, images and charts as half-block cells, for everyone.
+
+A client run by `mosh-server` never counts as showing Sixel, even when
+`terminal-features` says `*:sixel` for every client. A nested tmux client
+counts by its own tmux's clients (found as the tmux server among the client's
+parent processes), at least one of which must show Sixel; a tmux client
+running in a pane of the app's own tmux server (a session viewing another
+session's windows) counts by whoever views that pane. While running, `auto`
+looks at the clients again every two seconds and after a resize, on a thread
+of its own (every `tmux` and `ps` it runs is killed after three seconds), so
+a slow or stuck tmux server never holds up the web server or the terminal;
+it redraws with the new mode when a client attached or left. It turns on
+`allow-passthrough` for its own pane when it sends Kitty or iTerm2 escapes.
+
+tmux drops an escape sequence that has not ended five seconds after it began
+and prints the rest as text, and drops one longer than its
+`input-buffer-size`, so no picture escape the app writes is over 32 KB: a
+long picture is many short escapes (a Sixel row too long on its own is cut
+into pieces side by side).
+
+The page's prose is drawn with Unicode blocks only when asked for (`unicode`,
+`sextant`, `halfblock`): pictures of text at two by four dots per cell are
+shapes rather than reading matter, and the sextant and octant characters need
+a font that has them. `media` uses half blocks, which every font has, for
+images and charts only.
 
 Pictures are drawn at the terminal's cell size in pixels (from the tty, else
 `$FASTHTML_ASK_CELL_PX` as `WxH`, else 10x20) and kept per question, content,
@@ -97,10 +141,22 @@ renderer.
 
 ### Keys in the terminal
 
-The focused control is marked with a cyan `▶` in the left margin, a `┃`
-beside the rest of it, and a cyan frame; the text caret is drawn in reverse
-video, and a focused button is drawn in reverse colours. The last row lists
-the keys that act on the focused control.
+The focused control is marked with a cyan `▶` in the left margin and a cyan
+frame; the text caret is drawn in reverse video, and a focused button, file
+link or `[Files (N)]` is drawn in reverse colours. A placeholder is drawn
+dimmed and goes at the first key. The last row always lists the keys that act
+on the focused control; messages (a refusal in red, a notice in yellow) show
+on the row above it.
+
+Cards are drawn as whole boxes, their legend in the top border, the controls
+inside them inside the borders. A file link reads as the file's name,
+`[ReproOS-Add-On-Mode.md]`; a click on it, or `Tab` to it and `Enter`, opens
+the file in the viewer at its lines.
+
+When a page has its own comment field (a control named `comment`, as every
+`fleet-ask quick` page has), that is the only comment field: `Ctrl+S` sends
+it with the answer, `Ctrl+O` or **Send Message** (right under the page's Send
+button) sends it alone as a message.
 
 | Key | Action |
 | --- | --- |
@@ -112,15 +168,16 @@ the keys that act on the focused control.
 | `Ctrl+O` | Send the comment field as a message, without answering |
 | `Ctrl+F` | Open or close the referenced-files viewer |
 | `u` | On a question whose answer is being sent: cancel that send |
-| `Tab` / `Shift+Tab` | Next / previous field (a radio group or a multi-select is one stop) |
+| `Tab` / `Shift+Tab` | Next / previous field (a radio group or a multi-select is one stop), the page's file links, then `[Files (N)]` |
 | `↑` / `↓` | Previous / next field; inside a radio group, a multi-select or an open select, the previous / next option |
-| `Space` | Toggle a checkbox or a multi-select option, select a radio option, press a button, open a select |
-| `Enter` | Next field from a text field or a checkbox; select a radio option; open a select or pick its option; press a button |
+| `1` … `9` | On a radio group, a multi-select or an open select: select (toggle) that option |
+| `Space` | Toggle a checkbox or a multi-select option, select a radio option, press a button, open a select or a file link |
+| `Enter` | Next field from a text field or a checkbox; select a radio option; open a select or pick its option; press a button; open a file link or the files viewer |
 | `←` / `→` | On a closed select: the previous / next option |
-| `Esc` | Close an open select |
+| `Esc` | Leave a text field for the choice before it (the radio group an "Other" field belongs to); close an open select |
 | `PgUp` / `PgDn` | Scroll the question (the focus moves to a field still on screen) |
 | `Alt+1` … `Alt+4` | Set the priority of this question's session: urgent, high, normal, low |
-| `1` … `4` | The same, when the focused control is not a text field |
+| `1` … `4` | The same, when the focused control is not a text field or a choice |
 | `Ctrl+Q` | Quit (answers still held are sent first) |
 
 The buttons show their keys: `[ Send Answer (^S) ]` and
@@ -129,8 +186,10 @@ The buttons show their keys: `[ Send Answer (^S) ]` and
 The mouse works on everything drawn: `◀ Prev`, `Next ▶`, `[Files (N)]`,
 `[ Dismiss ^E ]`, `[ Cancel send: u ]`, each radio and multi-select option, the
 checkbox, a select (a click opens it, a click on an option picks it), the
-text fields (a click puts the caret where it lands), the buttons, and the
-`↑ more above` / `↓ more below` rows (a page up or down). The wheel scrolls
+text fields (a click puts the caret where it lands), the buttons (on their
+face; beside it a click only focuses), file links, and the
+`↑ more above` / `↓ more below` rows (a page up or down). A click on a card's
+border selects nothing. The wheel scrolls
 the question without moving the focus; the next key brings the focused field
 back into view.
 
@@ -148,8 +207,7 @@ Its first row's `◀` and `▶` switch files and `[ Close Esc ]` closes it; a
 click on an entry of the file list (shown from 100 columns) shows that file;
 the wheel scrolls.
 
-Clicking a page row that shows a `⟨files/…⟩` link opens that file at its
-lines.
+Clicking a file link (`[name]`) in the page opens that file at its lines.
 
 ### Undo Send
 
@@ -206,6 +264,22 @@ to `4` in the browser (outside text fields), or `Alt+1` to `Alt+4` in the
 terminal (`1` to `4` there too when the focus is not in a text field). Every
 waiting question of that session takes the new priority at once, and the
 question on screen stays.
+
+**Blocking questions.** Above all four levels sits one more: a session that
+is waiting in its own native question dialog right now (Claude Code's
+AskUserQuestion, Codex's request_user_input, an ask_question), which the
+asking side found and queued for you. Such a session receives nothing else
+until the dialog is answered, so these come first: before every urgent
+question in the list, on Next and after a Send. Its `request.json` has
+`session_priority: "blocking"` and a `native_question` object; without that
+object "blocking" is ignored (and named on the status line), and no setting,
+boost or `session-priorities.json` entry makes a question blocking or demotes
+one. The terminal tags it `[BLOCKING · native]` in red on row 1; the browser
+shows a red badge, "BLOCKING · native question — answering unblocks
+notifications", in place of the explanation line. Its answer is delivered by
+the same `--on-answer-cmd`; the asking side types it into the dialog. The
+state's question entries carry `blocking`, and for a blocking one `badge`,
+`native_source` and `native_tool`, with `effective_priority: "blocking"`.
 
 ## The state directory
 
@@ -455,7 +529,9 @@ whose marked controls are all empty, with no comment (the comment strip, or a
 page field named `comment`), says nothing and is refused, for every question
 type: "nothing chosen: pick an option, write another answer or add a comment"
 (`400` with `"reason": "empty_choice"` on the web). Unmarked fields do not
-count. The question's JSON lists the marked names as `choice_fields`.
+count. The question's JSON lists the marked names as `choice_fields`. The
+browser checks the same rule before it sends, and shows the reason without
+posting.
 
 The portable subset is the elements, attributes and CSS that render without a
 browser:
@@ -583,4 +659,8 @@ suites (`tests/test_fasthtml_*.nim`). `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty, also with `--graphics=kitty` and
 `--graphics=unicode`. `just test-fasthtml-ask-browser`
-drives the web surface in headless Chromium.
+drives the web surface in headless Chromium. It runs the app and the browser
+in a network namespace of their own with only loopback (`unshare`, then `lo`
+up with `ip`), so the host's network cannot disturb the browser; where no such
+namespace can be made (macOS, Linux with user namespaces off) it prints a
+`SKIP:` line with the reason and exits 77, never 0.

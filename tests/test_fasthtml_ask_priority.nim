@@ -460,3 +460,147 @@ suite "FastHTML Ask: priority in the terminal":
     check "[LOW] Title q-2" in row1
     t.press("3", {modAlt})
     check not t.screenText[1].contains("[")           # an unboosted normal has no tag
+
+# ---------------------------------------------------------------------------
+# The blocking layer (FHA-AREQ20, operator 2026-12-18, Ledger R94): a live
+# native question sorts above every urgent question; nothing else reaches it.
+#
+# falsifying_mutation: in `priority.rankCmp` drop the `blocking` comparison —
+#   "blocking > urgent > high+ > high > normal+ > normal > low" fails (the
+#   newest, blocking question sorts with the urgent ones by created_at).
+# falsifying_mutation: in `store.parsePriorityFields` accept "blocking"
+#   without a `native_question` — "blocking without native_question is
+#   ignored" fails.
+# falsifying_mutation: in `priority.resolve` let a `by_session` override win
+#   over `nativeBlocking` (check it after the override) — "no override
+#   demotes it" fails.
+# vacuity_guard: the blocking question is the newest, so created_at order
+#   alone would put it last; the urgent one is asserted present and urgent.
+# negative_control: the operator's priority control on a blocking question
+#   still sets its *session* level (by_session) and the question stays
+#   blocking; "blocking" as a level is refused (400 / psBadLevel).
+
+proc nativeQ(dir, id, at, session, asker: string; extra: JsonNode = nil): string =
+  var e = %*{"session_priority": "blocking",
+             "native_question": {"source": "ah+tmux", "tool_name": "AskUserQuestion",
+                                 "ah_inbox_item_id": session & "@1", "host": "h", "window": "w",
+                                 "pane_id": "%3", "tool_use_id": "toolu_1"}}
+  if extra != nil:
+    for k, v in extra: e[k] = v
+  q(dir, id, at, session, asker, e)
+
+suite "FastHTML Ask: the blocking layer (FHA-AREQ20)":
+  test "blocking needs a native_question; without one it is ignored and named":
+    var r = parseRequest($(%*{"id": "a", "session_priority": "blocking",
+                               "native_question": {"source": "tmux", "tool_name": "AskUserQuestion"}}), "a")
+    check r.nativeBlocking and r.nativeSource == "tmux" and r.nativeTool == "AskUserQuestion"
+    check r.priorityProblems.len == 0
+    check not r.hasSessionPriority                       # not a session level
+    r = parseRequest($(%*{"id": "a", "session_priority": "blocking"}), "a")
+    check not r.nativeBlocking
+    check r.sessionPriority == prNormal
+    check r.priorityProblems.len == 1 and "reserved for live native questions" in r.priorityProblems[0]
+    r = parseRequest($(%*{"id": "a", "session_priority": "blocking", "native_question": "yes"}), "a")
+    check not r.nativeBlocking
+    check resolve(PriorityOverrides(), r).effective == prNormal
+
+  test "resolve: the badge, the tag, no boost, and no override demotes it":
+    var o = PriorityOverrides()
+    o.bySession["s-n"] = prLow
+    o.byAsker["h:n"] = prLow
+    let r = parseRequest($(%*{"id": "n", "ah_session_id": "s-n", "asker": "h:n",
+                               "session_priority": "blocking", "priority_boost": true,
+                               "boost_reason": "please",
+                               "native_question": {"source": "ah"}}), "n")
+    let p = resolve(o, r)
+    check p.blocking
+    check p.source == psNative
+    check p.level == "blocking"
+    check p.effective == prUrgent                        # the strongest style
+    check not p.boosted
+    check p.explanation == BlockingBadge
+    check BlockingBadge == "BLOCKING · native question — answering unblocks notifications"
+    check p.tag == "[BLOCKING · native]"
+    # A boost never reaches blocking: an urgent boosted question is urgent.
+    let u = resolve(PriorityOverrides(), Request(id: "u", sessionPriority: prUrgent,
+                                                 hasSessionPriority: true, priorityBoost: true))
+    check not u.blocking and u.level == "urgent"
+
+  test "blocking > urgent > high+ > high > normal+ > normal > low, on the list and Next":
+    let dir = freshDir("prio-blocking")
+    discard q(dir, "q-l", "2026-12-18T05:00:00Z", "s-l", "h:l", %*{"session_priority": "low"})
+    discard q(dir, "q-n", "2026-12-18T05:01:00Z", "s-n", "h:n")
+    discard q(dir, "q-nb", "2026-12-18T05:02:00Z", "s-nb", "h:nb",
+              %*{"session_priority": "low", "priority_boost": true})   # NORM+
+    discard q(dir, "q-h", "2026-12-18T05:03:00Z", "s-h", "h:h", %*{"session_priority": "high"})
+    discard q(dir, "q-hb", "2026-12-18T05:04:00Z", "s-hb", "h:hb",
+              %*{"session_priority": "high", "priority_boost": true})
+    discard q(dir, "q-u", "2026-12-18T05:05:00Z", "s-u", "h:u", %*{"session_priority": "urgent"})
+    # vacuity guard: the blocking question is the newest of all.
+    discard nativeQ(dir, "q-b", "2026-12-18T05:06:00Z", "s-b", "h:b")
+    let c = newCore(dir, newFakeClock())
+    check c.ids == @["q-b", "q-u", "q-hb", "q-h", "q-nb", "q-n", "q-l"]
+    check c.priorityOf(c.find("q-u")).effective == prUrgent
+    check c.current == "q-b"
+    let st = c.stateJson
+    check st["questions"].elems.mapIt(it["effective_priority"].getStr) ==
+      @["blocking", "urgent", "high", "high", "normal", "normal", "low"]
+    check st["questions"][0]["blocking"].getBool
+    check st["questions"][0]["badge"].getStr == BlockingBadge
+    check st["questions"][0]["native_source"].getStr == "ah+tmux"
+    check st["questions"][0]["native_tool"].getStr == "AskUserQuestion"
+    check st["questions"][0]["session_priority_source"].getStr == "native"
+    check not st["questions"][1]["blocking"].getBool
+    check not st["questions"][1].hasKey("badge")
+    # A blocking question arriving while an urgent one is shown: never
+    # replaces it, and Next goes to it first.
+    let dir2 = freshDir("prio-blocking-next")
+    discard q(dir2, "q-u", "2026-12-18T05:00:00Z", "s-u", "h:u", %*{"session_priority": "urgent"})
+    discard q(dir2, "q-u2", "2026-12-18T05:01:00Z", "s-u2", "h:u2", %*{"session_priority": "urgent"})
+    let clock = newFakeClock()
+    let c2 = newCore(dir2, clock)
+    check c2.current == "q-u"
+    discard nativeQ(dir2, "q-b", "2026-12-18T05:02:00Z", "s-b", "h:b")
+    c2.rescan()
+    check c2.current == "q-u"
+    check c2.ids[0] == "q-b"
+    c2.next()
+    check c2.current == "q-b"
+
+  test "no override demotes it; the operator's level is the session's; blocking is not a level":
+    let dir = freshDir("prio-blocking-override")
+    discard q(dir, "q-u", "2026-12-18T05:00:00Z", "s-u", "h:u", %*{"session_priority": "urgent"})
+    discard nativeQ(dir, "q-b", "2026-12-18T05:01:00Z", "s-b", "h:b")
+    writeOverrides(dir, %*{"by_session": {"s-b": "low"}, "by_asker": {"h:b": "low"}})
+    let c = newCore(dir, newFakeClock())
+    check c.ids == @["q-b", "q-u"]
+    check c.priorityOf(c.find("q-b")).blocking
+    # negative control: setting a level on it writes the session's level, and
+    # the question stays blocking; "blocking" itself is refused.
+    check c.setSessionPriority("q-b", "blocking").status == psBadLevel
+    let r = c.setSessionPriority("q-b", "high")
+    check r.status == psOk
+    check parseFile(dir / "session-priorities.json")["by_session"]["s-b"].getStr == "high"
+    check c.priorityOf(c.find("q-b")).blocking
+    check c.ids == @["q-b", "q-u"]
+
+  test "the terminal's row 1 and the web shell show the badge":
+    let dir = freshDir("prio-blocking-tui")
+    discard nativeQ(dir, "q-b", "2026-12-18T05:01:00Z", "s-b", "h:b")
+    discard q(dir, "q-u", "2026-12-18T05:00:00Z", "s-u", "h:u", %*{"session_priority": "urgent"})
+    let c = newCore(dir, newFakeClock())
+    let t = newAskTui(newTerminalTestHarness(140, 40), c, "http://h:1/t/x/", dir)
+    t.paint()
+    check c.current == "q-b"
+    check "[BLOCKING · native] Title q-b" in t.screenText[1]
+    t.handleEvent(keyEvent("n", {modCtrl}))
+    t.paint()
+    check c.current == "q-u"
+    check "[URGENT] Title q-u" in t.screenText[1]
+    check "BLOCKING" notin t.screenText[1]
+    # The shell carries the badge element and shows it from `blocking`.
+    let shell = readFile(currentSourcePath().parentDir.parentDir /
+                         "src/isonim_tui/fasthtml/ask/kit/shell.html")
+    check "id=\"blocking\"" in shell
+    check BlockingBadge in shell
+    check "cur.blocking" in shell

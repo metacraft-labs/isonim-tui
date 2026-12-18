@@ -104,6 +104,32 @@
 // falsifying_mutation: in shell.html drop the `filesAutoOpenedFor !== id`
 //   guard — every redraw opens the drawer again: the FHA-M4 case's collapse
 //   check fails first (and this case's "× keeps the drawer closed").
+//
+// FHA-M10 / FHA-M11 (a sixth app): Send with nothing chosen and no comment is
+// refused by the shell itself — the notice is the bare reason, where a post
+// the server refuses would read "Send failed: …" — and nothing is held; on an
+// `options` question, and on a `custom_form` page marked with
+// `data-ah-choice` (an unmarked field filled not counting); with a comment or
+// a pick it is held; an unmarked page with every field empty is held
+// (negative control).
+// falsifying_mutation: in shell.html drop the emptyChoice check in send() —
+//   the notice reads "Send failed: nothing chosen: …" and "the shell's own
+//   refusal" times out.
+// falsifying_mutation: in shell.html ignore `choice_fields` (check `options`
+//   questions only) — "refused on a marked page" times out.
+//
+// The CDP client: a tab whose renderer is killed (chrome://kill) fails the call waiting on it
+// at once (not after its 30 s deadline), while another tab's call in flight
+// is answered.
+// falsifying_mutation: drop the Inspector.targetCrashed handler — the
+//   killed tab's call waits for its 30 s deadline ("got no answer").
+// falsifying_mutation: make failPending ignore the sessionId (fail every
+//   pending call) — the killed tab's crash fails the other tab's call too
+//   ("failed: Inspector.targetCrashed"), and "still here" fails.
+//
+// The suite runs in a loopback-only network namespace of its own (netns.mjs,
+// test_netns.mjs; isonim-pm spec/FastHTML-Ask.md §11), or exits 77 with a
+// SKIP line where none can be made.
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, cpSync } from "node:fs";
@@ -113,6 +139,14 @@ import { createServer } from "node:net";
 import { statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { enterLoopbackNetns } from "./netns.mjs";
+
+// The suite runs in a network namespace of its own with only loopback
+// (isonim-pm spec/FastHTML-Ask.md §11, "Running the browser suite";
+// netns.mjs): it re-executes itself there, or exits 77 with a SKIP line
+// where no such namespace can be made. Nothing below runs in the host's
+// namespace.
+const netns = await enterLoopbackNetns("test_fasthtml_ask_browser");
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -220,7 +254,9 @@ const pending = new Map();
 const CDP_TIMEOUT_MS = Number(process.env.FASTHTML_ASK_CDP_TIMEOUT_MS || 30000);
 function failPending(why, sessionId) {
   for (const [id, p] of pending) {
-    if (sessionId && p.sessionId && p.sessionId !== sessionId) continue;
+    // A session's crash or detach fails that session's calls only: never
+    // another session's, nor a browser-level call (no session).
+    if (sessionId && p.sessionId !== sessionId) continue;
     pending.delete(id);
     clearTimeout(p.timer);
     p.reject(new Error(`CDP ${p.method} (#${id}) failed: ${why}`));
@@ -233,7 +269,10 @@ ws.onmessage = (ev) => {
     pending.delete(m.id);
     clearTimeout(p.timer);
     m.error ? p.reject(new Error(`CDP ${p.method}: ${JSON.stringify(m.error)}`)) : p.resolveP(m.result);
-  } else if (m.method === "Inspector.targetCrashed" || m.method === "Target.targetCrashed") {
+  } else if (m.method === "Inspector.targetCrashed") {
+    // Sent on the crashed tab's session. (Target.targetCrashed is not
+    // handled: Chromium sends it only with target discovery on, which this
+    // client does not use.)
     failPending(`${m.method} ${JSON.stringify(m.params || {})}`, m.sessionId);
   } else if (m.method === "Target.detachedFromTarget") {
     failPending(`target detached ${JSON.stringify(m.params || {})}`, (m.params || {}).sessionId);
@@ -253,9 +292,13 @@ function send(method, params = {}, sessionId, timeoutMs = CDP_TIMEOUT_MS) {
   });
 }
 const { targetId } = await send("Target.createTarget", { url: "about:blank" });
-const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-await send("Page.enable", {}, sessionId);
-await send("Runtime.enable", {}, sessionId);
+async function attach(tid) {
+  const { sessionId: sid } = await send("Target.attachToTarget", { targetId: tid, flatten: true });
+  await send("Page.enable", {}, sid);
+  await send("Runtime.enable", {}, sid);
+  return sid;
+}
+const sessionId = await attach(targetId);
 
 async function evaluate(expr, sid = sessionId) {
   const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }, sid);
@@ -278,6 +321,7 @@ const FD = "document.getElementById('frame').contentDocument";
 let passed = 0;
 function ok(name) { passed++; console.log("  [OK] " + name); }
 console.log("[Suite] FastHTML Ask: the web surface in a browser");
+console.log(`  (in ${netns.netns}, interfaces: ${netns.interfaces.join(", ")})`);
 
 try {
   await send("Page.navigate", { url }, sessionId);
@@ -682,10 +726,7 @@ try {
   const url4 = await firstLine(a4.stdout, /(http:\/\/\S+)/, 10000);
   const newTab = async () => {
     const { targetId: tid } = await send("Target.createTarget", { url: "about:blank" });
-    const { sessionId: sid } = await send("Target.attachToTarget", { targetId: tid, flatten: true });
-    await send("Page.enable", {}, sid);
-    await send("Runtime.enable", {}, sid);
-    return sid;
+    return attach(tid);
   };
   const tab1 = await newTab(), tab2 = await newTab();
   const shows = (title, sid) => waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title)} &&
@@ -952,6 +993,102 @@ try {
   assert.equal(await evaluate(`document.getElementById('files').classList.contains('on')`, tab5), false);
   ok("Next opens the drawer at the next question's first file; a question without files shows none");
   await stopApp(a5);
+
+  // --- FHA-M10 / FHA-M11: an empty choice is refused in the shell ---------
+  // §4.4: the shell checks the server's rule before it posts and shows the
+  // reason in its notice. The notice tells the two apart: the shell's own
+  // refusal is the bare reason, while a post the server refuses reads
+  // "Send failed: <reason>".
+  const EMPTY = "nothing chosen: pick an option, write another answer or add a comment";
+  const state6 = join(root, "state6");
+  const q6 = (id, title, at, extra, html) => {
+    const dir = join(state6, "queue", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, created_at: at, asker: "host-g:w1",
+      ah_session_id: "s-6", ...(html ? { html_entry: "index.html" } : {}), ...extra }));
+    if (html) writeFileSync(join(dir, "index.html"), html);
+  };
+  q6("q-601", "Pick one", "2026-12-17T10:01:00Z", { type: "options", options: ["Merge", "Hold"] });
+  q6("q-602", "Marked", "2026-12-17T10:02:00Z", { type: "custom_form" }, kitHead +
+    "<h1>Marked</h1><form class=ah-stack><div class=ah-stack data-ah-choice>" +
+    "<label><input type=radio name=answer value=Merge> Merge</label>" +
+    "<label><input type=radio name=answer value=Hold> Hold</label>" +
+    "<label for=other>Other</label><input id=other type=text name=answer_other value=''></div>" +
+    "<label for=note>Note</label><input id=note type=text name=note value=''>" +
+    "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  q6("q-603", "Unmarked", "2026-12-17T10:03:00Z", { type: "custom_form" }, kitHead +
+    "<h1>Unmarked</h1><form class=ah-stack>" +
+    "<label><input type=radio name=answer value=Merge> Merge</label>" +
+    "<label for=other3>Other</label><input id=other3 type=text name=answer_other value=''>" +
+    "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  const a6 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state6,
+    "--undo-window-secs", "30"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a6);
+  const url6 = await firstLine(a6.stdout, /(http:\/\/\S+)/, 10000);
+  const tab6 = await newTab();
+  const notice6 = () => evaluate(`document.getElementById('notice').textContent`, tab6);
+  const sending6 = () => evaluate(`/sending/.test(document.getElementById('pending').textContent)`, tab6);
+  const submit6 = (comment) => evaluate(`(() => { document.getElementById('comment').value = ${JSON.stringify(comment)};
+    ${FD}.querySelector('[data-ah-submit]').click(); return true; })()`, tab6);
+
+  await open(url6, "q-601", tab6);
+  await shows("Pick one", tab6);
+  assert.deepEqual(await evaluate(`(() => { const r = ${FD}.querySelectorAll('input[type=radio], input[type=checkbox]');
+    return { controls: r.length, picked: Array.from(r).some(x => x.checked) }; })()`, tab6).then((x) => x.controls > 0 && !x.picked), true);
+  await submit6("");
+  await waitFor(`document.getElementById('notice').textContent === ${JSON.stringify(EMPTY)}`, "the shell's own refusal", 8000, tab6);
+  assert.equal(await evaluate(`document.getElementById('notice').className`, tab6), "error");
+  await sleep(300);
+  assert.equal(await sending6(), false);
+  assert.equal(await evaluate(`document.getElementById('title').textContent`, tab6), "Pick one");
+  ok("FHA-M10: Send with nothing chosen and no comment shows the reason in the notice and posts nothing");
+  await submit6("ask the owner");
+  await waitFor(`/sending/.test(document.getElementById('pending').textContent)`, "held with a comment", 8000, tab6);
+  assert.notEqual(await notice6(), EMPTY);
+  ok("FHA-M10: the same empty choice with a comment is held");
+
+  await open(url6, "q-602", tab6);
+  await shows("Marked", tab6);
+  assert.equal(await evaluate(`${FD}.querySelector('[data-ah-choice]') !== null`, tab6), true);
+  // The unmarked note is filled: it is not part of the choice.
+  await evaluate(`(() => { ${FD}.getElementById('note').value = 'remember'; return true; })()`, tab6);
+  await submit6("");
+  await waitFor(`document.getElementById('notice').textContent === ${JSON.stringify(EMPTY)}`, "refused on a marked page", 8000, tab6);
+  await sleep(300);
+  assert.equal(await evaluate(`/2 sending/.test(document.getElementById('pending').textContent)`, tab6), false);
+  ok("FHA-M11: a marked custom_form page with nothing chosen is refused in the shell, an unmarked field not counting");
+  await evaluate(`(() => { ${FD}.querySelector('input[value=Hold]').checked = true; return true; })()`, tab6);
+  await submit6("");
+  await waitFor(`/2 sending/.test(document.getElementById('pending').textContent)`, "a pick is held", 8000, tab6);
+  ok("FHA-M11: the same page with a pick is held");
+
+  await open(url6, "q-603", tab6);
+  await shows("Unmarked", tab6);
+  await submit6("");
+  await waitFor(`/3 sending/.test(document.getElementById('pending').textContent)`, "an unmarked page is held", 8000, tab6);
+  assert.notEqual(await notice6(), EMPTY);
+  ok("an unmarked custom_form page with every field empty is held, as before (negative control)");
+  await stopApp(a6);
+
+  // --- the CDP client: a killed renderer fails its tab's calls at once ----
+  // A renderer that dies never answers; the client must fail the calls
+  // waiting on that tab (Inspector.targetCrashed / Target.detachedFromTarget)
+  // well before their deadline, and leave every other session's calls alone.
+  const doomed = await newTab();
+  const t0 = Date.now();
+  const hung = evaluate(`new Promise(() => {})`, doomed).then(() => "answered", (e) => e.message);
+  const other = evaluate(`new Promise((r) => setTimeout(() => r('still here'), 1500))`);
+  await sleep(200);
+  // chrome://kill kills the tab's renderer outright, as a renderer that dies
+  // does. (Page.crash is not used: it crashes the renderer deliberately and
+  // writes a minidump first, and on bare-002 Chromium reported that crash
+  // only 18.6 s later.)
+  send("Page.navigate", { url: "chrome://kill" }, doomed, 5000).catch(() => {});
+  const crashed = await hung;
+  assert.match(crashed, /crash|detach/i, crashed);
+  assert.ok(Date.now() - t0 < 10000, `the crashed tab's call took ${Date.now() - t0} ms`);
+  assert.equal(await other, "still here");
+  ok("a tab whose renderer dies fails its pending calls at once; another tab's call in flight is answered");
 
   console.log(`${passed} passed`);
 } catch (e) {

@@ -9,6 +9,18 @@
 ## placeholder) and references to the page's form controls, which the
 ## terminal view turns into isonim-tui widgets.
 ##
+## Every box is drawn whole: an `ah-card` (its `<legend>` in the top
+## border) has both side borders on every row, the rows of the controls
+## inside it included — a control block carries the `frames` around it,
+## innermost first, and the view draws its rows inside them (`frameLine`).
+## A file link (`a.ah-file-ref`, or an `href` under `files/`) is a chip,
+## `[name]`, whose segment carries the `href`, so a click on those cells
+## opens it. Words are wrapped across style runs: `(` + a link + `)` is one
+## word, never split at the run boundary. In media mode (`media = true`)
+## an `<img>` the resolver finds and a `<figure data-ah-chart>` become
+## `bkGraphic` blocks for the view to draw as cell graphics, with their text
+## rendering kept in `lines` as the fallback.
+##
 ## This module is the renderer boundary of the FastHTML Ask app: the view
 ## consumes only `Block`s, so another FastHTML renderer can replace this
 ## one without touching the app.
@@ -34,6 +46,13 @@ type
   Seg* = object
     text*: string
     style*: TextStyle
+    href*: string           ## a file link's target (`files/…[#Lm-Ln]`): the cells open it
+
+  Frame* = object
+    ## What surrounds a control row inside a box: `left` and `right` drawn
+    ## around the row cut / padded to `innerW` cells.
+    left*, right*: Line
+    innerW*: int
 
   Line* = seq[Seg]
 
@@ -51,8 +70,16 @@ type
     radios*: seq[int]
     html*: string                   ## bkGraphic: the content as rich-renderer HTML
     refs*: seq[(string, string)]    ## bkGraphic: (element id, href) of its `a.ah-file-ref` links
+    frames*: seq[Frame]             ## the boxes around a non-text block, innermost first
+    cols*: int                      ## bkGraphic in media mode: the cells it is drawn in (0 = the page width)
+
+  ImageResolver* = proc (src: string): string
+    ## A page's image source to a `data:image/png;base64,…` URI ("" = none).
 
   LayoutCtx = object
+    media: bool                       ## `<img>` and charts as bkGraphic blocks
+    resolve: ImageResolver
+    cellW: int                        ## pixels per cell (media charts)
     form: FhForm
     controlOf: Table[int, int]        ## node identity → control index
     labelFor: HashSet[string]         ## ids that a <label for> names
@@ -104,7 +131,32 @@ proc truncateLine(l: Line; w: int): Line =
       if part.len > 0: result.add Seg(text: part, style: s.style)
       break
 
-proc fitLine(l: Line; w: int): Line = padLine(truncateLine(l, w), w)
+proc fitLine*(l: Line; w: int): Line = padLine(truncateLine(l, w), w)
+
+proc frameLine*(l: Line; frames: seq[Frame]): Line =
+  ## `l` drawn inside `frames` (innermost first): cut / padded to each
+  ## frame's inner width, then its sides added.
+  result = l
+  for f in frames:
+    var nl = f.left
+    for s in fitLine(result, f.innerW): nl.add s
+    for s in f.right: nl.add s
+    result = nl
+
+proc frameOffset*(frames: seq[Frame]): int =
+  ## The cells left of a framed row's content.
+  for f in frames: result += lineWidth(f.left)
+
+proc isFileHref*(href: string): bool =
+  href.startsWith("files/") or href.startsWith("./files/")
+
+proc fileChip*(label, href: string): string =
+  ## `[name]`: a file link's text shortened to its file name.
+  var name = label.strip
+  if name.len == 0: name = href.split('#')[0]
+  let slash = name.rfind('/')
+  if slash >= 0 and slash < name.high: name = name[slash + 1 .. ^1]
+  "[" & name & "]"
 
 # ----------------------------------------------------------------------------
 # Author CSS
@@ -192,6 +244,7 @@ type Run = object
   text: string
   style: TextStyle
   hardBreak: bool
+  href: string
 
 proc isInline(n: FhNode; ctx: LayoutCtx): bool =
   n.kind == fhText or (n.kind == fhElement and n.tag in InlineTags)
@@ -223,6 +276,13 @@ proc collectInline(n: FhNode; style: TextStyle; ctx: LayoutCtx; runs: var seq[Ru
     return
   else: discard
   st = merged(st, ctx.styleOf.getOrDefault(nodeKey(n)))
+  if n.tag == "a" and ("ah-file-ref" in n.classes or n.attr("href").isFileHref):
+    # A file link: one unbreakable chip naming the file, its cells the link.
+    let chip = fileChip(n.textContent.replace('\n', ' '), n.attr("href"))
+    runs.add Run(text: chip.replace(" ", "\u00a0"),
+                 style: TextStyle(fg: "bright_cyan", underline: true, bold: true),
+                 href: n.attr("href"))
+    return
   for c in n.children: collectInline(c, st, ctx, runs, pre)
   if n.tag == "a":
     let href = n.attr("href")
@@ -242,39 +302,56 @@ proc emit(wr: var Wrapper) =
   wr.line = @[]
   wr.used = 0
 
-proc addWord(wr: var Wrapper; word: string; st: TextStyle) =
-  var wword = word
-  var ww = displayWidth(wword)
+proc put(wr: var Wrapper; s: Seg) =
+  if s.text.len == 0: return
+  if wr.line.len > 0 and wr.line[^1].style == s.style and wr.line[^1].href == s.href:
+    wr.line[^1].text.add s.text
+  else:
+    wr.line.add s
+  wr.used += displayWidth(s.text)
+
+proc addWord(wr: var Wrapper; word: seq[Seg]) =
+  ## One word — the pieces between two spaces, across style runs — on the
+  ## current line if it fits, else on the next; a word wider than a whole
+  ## line is broken at the width.
+  var ww = 0
+  for s in word: ww += displayWidth(s.text)
+  if ww == 0: return
   if wr.used > 0 and wr.used + (if wr.pendingSpace: 1 else: 0) + ww > wr.width:
     wr.emit()
     wr.pendingSpace = false
   if wr.pendingSpace and wr.used > 0:
-    wr.line.add Seg(text: " ", style: wr.spaceStyle)
-    inc wr.used
+    wr.put Seg(text: " ", style: wr.spaceStyle)
   wr.pendingSpace = false
-  while ww > wr.width - wr.used:
-    let part = truncateText(wword, wr.width - wr.used)
-    if part.len == 0:
-      if wr.used == 0: return        # a glyph wider than the whole line
+  for piece in word:
+    var rest = piece.text
+    while rest.len > 0:
+      let room = wr.width - wr.used
+      let w = displayWidth(rest)
+      if w <= room:
+        wr.put Seg(text: rest, style: piece.style, href: piece.href)
+        break
+      let part = truncateText(rest, room)
+      if part.len == 0:
+        if wr.used == 0: return        # a glyph wider than the whole line
+        wr.emit()
+        continue
+      wr.put Seg(text: part, style: piece.style, href: piece.href)
       wr.emit()
-      continue
-    wr.line.add Seg(text: part, style: st)
-    wr.emit()
-    wword = wword[part.len .. ^1]
-    ww = displayWidth(wword)
-  if wword.len > 0:
-    if wr.line.len > 0 and wr.line[^1].style == st:
-      wr.line[^1].text.add wword
-    else:
-      wr.line.add Seg(text: wword, style: st)
-    wr.used += ww
+      rest = rest[part.len .. ^1]
 
 proc wrapRuns(runs: seq[Run]; width: int): seq[Line] =
-  ## Greedy word wrap of styled runs to `width` cells. Words longer than a
-  ## line are broken at the width.
+  ## Greedy word wrap of styled runs to `width` cells. A word is everything
+  ## between two spaces, whatever runs it spans (so `(` and the link after
+  ## it stay together). Words longer than a line are broken at the width.
   var wr = Wrapper(width: max(1, width))
+  var word: seq[Seg] = @[]
+  proc flushWord(wr: var Wrapper; word: var seq[Seg]) =
+    if word.len > 0: wr.addWord(word)
+    word = @[]
   for r in runs:
     if r.hardBreak:
+      wr.flushWord(word)
       wr.emit()
       wr.pendingSpace = false
       continue
@@ -282,14 +359,16 @@ proc wrapRuns(runs: seq[Run]; width: int): seq[Line] =
     let t = r.text
     while i < t.len:
       if t[i] == ' ':
+        wr.flushWord(word)
         wr.pendingSpace = wr.used > 0
         wr.spaceStyle = r.style
         inc i
         continue
       var j = i
       while j < t.len and t[j] != ' ': inc j
-      wr.addWord(t[i ..< j], r.style)
+      word.add Seg(text: t[i ..< j], style: r.style, href: r.href)
       i = j
+  wr.flushWord(word)
   if wr.line.len > 0: wr.lines.add wr.line
   wr.lines
 
@@ -358,6 +437,8 @@ proc prefixLines(bs: seq[Block]; first, rest: Line; width: int): seq[Block] =
 
 proc layoutNode(n: FhNode; width: int; style: TextStyle; ctx: var LayoutCtx;
                 depth: int): seq[Block]
+proc escapeHtmlText(s: string): string
+proc chartSvg*(spec: JsonNode; widthPx = 560): string
 
 proc layoutFlow(nodes: seq[FhNode]; width: int; style: TextStyle;
                 ctx: var LayoutCtx; depth: int; pre = false): seq[Block] =
@@ -415,31 +496,30 @@ proc headingLines(n: FhNode; width: int; style: TextStyle; ctx: LayoutCtx): seq[
     result.add plainLine(repeat("─", max(3, w)), TextStyle(fg: Muted))
 
 proc boxed(inner: seq[Block]; width: int; title = ""; color = Muted): seq[Block] =
-  ## A frame around `inner` (laid out at `width - 4`). Text lines get both
-  ## side borders; when the content has controls, which own whole rows,
-  ## the frame is drawn as a top and a bottom rule only.
+  ## A frame around `inner` (laid out at `width - 4`), `title` in its top
+  ## border. Every row has both side borders: text lines here, the rows of
+  ## controls and pictures through the frame each such block carries.
   let st = TextStyle(fg: color)
   let innerW = max(1, width - 4)
-  var top = "╭"
+  var top: Line = @[Seg(text: "╭─", style: st)]
+  var used = 2
   if title.len > 0:
     let t = truncateText(" " & title & " ", max(0, width - 4))
-    top.add "─" & t & repeat("─", max(0, width - 3 - displayWidth(t)))
-  else:
-    top.add repeat("─", max(0, width - 2))
-  top.add "╮"
-  result.add linesBlock(@[plainLine(top, st)])
-  let framed = not hasControls(inner)
+    top.add Seg(text: t, style: TextStyle(fg: HeadFg, bold: true))
+    used += displayWidth(t)
+  top.add Seg(text: repeat("─", max(0, width - 1 - used)) & "╮", style: st)
+  result.add linesBlock(@[top])
+  let side = Frame(left: @[Seg(text: "│ ", style: st)], right: @[Seg(text: " │", style: st)],
+                   innerW: innerW)
   for b in inner:
     if b.kind == bkLines:
       var nb = Block(kind: bkLines)
-      for l in b.lines:
-        var nl: Line = @[Seg(text: (if framed: "│ " else: "  "), style: st)]
-        for s in fitLine(l, innerW): nl.add s
-        if framed: nl.add Seg(text: " │", style: st)
-        nb.lines.add nl
+      for l in b.lines: nb.lines.add frameLine(l, @[side])
       result.add nb
     else:
-      result.add b
+      var nb = b
+      nb.frames.add side
+      result.add nb
   result.add linesBlock(@[plainLine("╰" & repeat("─", max(0, width - 2)) & "╯", st)])
 
 proc columns(children: seq[FhNode]; width: int; style: TextStyle; ctx: var LayoutCtx;
@@ -659,8 +739,15 @@ proc layoutNode(n: FhNode; width: int; style: TextStyle; ctx: var LayoutCtx;
   # Layout classes first: they may sit on any element.
   let cls = n.classes
   if "ah-card" in cls:
+    # The card's legend (or first heading-like child) is its title.
     var title = ""
-    return boxed(normalize(layoutFlow(n.children, w - 4, st, ctx, depth + 1)), w, title) & @[blankBlock()]
+    var kids: seq[FhNode] = @[]
+    for c in n.children:
+      if title.len == 0 and c.kind == fhElement and c.tag == "legend":
+        title = c.textContent.splitWhitespace.join(" ")
+      else:
+        kids.add c
+    return boxed(normalize(layoutFlow(kids, w - 4, st, ctx, depth + 1)), w, title) & @[blankBlock()]
   if "ah-callout" in cls:
     let inner = normalize(layoutFlow(n.children, w - 2, st, ctx, depth + 1))
     let bar = @[Seg(text: "▌ ", style: TextStyle(fg: Accent))]
@@ -722,16 +809,31 @@ proc layoutNode(n: FhNode; width: int; style: TextStyle; ctx: var LayoutCtx;
     let alt = n.attr("alt")
     let src = n.attr("src")
     let shown = if src.startsWith("data:"): "embedded image" else: src
-    result.add linesBlock(@[@[Seg(text: "▣ ", style: TextStyle(fg: Accent)),
-                              Seg(text: (if alt.len > 0: alt else: "image"), style: TextStyle(italic: true)),
-                              Seg(text: "  " & truncateText(shown, max(0, w - displayWidth(alt) - 6)),
-                                  style: TextStyle(fg: Muted))]])
+    let text = @[@[Seg(text: "▣ ", style: TextStyle(fg: Accent)),
+                   Seg(text: (if alt.len > 0: alt else: "image"), style: TextStyle(italic: true)),
+                   Seg(text: "  " & truncateText(shown, max(0, w - displayWidth(alt) - 6)),
+                       style: TextStyle(fg: Muted))]]
+    let data = if not ctx.media: ""
+               elif src.startsWith("data:image/png;base64,"): src
+               elif ctx.resolve != nil: ctx.resolve(src)
+               else: ""
+    if data.len > 0:
+      var html = "<img src=\"" & escapeHtmlText(data) & "\" alt=\"" & escapeHtmlText(alt) & "\""
+      if n.attr("width").len > 0: html.add " width=\"" & escapeHtmlText(n.attr("width")) & "\""
+      result.add Block(kind: bkGraphic, html: html & ">", cols: w, lines: text)
+    else:
+      result.add linesBlock(text)
   of "figure":
     if n.hasAttr("data-ah-chart"):
       var spec: JsonNode = nil
       try: spec = parseJson(n.attr("data-ah-chart"))
       except CatchableError: spec = nil
-      result.add linesBlock(chartBlock(spec, w))
+      let svg = if ctx.media: chartSvg(spec, max(160, w * max(1, ctx.cellW) - 16)) else: ""
+      if svg.len > 0:
+        result.add Block(kind: bkGraphic, html: "<div>" & svg & "</div>", cols: w,
+                         lines: chartBlock(spec, w))
+      else:
+        result.add linesBlock(chartBlock(spec, w))
     for b in layoutFlow(n.children, w, st, ctx, depth + 1): result.add b
     result.add blankBlock()
   of "label":
@@ -757,9 +859,12 @@ proc layoutNode(n: FhNode; width: int; style: TextStyle; ctx: var LayoutCtx;
     if n.tag in ["section", "header", "footer", "form", "div"] and "ah-actions" notin cls:
       result.add blankBlock()
 
-proc layoutPage*(doc: FhDocument; form: FhForm; width: int): seq[Block] =
+proc layoutPage*(doc: FhDocument; form: FhForm; width: int; media = false;
+                 resolveImage: ImageResolver = nil; cellW = 10): seq[Block] =
   ## Lay `doc` out at `width` cells. `form` must be `extractForm(doc)`.
-  var ctx = LayoutCtx(form: form)
+  ## `media`: the page's images and charts as `bkGraphic` blocks (§6.3, the
+  ## text-with-cell-graphics mode).
+  var ctx = LayoutCtx(form: form, media: media, resolve: resolveImage, cellW: cellW)
   for c in form.controls:
     ctx.controlOf[nodeKey(c.node)] = c.index
     let id = c.node.attr("id")
@@ -801,9 +906,6 @@ proc renderPlain*(blocks: seq[Block]; form: FhForm): string =
 # `resolveImage`.
 
 type
-  ImageResolver* = proc (src: string): string
-    ## A page's image source to a `data:image/png;base64,…` URI ("" = none).
-
   HybridCtx = object
     html: string
     refs: seq[(string, string)]
@@ -811,6 +913,7 @@ type
     resolve: ImageResolver
 
 proc escapeHtmlText(s: string): string =
+  result = ""
   for ch in s:
     case ch
     of '&': result.add "&amp;"

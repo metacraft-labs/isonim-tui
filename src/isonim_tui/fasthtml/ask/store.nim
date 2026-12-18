@@ -77,6 +77,10 @@ type
     priorityBoost*: bool        ## `priority_boost` (`true` or `1`)
     boostReason*: string        ## `boost_reason`, trimmed, at most 160 characters
     priorityProblems*: seq[string]  ## invalid priority fields, ignored
+    nativeBlocking*: bool       ## `session_priority: "blocking"` with a `native_question`
+                                ## object: a live native question (FHA-AREQ20)
+    nativeSource*: string       ## `native_question.source` ("ah", "tmux", "ah+tmux")
+    nativeTool*: string         ## `native_question.tool_name`
     raw*: JsonNode
 
   QuestionDir* = object
@@ -276,6 +280,16 @@ proc parsePriorityFields*(j: JsonNode; r: var Request) =
     if p.isSome:
       r.sessionPriority = p.get
       r.hasSessionPriority = true
+    elif v.kind == JString and v.str == "blocking":
+      # The blocking layer (FHA-AREQ20) is a question's, not a session's:
+      # only a live native question the asking side found carries it.
+      let nq = j{"native_question"}
+      if nq != nil and nq.kind == JObject:
+        r.nativeBlocking = true
+        r.nativeSource = nq{"source"}.getStr
+        r.nativeTool = nq{"tool_name"}.getStr
+      else:
+        r.priorityProblems.add "session_priority \"blocking\" is reserved for live native questions (no native_question)"
     else:
       r.priorityProblems.add "session_priority " & $v & " is not urgent, high, normal or low"
   if j.hasKey("priority_boost") and j["priority_boost"].kind != JNull:
