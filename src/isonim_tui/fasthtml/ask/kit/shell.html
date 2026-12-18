@@ -146,11 +146,30 @@
   #blocking-chip { color: var(--ah-danger); border-color: var(--ah-danger); font-weight: 700; }
   #blocking-chip[hidden] { display: none; }
   #priority.p-blocking { color: #fff; background: var(--ah-danger); border-color: var(--ah-danger); font-weight: 700; opacity: 1; }
-  /* Go to a question by id (FHA-AREQ19): paste an id or a URL. */
-  #goto { display: flex; gap: 4px; align-items: center; margin: 0; }
+  /* Go to a question by id (FHA-AREQ19): paste an id or a URL, or type any
+     part of one (FHA-AREQ26): several matches open the picker below it. */
+  #goto { display: flex; gap: 4px; align-items: center; margin: 0; position: relative; }
   #goto-id { width: 13em; font-size: .85em; padding: 2px 8px; font-family: var(--ah-mono); }
-  #goto-id.bad { border-color: var(--ah-danger); }
+  #goto-id.bad { border-color: var(--ah-danger); outline: 1px solid var(--ah-danger); }
   #goto-go { font-size: .85em; padding: 2px 10px; }
+  #goto-list { position: fixed; z-index: 60; overflow-x: hidden; overflow-y: auto; padding: 4px 0;
+    background: var(--ah-surface); border: 1px solid var(--ah-border); border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .35); max-width: calc(100vw - 16px); box-sizing: border-box; }
+  #goto-list[hidden] { display: none; }
+  #goto-list .gm { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer;
+    min-width: 0; border-left: 3px solid transparent; }
+  #goto-list .gm:hover { background: var(--ah-surface-2); }
+  #goto-list .gm.sel { background: var(--ah-surface-2); border-left-color: var(--ah-accent); }
+  #goto-list .gm-id { flex: 0 0 auto; font-family: var(--ah-mono); font-size: .85em; }
+  #goto-list .gm-st { flex: 0 0 auto; font-size: .75em; padding: 0 6px; border-radius: 999px;
+    border: 1px solid currentColor; }
+  #goto-list .gm-st.pending, #goto-list .gm-st.held { color: var(--ah-ok); }
+  #goto-list .gm-st.answered { color: var(--ah-brand); }
+  #goto-list .gm-st.withdrawn, #goto-list .gm-st.triage { color: var(--ah-accent); }
+  #goto-list .gm-o { flex: 0 1 auto; min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; font-size: .8em; color: var(--origin-fg); }
+  #goto-list .gm-t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #goto-list .gm-more { padding: 4px 13px; font-size: .85em; color: var(--ah-fg-muted); }
   /* A question that is not pending (FHA-AREQ19): its state, unmissable, and
      the answer recorded for it. */
   #record-banner { display: none; padding: 10px 16px; font-weight: 700; font-size: 1.05em;
@@ -185,6 +204,10 @@
     #prio-why { flex: 1 1 100%; max-width: 100%; white-space: normal; }
     #goto { flex: 1 1 12em; min-width: 0; }
     #goto-id { flex: 1 1 auto; width: auto; min-width: 0; }
+    /* The picker: rows a finger can hit, wrapped, never wider than the phone. */
+    #goto-list .gm { min-height: 44px; flex-wrap: wrap; row-gap: 2px; box-sizing: border-box; }
+    #goto-list .gm-o { max-width: 100%; }
+    #goto-list .gm-t { flex: 1 1 100%; }
     button, select, #goto-id, #files-toggle, #file-wrap, #files-close {
       min-height: 44px; padding: 8px 14px; }
     #file-list button { min-height: 44px; align-items: center; }
@@ -218,9 +241,12 @@
     <option value="blocking" disabled hidden>Blocking</option></select>
   <span id="boost" class="chip" hidden>+boost</span>
   <span id="prio-why" class="muted" hidden></span>
-  <form id="goto" autocomplete="off" title="Go to a question: paste its id (q-…) or its URL">
-    <input id="goto-id" type="text" placeholder="Go to q-..." aria-label="Go to question id" spellcheck="false">
-    <button id="goto-go" type="submit">Go</button></form>
+  <form id="goto" autocomplete="off" role="search" title="Go to a question: any part of its id (e.g. 2230a1), the whole id, or its URL">
+    <input id="goto-id" type="text" placeholder="Go to id (e.g. 2230a1)" aria-label="Go to question id"
+      spellcheck="false" autocapitalize="off" autocorrect="off" role="combobox" aria-autocomplete="list"
+      aria-expanded="false" aria-controls="goto-list">
+    <button id="goto-go" type="submit">Go</button>
+    <div id="goto-list" role="listbox" aria-label="Questions matching" hidden></div></form>
   <span id="origin" hidden></span>
   <span class="title" id="title">No questions</span>
   <span id="right">
@@ -788,37 +814,170 @@
       (a.response && typeof a.response === "object" && !Array.isArray(a.response) ? a.response : null);
     if (vals && appliedEpoch[shownId] !== "rec") { appliedEpoch[shownId] = "rec"; toFrame("ah.fasthtml.restore", { values: vals }); }
   }
-  /* --- go to a question by id (FHA-AREQ19) ------------------------------- */
+  /* --- go to a question by id (FHA-AREQ19), or by any part of it (FHA-AREQ26) */
   var ID_RE = /^[A-Za-z0-9._-]{1,128}$/, QID_RE = /q-[0-9]{8}T[0-9]{6}-[0-9a-f]{6}/;
   var QUOTES = /^[\s`'"“”‘’<(\[]+|[\s`'"“”‘’>)\].,;:!]+$/g;
-  function parseQuestionId(text) {
-    // An id, or a URL / text naming one (?q=<id>, /question/<id>, q-…),
-    // without the quotes, backticks and punctuation around a paste.
+  var GOTO_LIVE = 3;                      // suggestions from this many characters
+  function parseGoto(text) {
+    // The id, or part of one, that the text names — in a URL its ?q=, else
+    // the segment after /question/, else a q-… in the text, else the text —
+    // without the quotes, backticks and punctuation around a paste; `whole`
+    // when it came from a URL or the q-… pattern (a whole id was meant).
     var t = String(text || "").replace(QUOTES, "");
     if (!t) return null;
-    var m = /[?&]q=([^&#\s]+)/.exec(t);
-    if (m) { try { t = decodeURIComponent(m[1]); } catch (e) { t = m[1]; } }
+    var whole = true, m;
+    if ((m = /[?&]q=([^&#\s]+)/.exec(t))) { try { t = decodeURIComponent(m[1]); } catch (e) { t = m[1]; } }
     else if ((m = /\/question\/([^\/?#\s]+)/.exec(t))) t = m[1];
     else if ((m = QID_RE.exec(t))) t = m[0];
+    else whole = false;
     t = t.replace(QUOTES, "");
-    return ID_RE.test(t) && t !== "." && t !== ".." ? t : null;
+    return ID_RE.test(t) && t !== "." && t !== ".." ? { id: t, whole: whole } : null;
   }
-  function goTo(text) {
-    var id = parseQuestionId(text);
+  function parseQuestionId(text) { var p = parseGoto(text); return p ? p.id : null; }
+  function gotoBad(text) {
     var box = $("goto-id");
-    if (!id) {
-      box.classList.add("bad");
-      showNotice("Not a question id: " + String(text || "").trim().slice(0, 80), true);
-      box.focus();
-      return false;
-    }
+    box.classList.add("bad");
+    closeGotoList();
+    showNotice(text, true);
+    box.focus();
+    return false;
+  }
+  function gotoId(id) {
+    // Show question `id` in this tab: the question it replaces onto the
+    // tab's history, ?q=<id>; nothing else moves (no api/select).
+    var box = $("goto-id");
     box.classList.remove("bad");
     box.value = "";
+    closeGotoList();
     showNotice("");
     if (id === tabId && !missing) return true;
     if (tabId && tabId !== id && entryOf(tabId)) { tabHistory.push(tabId); if (tabHistory.length > 256) tabHistory.shift(); }
     adopt(id, null);
     return true;
+  }
+  var gotoList = { matches: [], total: 0, sel: -1, seq: 0, timer: null, query: null };
+  function resolveIds(text) { return api("questions/resolve?q=" + encodeURIComponent(String(text || "").trim())); }
+  function closeGotoList() {
+    var list = $("goto-list");
+    gotoList.matches = []; gotoList.sel = -1; gotoList.query = null; gotoList.seq++;
+    if (gotoList.timer) { clearTimeout(gotoList.timer); gotoList.timer = null; }
+    list.hidden = true; list.textContent = "";
+    $("goto-id").setAttribute("aria-expanded", "false");
+    $("goto-id").removeAttribute("aria-activedescendant");
+  }
+  function placeGotoList() {
+    // Below the box, inside the viewport (a phone has no room beside it).
+    var list = $("goto-list"), r = $("goto-id").getBoundingClientRect();
+    var vw = document.documentElement.clientWidth || window.innerWidth;
+    var w = Math.min(isMobileViewport() ? vw - 16 : 620, vw - 16);
+    list.style.width = w + "px";
+    list.style.left = Math.max(8, Math.min(r.left, vw - w - 8)) + "px";
+    list.style.top = (r.bottom + 4) + "px";
+    list.style.maxHeight = Math.max(132, window.innerHeight - r.bottom - 12) + "px";
+  }
+  function markGotoSel() {
+    var rows = $("goto-list").querySelectorAll(".gm");
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].classList.toggle("sel", i === gotoList.sel);
+      rows[i].setAttribute("aria-selected", i === gotoList.sel ? "true" : "false");
+    }
+    if (gotoList.sel >= 0 && rows[gotoList.sel]) {
+      $("goto-id").setAttribute("aria-activedescendant", rows[gotoList.sel].id);
+      rows[gotoList.sel].scrollIntoView({ block: "nearest" });
+    } else $("goto-id").removeAttribute("aria-activedescendant");
+  }
+  function showGotoList(j, highlight) {
+    // The matches below the box: id, status, origin, title; a click or a tap
+    // goes to one, as do ↑ / ↓ then Enter.
+    var list = $("goto-list");
+    list.textContent = "";
+    gotoList.matches = j.matches || [];
+    gotoList.total = j.total_matches || gotoList.matches.length;
+    gotoList.query = j.query;
+    gotoList.sel = highlight && gotoList.matches.length ? 0 : -1;
+    if (!gotoList.matches.length) { closeGotoList(); return; }
+    gotoList.matches.forEach(function (m, i) {
+      var row = document.createElement("div");
+      row.className = "gm"; row.id = "goto-opt-" + i;
+      row.setAttribute("role", "option"); row.setAttribute("data-id", m.id);
+      function part(cls, text) { var e = document.createElement("span"); e.className = cls; e.textContent = text; row.appendChild(e); }
+      part("gm-id", m.id);
+      part("gm-st " + m.status, m.status);
+      if (m.origin_label) part("gm-o", "From " + m.origin_label);
+      part("gm-t", m.title || "");
+      row.title = m.id + " — " + (m.title || "");
+      row.addEventListener("mousedown", function (ev) { ev.preventDefault(); });
+      row.addEventListener("click", function () { gotoId(m.id); });
+      list.appendChild(row);
+    });
+    if (gotoList.total > gotoList.matches.length) {
+      var more = document.createElement("div");
+      more.className = "gm-more";
+      more.textContent = "… " + (gotoList.total - gotoList.matches.length) + " more — type more of the id";
+      list.appendChild(more);
+    }
+    list.hidden = false;
+    $("goto-id").setAttribute("aria-expanded", "true");
+    placeGotoList();
+    markGotoSel();
+  }
+  function goTo(text) {
+    // The box's Enter / Go: a match picked in the list; a pending id as typed;
+    // else what `api/questions/resolve` finds — one question (or the whole
+    // id) is shown at once, several open the picker, none is refused.
+    if (!$("goto-list").hidden && gotoList.sel >= 0 && gotoList.matches[gotoList.sel])
+      return gotoId(gotoList.matches[gotoList.sel].id);
+    var p = parseGoto(text);
+    if (!p) return gotoBad("Not a question id: " + String(text || "").trim().slice(0, 80));
+    if (entryOf(p.id)) return gotoId(p.id);
+    var my = ++gotoList.seq;
+    if (gotoList.timer) { clearTimeout(gotoList.timer); gotoList.timer = null; }
+    resolveIds(text).then(function (j) {
+      if (my !== gotoList.seq) return;
+      if (j._status === 400) { gotoBad(j.error || "Not a question id: " + p.id); return; }
+      if (j._status !== 200) {
+        if (p.whole) gotoId(p.id);
+        else showNotice("Go to failed: " + (j.error || ("error " + j._status)), true);
+        return;
+      }
+      var ms = j.matches || [];
+      if (ms.length && (j.exact || j.total_matches === 1)) gotoId(ms[0].id);
+      else if (!ms.length) {
+        // A whole id nothing has: its "not found" view, as before.
+        if (p.whole) gotoId(p.id);
+        else gotoBad("No question matches: " + (j.query || p.id));
+      } else {
+        $("goto-id").classList.remove("bad");
+        showNotice(j.total_matches + " questions match " + (j.query || p.id) + ": pick one");
+        showGotoList(j, true);
+      }
+    }, function (e) {
+      if (my !== gotoList.seq) return;
+      if (p.whole) gotoId(p.id); else failed("Go to")(e);
+    });
+    return true;
+  }
+  function gotoTyped() {
+    // Live suggestions once GOTO_LIVE characters are typed (debounced).
+    var box = $("goto-id");
+    box.classList.remove("bad");
+    if (gotoList.timer) clearTimeout(gotoList.timer);
+    var p = parseGoto(box.value);
+    if (!p || p.whole || p.id.length < GOTO_LIVE) { closeGotoList(); return; }
+    gotoList.timer = setTimeout(function () {
+      gotoList.timer = null;
+      var my = ++gotoList.seq, text = box.value;
+      resolveIds(text).then(function (j) {
+        if (my !== gotoList.seq || box.value !== text) return;
+        if (j._status === 200) showGotoList(j, false); else closeGotoList();
+      }, function () { /* the Enter / Go request says why */ });
+    }, 180);
+  }
+  function gotoKey(ev) {
+    var open = !$("goto-list").hidden, n = gotoList.matches.length;
+    if (ev.key === "ArrowDown" && open && n) { gotoList.sel = (gotoList.sel + 1) % n; markGotoSel(); ev.preventDefault(); }
+    else if (ev.key === "ArrowUp" && open && n) { gotoList.sel = gotoList.sel <= 0 ? n - 1 : gotoList.sel - 1; markGotoSel(); ev.preventDefault(); }
+    else if (ev.key === "Escape" && open) { closeGotoList(); ev.preventDefault(); ev.stopPropagation(); }
   }
   window.__ahParseQuestionId = parseQuestionId;
 
@@ -1190,7 +1349,15 @@
   } catch (e) { /* no matchMedia: never a phone */ }
   $("blocking-chip").onclick = goToBlocking;
   $("goto").onsubmit = function (ev) { ev.preventDefault(); goTo($("goto-id").value); };
-  $("goto-id").addEventListener("input", function () { $("goto-id").classList.remove("bad"); });
+  $("goto-id").addEventListener("input", gotoTyped);
+  $("goto-id").addEventListener("keydown", gotoKey);
+  // The picker closes on a click or a tap anywhere else, and follows the box.
+  ["mousedown", "touchstart"].forEach(function (t) {
+    document.addEventListener(t, function (ev) {
+      if (!$("goto-list").hidden && !$("goto").contains(ev.target)) closeGotoList();
+    }, { passive: true });
+  });
+  window.addEventListener("resize", function () { if (!$("goto-list").hidden) placeGotoList(); });
   $("comment").addEventListener("keydown", function (ev) {
     if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") { sendMessage(); ev.preventDefault(); }
   });

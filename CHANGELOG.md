@@ -6,6 +6,18 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` (FHA-M21, FHA-AREQ26): go to a question by any part of its
+  id, such as the last six characters (`2230a1`), in any case and in every
+  state (pending, held, answered, withdrawn, triage).
+  `GET /api/questions/resolve?q=` finds the matches (a whole id wins; pending
+  first by priority then newest, then the rest newest first; at most 20; 400
+  for anything that is not an id). The browser's Go to box ("Go to id (e.g.
+  2230a1)") goes straight to the one question a part names and lists the
+  matches below it when several do (keyboard, click and tap; 44 px rows on a
+  phone); the terminal's `Ctrl+K` (or `/` outside a text field) opens a
+  `Go to id:` prompt with live matches, showing a question that is not pending
+  read-only until `Esc`; `fasthtml-ask client <part>` opens the one question
+  it names, or lists the candidates and exits 2.
 - `fasthtml-ask` (FHA-M20, FHA-AREQ25): every surface says which session a
   question comes from. The terminal and `fasthtml-ask client` show
   `From <session>` in bold bright cyan on the row under the title (with the

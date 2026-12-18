@@ -56,9 +56,21 @@
 ## A question's widgets are kept while the app runs, so going to another
 ## question and back keeps what was typed; Undo rebuilds them from the
 ## restored draft.
+##
+## **Go to** (FHA-AREQ26): `Ctrl+K`, or `/` outside a text field, opens a
+## `Go to id:` prompt on the status row; any part of a question's id
+## (`2230a1`), a whole id or a URL finds it in every state
+## (`lookup.resolveQuestionId`), with the matches listed above the prompt as
+## it is typed (`↑` / `↓` pick, `Enter` goes, `Esc` cancels). A pending
+## question becomes the current one (the one it replaces onto the visit
+## history); one that is not pending (answered, withdrawn, triage) is shown
+## read-only over the current one — its banner, the recorded answer and its
+## page with the recorded values, as `fasthtml-ask client` shows it — until
+## `Esc` (or Prev / Next) goes back. The prompt is the app's terminal's
+## only: a client pane shows one question.
 
 import std/[strutils, tables, options, json, base64, sets, os, hashes]
-from std/unicode import runes, `$`, runeLen, runeAt, validateUtf8
+from std/unicode import Rune, runes, `$`, runeLen, runeAt, validateUtf8
 import ../../renderer, ../../events
 import ../../testing/harness
 from ../../compositor import nil
@@ -68,7 +80,7 @@ import ../../text/width
 from ../../css/properties import bsRound
 import ../forms, ../layout, ../portable, ../graphics, ../capabilities
 from ../rich_html/png import encodePng
-import ./core, ./question, ./store
+import ./core, ./question, ./store, ./lookup, ./record_card
 
 type
   FieldKind* = enum
@@ -172,11 +184,21 @@ type
     sub*: int
 
   HitAction = enum haPrev, haNext, haCancelSend, haDismissError, haFiles, haFilePrev, haFileNext,
-                   haFileClose, haBlocking
+                   haFileClose, haBlocking, haGotoMatch
 
   Hit = object
     row, col0, col1: int
     action: HitAction
+    arg: int                     ## haGotoMatch: the match's index
+
+  GotoPrompt* = object
+    ## The `Ctrl+K` / `/` Go to prompt (FHA-AREQ26).
+    open*: bool
+    text*: string                ## what was typed
+    found*: ResolveResult        ## the matches of `text` (live from `GotoLiveChars` characters)
+    searched: string             ## the text `found` is for
+    sel*: int                    ## the highlighted match
+    error*: string               ## the last Enter's refusal ("No question matches: …")
 
   ClientLock* = ref object
     ## `fasthtml-ask client` (`client.nim`): this view shows one question
@@ -227,6 +249,12 @@ type
     caps*: FastHtmlCapabilities  ## the add-ons this client registered (FHA-AREQ24)
     playing*: ActivePlayback     ## the one player running for this terminal
     mediaNote: string            ## the last media action's outcome (the status row)
+    goto*: GotoPrompt            ## the Go to prompt (FHA-AREQ26)
+    peek*: string                ## a question that is not pending shown read-only by Go to; "" = none
+    peekQ: Question              ## its content (nil when it cannot be read)
+    peekLock: ClientLock         ## its banner, recorded answer and refusal
+    peekRecord*: JsonNode        ## its `recordJson`
+    gotoCache: ResolveCache
 
   ActivePlayback* = object
     ## A player started from this terminal: stopped by its exact pid on
@@ -246,6 +274,8 @@ const
   MaxFieldWidth = 72
   Gutter = 2                     ## the focus gutter's width
   WheelStep = 3
+  GotoLiveChars* = 3             ## matches are listed as the prompt is typed from this many characters
+  GotoListMax = 8                ## match rows shown above the prompt
 
 # ----------------------------------------------------------------------------
 # Rows
@@ -453,6 +483,16 @@ proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
     if g != nil: g.prepareCells(t.gfx)
     t.rasterCache[key] = g
 
+proc shownQuestion*(t: AskTui): Question =
+  ## The question on screen: the one Go to shows read-only, else the
+  ## current one.
+  if t.peek.len > 0: t.peekQ else: t.core.currentQuestion
+
+proc recordLock(t: AskTui): ClientLock =
+  ## What makes the view read-only: the question Go to shows, else a client
+  ## pane's lock (nil on the app's terminal showing a pending question).
+  if t.peek.len > 0: t.peekLock else: t.lock
+
 proc build(t: AskTui; q: Question; width: int; st: FormState;
            comment: string; readOnly: bool): QuestionView =
   let r = t.h.renderer
@@ -462,11 +502,12 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
     for l in lines: v.parts.add Part(kind: pkLine, line: l, field: -1)
   # A client pane on an answered (withdrawn, offline) question: its
   # recorded answer above the page, and no button that could send.
-  let recorded = readOnly and t.lock != nil and t.lock.readOnly
+  let lk = t.recordLock
+  let recorded = readOnly and lk != nil and lk.readOnly
   v.recorded = recorded
-  if t.lock != nil:
-    addLines(t.lock.lead)
-    v.lockEpoch = t.lock.epoch
+  if lk != nil:
+    addLines(lk.lead)
+    v.lockEpoch = lk.epoch
   if not q.portable:
     var lines: seq[Line] = @[]
     lines.add plainLine("This question needs a web browser.", TextStyle(bold: true))
@@ -742,23 +783,24 @@ proc currentView(t: AskTui): QuestionView =
   ## The view of the current question, (re)built when it is new, when the
   ## width changed, when Undo restored a draft, or when it became or
   ## stopped being held.
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q == nil: return nil
-  let recorded = t.lock != nil and t.lock.readOnly
+  let lk = t.recordLock
+  let recorded = lk != nil and lk.readOnly
   let held = t.core.isHeld(q.id) or recorded
   let draft = t.core.draftFor(q.id)
   var v = t.views.getOrDefault(q.id)
   let width = t.h.cols
   var rebuild = v == nil or v.width != width or v.shownHeld != held or v.q != q or
                 v.commentsKey != commentsKeyOf(q) or v.recorded != recorded or
-                (t.lock != nil and v.lockEpoch != t.lock.epoch)
+                (lk != nil and v.lockEpoch != lk.epoch)
   if not rebuild and draft.isSome and draft.get.epoch != v.draftEpoch: rebuild = true
   if not rebuild: return v
   var st: FormState
   var comment = ""
   var epoch = 0
   if recorded:
-    let vals = t.lock.values
+    let vals = lk.values
     st = if vals != nil and vals.kind == JObject: q.form.stateFromValues(vals)
          else: q.form.initialState
   elif held:
@@ -797,7 +839,7 @@ proc currentView(t: AskTui): QuestionView =
 proc forgetGone(t: AskTui) =
   var gone: seq[string] = @[]
   for id in t.views.keys:
-    if t.core.find(id) == nil: gone.add id
+    if t.core.find(id) == nil and id != t.peek: gone.add id
   for id in gone: t.views.del id
 
 # ----------------------------------------------------------------------------
@@ -1087,7 +1129,7 @@ proc clientHeaderLine(t: AskTui): Line =
   add("◆ " & t.lock.id, TextStyle(bg: HeaderBg, fg: "bright_cyan", bold: true))
   if t.lock.headerNote.len > 0:
     add("   " & t.lock.headerNote, TextStyle(bg: HeaderBg, fg: "bright_yellow"))
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q != nil and q.files.len > 0:
     add("   ")
     let f0 = col
@@ -1113,13 +1155,13 @@ proc headerLine(t: AskTui): Line =
   let p0 = col
   add("◀ Prev", TextStyle(bg: HeaderBg, fg: "bright_white", bold: true))
   t.hits.add Hit(row: 0, col0: p0, col1: col, action: haPrev)
-  add("  " & $c.position & "/" & $c.questions.len & "  ")
+  add("  " & (if t.peek.len > 0: "—" else: $c.position) & "/" & $c.questions.len & "  ")
   let n0 = col
   add("Next ▶", TextStyle(bg: HeaderBg, fg: "bright_white", bold: true))
   t.hits.add Hit(row: 0, col0: n0, col1: col, action: haNext)
   add("   " & $c.pendingCount & " pending", TextStyle(bg: HeaderBg, fg: "bright_yellow"))
   if c.held.len > 0: add(" · " & $c.held.len & " sending", TextStyle(bg: HeaderBg, fg: "yellow"))
-  let q = c.currentQuestion
+  let q = t.shownQuestion
   if q != nil and q.files.len > 0:
     add("   ")
     let f0 = col
@@ -1180,7 +1222,7 @@ proc originLine*(t: AskTui): Line =
   ## the right. Narrow, the short id goes first, then `type · id`; the label
   ## itself is cut only when it alone is wider than the row. Empty (no row at
   ## all) when there is no question or nothing names its origin.
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q == nil: return @[]
   let label = q.request.originLabel
   if label.len == 0: return @[]
@@ -1210,7 +1252,7 @@ proc originLine*(t: AskTui): Line =
     result.add Seg(text: tail, style: TextStyle(fg: Muted))
 
 proc titleLine(t: AskTui): Line =
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   let w = t.h.cols
   if q == nil:
     return plainLine(repeat("─", w), TextStyle(fg: Muted))
@@ -1255,7 +1297,7 @@ proc blockingChip(t: AskTui): string =
   ## blocking ones wait unheld (FHA-AREQ20); "" otherwise and in a client
   ## pane, which shows one question only.
   if t.lock != nil: return ""
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q != nil and t.core.priorityOf(q).blocking: return ""
   let n = t.core.blockingWaiting.len
   if n == 0: "" else: "[ " & $n & " blocking ▶ ^G ]"
@@ -1291,11 +1333,19 @@ proc goToBlocking*(t: AskTui) =
 
 proc helpLine(t: AskTui): Line =
   ## The key help, always on the last row.
+  if t.goto.open:
+    return keyHelp([("type", "any part of an id"), ("↑↓", "pick"), ("Enter", "go"), ("Esc", "cancel"),
+                    ("^Q", "quit")])
   if t.filesOpen:
     return keyHelp([("[ ] ↑↓", "switch file"), ("PgUp/PgDn j/k", "scroll"), ("←→", "pan"),
                     ("Esc", "back"), ("^S", "send"), ("^Q", "quit")])
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   let v = t.currentView
+  if t.peek.len > 0:
+    var pairs = @[("Esc", "back"), ("^K", "Go to"), ("PgUp/PgDn ↑↓", "scroll")]
+    if q != nil and q.files.len > 0: pairs.add ("^F", "files")
+    pairs.add ("^Q", "quit")
+    return keyHelp(pairs)
   if t.lock != nil and (v == nil or v.recorded):
     var pairs = @[("PgUp/PgDn ↑↓", "scroll")]
     if q != nil and q.files.len > 0: pairs.add ("^F", "files")
@@ -1325,6 +1375,7 @@ proc helpLine(t: AskTui): Line =
   pairs.add [("Tab", "next"), ("^S", "send")]
   if v == nil or not v.blocking: pairs.add ("^O", "msg")
   pairs.add ("^Q", (if t.lock != nil: "close" else: "quit"))
+  if t.lock == nil: pairs.add ("^K", "Go to")
   if q != nil and q.files.len > 0: pairs.add ("^F", "files")
   if t.lock == nil: pairs.add ("^P/^N", "prev/next")
   pairs.add ("PgUp/PgDn", "scroll")
@@ -1388,7 +1439,7 @@ proc viewerHeight(t: AskTui): int = max(1, t.bodyHeight - 1)
 proc showFile*(t: AskTui; i: int; range = (0, 0)) =
   ## Show the `i`-th referenced file of the current question, scrolled to
   ## `range` (else to its `lines`).
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q == nil or q.files.len == 0: return
   t.fileIdx = max(0, min(i, q.files.high))
   t.fileQid = q.id
@@ -1400,7 +1451,7 @@ proc showFile*(t: AskTui; i: int; range = (0, 0)) =
   t.fileTop = if t.fileRange[0] > 0: max(0, t.fileRange[0] - 1 - max(1, t.viewerHeight div 4)) else: 0
 
 proc openFiles*(t: AskTui) =
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q == nil or q.files.len == 0:
     t.message = "This question references no files."
     return
@@ -1413,13 +1464,13 @@ proc toggleFiles*(t: AskTui) =
   if t.filesOpen: t.closeFiles() else: t.openFiles()
 
 proc stepFile(t: AskTui; delta: int) =
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q == nil or q.files.len == 0: return
   t.showFile((t.fileIdx + delta + q.files.len) mod q.files.len)
 
 proc openRef*(t: AskTui; href: string) =
   ## Open `files/<name>[#L<a>-L<b>]` (a page's `a.ah-file-ref`) in the viewer.
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q == nil: return
   var path = href
   var range = (0, 0)
@@ -1654,6 +1705,58 @@ proc scrollBy(t: AskTui; delta: int; keepFocus: bool) =
 
 proc syncMedia*(t: AskTui)
 
+proc gotoLine(t: AskTui): Line =
+  ## The status row while the prompt is open: `Go to id: <text>` and a caret,
+  ## then the refusal in red, or how many questions match.
+  let st = TextStyle(fg: Accent, bold: true)
+  result = @[Seg(text: " Go to id: ", style: st),
+             Seg(text: t.goto.text, style: TextStyle(fg: "bright_white", bold: true)),
+             Seg(text: " ", style: TextStyle(reverse: true))]
+  let f = t.goto.found
+  if t.goto.error.len > 0:
+    result.add Seg(text: "  " & t.goto.error, style: TextStyle(fg: "bright_red", bold: true))
+  elif t.goto.searched.len > 0 and f.valid:
+    let what = if f.exact: "  the whole id"
+               elif f.total == 1: "  1 question"
+               elif f.total == 0: "  no question matches yet"
+               else: "  " & $f.total & " questions"
+    result.add Seg(text: what, style: TextStyle(fg: Muted))
+  elif t.goto.text.len > 0 and idQuery(t.goto.text).query.len < GotoLiveChars:
+    result.add Seg(text: "  (Enter to look it up)", style: TextStyle(fg: Muted))
+
+proc gotoRows(t: AskTui; room: int): seq[(Line, int)] =
+  ## The match rows above the prompt, each with its match's index (-1: the
+  ## "… more" row): `▶` and a highlight on the picked one, its id, status,
+  ## origin and title; at most `room` rows.
+  let f = t.goto.found
+  if not t.goto.open or t.goto.searched.len == 0 or f.matches.len == 0 or room <= 0: return
+  let w = t.h.cols
+  let more = f.total - f.matches.len
+  var shown = min(f.matches.len, min(GotoListMax, room))
+  if shown < f.matches.len or more > 0:
+    shown = min(shown, max(1, room - 1))
+  # Keep the picked one on screen.
+  let first = max(0, min(t.goto.sel - shown + 1, f.matches.len - shown))
+  for i in first ..< first + shown:
+    let m = f.matches[i]
+    let picked = i == t.goto.sel
+    let bg = if picked: FocusBg else: ""
+    var l: Line = @[Seg(text: (if picked: " ▶ " else: "   "), style: TextStyle(fg: Accent, bold: true, bg: bg)),
+                    Seg(text: m.id, style: TextStyle(fg: "bright_white", bold: picked, bg: bg)),
+                    Seg(text: "  " & m.status, style: TextStyle(fg: (case m.status
+                                                                      of "pending", "held": "bright_green"
+                                                                      of "answered": "green"
+                                                                      else: "yellow"), bg: bg))]
+    if m.originLabel.len > 0:
+      l.add Seg(text: "  From " & m.originLabel, style: TextStyle(fg: "cyan", bg: bg))
+    l.add Seg(text: "  " & m.title, style: TextStyle(fg: (if picked: "bright_white" else: "white"), bg: bg))
+    let used = lineWidth(l)
+    if used < w and picked: l.add Seg(text: spaces(w - used), style: TextStyle(bg: bg))
+    result.add (l, i)
+  let rest = f.matches.len - (first + shown) + more
+  if rest > 0 and result.len < room:
+    result.add (plainLine("   … " & $rest & " more: type more of the id", TextStyle(fg: Muted)), -1)
+
 proc paint*(t: AskTui) =
   ## Rebuild the tree for the current state and flush it through the
   ## harness (compositor diff → driver bytes).
@@ -1676,17 +1779,21 @@ proc paint*(t: AskTui) =
   if t.showsError:
     r.appendChild(root, rowNode(r, t.errorLine(top), w))
     inc top
-  if t.lock != nil and t.lock.banner.len > 0:
-    r.appendChild(root, rowNode(r, t.lock.banner, w))
+  let lk = t.recordLock
+  if lk != nil and lk.banner.len > 0:
+    r.appendChild(root, rowNode(r, lk.banner, w))
     inc top
   t.bodyTop = top
   t.bodyHeight = max(1, t.h.rows - top - 2)   # the status row and the key help below
+  # The Go to prompt's matches take rows above the prompt (FHA-AREQ26).
+  let gotoList = t.gotoRows(max(0, t.bodyHeight - 3))
+  t.bodyHeight = max(1, t.bodyHeight - gotoList.len)
   t.shown.setLen(0)
   t.listRows.setLen(0)
   var slices: seq[GraphicSlice] = @[]
   let v = t.currentView
   var used = 0
-  let cq = t.core.currentQuestion
+  let cq = t.shownQuestion
   if t.filesOpen and (cq == nil or cq.files.len == 0):
     t.filesOpen = false
   elif t.filesOpen and cq.id != t.fileQid:
@@ -1696,8 +1803,8 @@ proc paint*(t: AskTui) =
       if used >= t.bodyHeight: break
       r.appendChild(root, rowNode(r, l, w))
       inc used
-  elif v == nil and t.lock != nil:
-    for l in t.lock.lead:
+  elif v == nil and lk != nil:
+    for l in lk.lead:
       if used >= t.bodyHeight: break
       r.appendChild(root, rowNode(r, l, w))
       inc used
@@ -1768,7 +1875,10 @@ proc paint*(t: AskTui) =
   while used < t.bodyHeight:
     r.appendChild(root, rowNode(r, @[], w))
     inc used
-  r.appendChild(root, rowNode(r, t.statusLine, w))
+  for i, (l, m) in gotoList:
+    if m >= 0: t.hits.add Hit(row: top + used + i, col0: 0, col1: w, action: haGotoMatch, arg: m)
+    r.appendChild(root, rowNode(r, l, w))
+  r.appendChild(root, rowNode(r, (if t.goto.open: t.gotoLine else: t.statusLine), w))
   r.appendChild(root, rowNode(r, t.helpLine, w))
   # Pixel tiers draw over blank cells: when what is on screen moved, the
   # cells are all written again (erasing the old pictures) and the visible
@@ -1915,9 +2025,10 @@ proc caretCol*(t: AskTui): int =
 
 proc submitCurrent*(t: AskTui; submitter = -1): SubmitResult =
   ## Collect the current question's values and hold them (Undo Send).
-  if t.lock != nil and t.lock.readOnly:
-    t.message = t.lock.readOnlyWhy
-    return SubmitResult(status: ssBadValues, message: t.lock.readOnlyWhy)
+  let lk = t.recordLock
+  if lk != nil and lk.readOnly:
+    t.message = lk.readOnlyWhy
+    return SubmitResult(status: ssBadValues, message: lk.readOnlyWhy)
   let v = t.currentView
   if v == nil: return SubmitResult(status: ssUnknownQuestion, message: "no question")
   if v.shownHeld:
@@ -1983,7 +2094,7 @@ proc moveFocus(t: AskTui; delta: int; entering = 0) =
   else: discard
 
 proc undoAction(t: AskTui; current: bool) =
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   let target = if current and q != nil and t.core.isHeld(q.id): q.id else: ""
   if current and target.len == 0: return
   let h = t.core.undo(target)
@@ -2033,32 +2144,166 @@ proc textFocused(t: AskTui): bool =
 proc setPriority*(t: AskTui; level: string): PriorityResult =
   ## Set the priority of the session of the question on screen; it stays
   ## on screen.
-  if t.lock != nil and t.lock.readOnly:
-    t.message = t.lock.readOnlyWhy
-    return PriorityResult(status: psUnknownQuestion, message: t.lock.readOnlyWhy)
-  let q = t.core.currentQuestion
+  let lk = t.recordLock
+  if lk != nil and lk.readOnly:
+    t.message = lk.readOnlyWhy
+    return PriorityResult(status: psUnknownQuestion, message: lk.readOnlyWhy)
+  let q = t.shownQuestion
   if q == nil: return PriorityResult(status: psUnknownQuestion, message: "no question")
   result = t.core.setSessionPriority(q.id, level, sfTui)
   if result.status != psOk: t.message = result.message
 
-proc doHit(t: AskTui; a: HitAction) =
+# ----------------------------------------------------------------------------
+# Go to (FHA-AREQ26)
+# ----------------------------------------------------------------------------
+
+const MaxGotoText = 512
+
+proc leavePeek*(t: AskTui) =
+  ## Back from a question Go to showed read-only to the current one.
+  if t.peek.len == 0: return
+  t.views.del t.peek
+  if t.filesOpen and t.fileQid == t.peek: t.filesOpen = false
+  t.peek = ""
+  t.peekQ = nil
+  t.peekLock = nil
+  t.peekRecord = nil
+  t.paintedVersion = -1
+
+proc showPeek(t: AskTui; id: string): bool =
+  ## Show `id`, which is not pending, read-only: its state's banner, the
+  ## recorded answer and its page (`record_card`). False when it is not
+  ## a question in any state.
+  let l = lookupQuestion(t.core.store, id, t.core)
+  if l.status in {lsNotFound, lsPending}: return false
+  let rec = l.recordJson(t.core.store, t.core)
+  let rv = recordView(rec, t.h.cols, hasPage = l.question != nil)
+  t.leavePeek()
+  t.views.del id
+  t.peek = id
+  t.peekQ = l.question
+  t.peekRecord = rec
+  t.peekLock = ClientLock(id: id, banner: rv.banner, lead: rv.lead, readOnly: true,
+                          readOnlyWhy: rv.why, values: rv.values)
+  t.paintedVersion = -1
+  true
+
+proc closeGoto*(t: AskTui) =
+  t.goto = GotoPrompt()
+  t.paintedVersion = -1
+
+proc openGoto*(t: AskTui) =
+  ## `Ctrl+K` / `/`: the empty Go to prompt.
+  t.goto = GotoPrompt(open: true)
+  t.paintedVersion = -1
+
+proc gotoJump*(t: AskTui; id: string): bool =
+  ## Show question `id` and close the prompt: a pending one becomes the
+  ## current question (the one it replaces onto the visit history), any
+  ## other is shown read-only. Nothing else moves.
+  t.closeGoto()
+  if t.core.find(id) != nil:
+    t.leavePeek()
+    if id != t.core.current: discard t.core.select(id)
+    return true
+  if t.showPeek(id): return true
+  t.message = "No question " & id & "."
+  false
+
+proc gotoSearch(t: AskTui) =
+  ## The matches of what is typed now.
+  t.goto.found = resolveQuestionId(t.core.store, t.goto.text, t.core, addr t.gotoCache)
+  t.goto.searched = t.goto.text
+  t.goto.sel = 0
+
+proc gotoTyped(t: AskTui) =
+  ## The text changed: the matches follow it from `GotoLiveChars` characters.
+  t.goto.error = ""
+  t.paintedVersion = -1
+  if idQuery(t.goto.text).query.len >= GotoLiveChars: t.gotoSearch()
+  else:
+    t.goto.found = ResolveResult()
+    t.goto.searched = ""
+    t.goto.sel = 0
+
+proc gotoSubmit*(t: AskTui) =
+  ## Enter on the prompt: one match (or a whole id) goes there; several go
+  ## to the highlighted one once they are listed (listed first when they
+  ## were not); none, or text that is not an id, is said on the prompt and
+  ## nothing moves.
+  let text = t.goto.text
+  if text.strip.len == 0:
+    t.closeGoto()
+    return
+  t.paintedVersion = -1
+  let listed = t.goto.searched == text and t.goto.found.matches.len > 1
+  if t.goto.searched != text: t.gotoSearch()
+  let f = t.goto.found
+  if not f.valid:
+    t.goto.error = "Not a question id: " & text.strip
+    return
+  if f.matches.len == 0:
+    t.goto.error = "No question matches: " & f.query
+    return
+  if f.exact or f.matches.len == 1:
+    discard t.gotoJump(f.matches[0].id)
+  elif listed:
+    discard t.gotoJump(f.matches[max(0, min(t.goto.sel, f.matches.high))].id)
+  else:
+    t.goto.error = ""
+
+proc gotoKey(t: AskTui; ev: TerminalEvent) =
+  ## A key while the prompt is open: it takes every key but Ctrl+Q / Ctrl+C.
+  let n = t.goto.found.matches.len
+  t.paintedVersion = -1
+  if ev.isKey("escape") or ev.isKey("k", {modCtrl}):
+    t.closeGoto()
+  elif ev.isEnter:
+    t.gotoSubmit()
+  elif ev.isKey("down") or ev.isTab:
+    if n > 0: t.goto.sel = (t.goto.sel + 1) mod n
+  elif ev.isKey("up") or ev.isBackTab:
+    if n > 0: t.goto.sel = (t.goto.sel + n - 1) mod n
+  elif ev.isKey("backspace"):
+    var s = t.goto.text
+    while s.len > 0 and (ord(s[^1]) and 0xC0) == 0x80: s.setLen(s.len - 1)
+    if s.len > 0: s.setLen(s.len - 1)
+    t.goto.text = s
+    t.gotoTyped()
+  elif ev.isKey("u", {modCtrl}):
+    t.goto.text = ""
+    t.gotoTyped()
+  elif ev.kind == ekKey and ev.key.modifiers * {modCtrl, modAlt} == {} and
+       ev.key.rune >= 0x20 and ev.key.rune != 0x7f and t.goto.text.len < MaxGotoText:
+    t.goto.text.add $Rune(int32(ev.key.rune))
+    t.gotoTyped()
+
+proc doHit(t: AskTui; a: HitAction; arg = 0) =
   case a
-  of haPrev: t.core.prev()
-  of haNext: t.core.next()
+  of haPrev:
+    if t.peek.len > 0: t.leavePeek() else: t.core.prev()
+  of haNext:
+    t.leavePeek()
+    t.core.next()
+  of haGotoMatch:
+    if arg >= 0 and arg < t.goto.found.matches.len: discard t.gotoJump(t.goto.found.matches[arg].id)
   of haCancelSend: t.undoAction(true)
   of haDismissError: t.dismissError()
   of haFiles: t.toggleFiles()
   of haFilePrev: t.stepFile(-1)
   of haFileNext: t.stepFile(1)
   of haFileClose: t.closeFiles()
-  of haBlocking: t.goToBlocking()
+  of haBlocking:
+    t.leavePeek()
+    t.goToBlocking()
 
 proc sendMessage*(t: AskTui): CommentResult =
   ## Send the comment field as a message to the asker, without answering:
   ## the question stays pending and the rest of the form is untouched.
-  if t.lock != nil and t.lock.readOnly:
-    t.message = t.lock.readOnlyWhy
-    return CommentResult(message: t.lock.readOnlyWhy)
+  let lk = t.recordLock
+  if lk != nil and lk.readOnly:
+    t.message = lk.readOnlyWhy
+    return CommentResult(message: lk.readOnlyWhy)
   let v = t.currentView
   if v == nil: return CommentResult(message: "no question")
   if v.blocking:
@@ -2083,7 +2328,7 @@ proc sendMessage*(t: AskTui): CommentResult =
 
 proc viewerKey(t: AskTui; ev: TerminalEvent): bool =
   ## Keys of the open viewer; false for keys it leaves to the app.
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q == nil or q.files.len == 0:
     t.filesOpen = false
     return false
@@ -2231,7 +2476,7 @@ proc syncMedia*(t: AskTui) =
   ## one that ended by itself is forgotten.
   let p = t.playing
   if p.pid <= 0: return
-  let cq = t.core.currentQuestion
+  let cq = t.shownQuestion
   if cq == nil or cq.id != p.qid:
     discard t.stopMedia()
     t.mediaNote = "Stopped playback (another question)"
@@ -2251,7 +2496,7 @@ proc shutdownMedia*(t: AskTui) =
   if t.caps.video != nil and t.caps.video.teardown != nil: t.caps.video.teardown()
 
 proc mediaAct*(t: AskTui; f: Field; a: MediaAction) =
-  let q = t.core.currentQuestion
+  let q = t.shownQuestion
   if q == nil: return
   t.message = ""
   case a
@@ -2478,6 +2723,17 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
     let digitLevel = ev.priorityLevel({})
     if ev.isKey("q", {modCtrl}) or ev.isKey("c", {modCtrl}):
       t.quitRequested = true
+    elif t.goto.open:
+      t.gotoKey(ev)
+    elif ev.isKey("k", {modCtrl}) and t.lock != nil:
+      t.message = "This pane shows " & t.lock.id & " only; Go to is in the questions app."
+    elif t.lock == nil and (ev.isKey("k", {modCtrl}) or ev.isKey("/") and not t.textFocused):
+      t.openGoto()
+    elif t.peek.len > 0 and (ev.isKey("escape") or ev.isKey("p", {modCtrl}) or ev.isKey("left", {modAlt})):
+      t.leavePeek()
+    elif t.peek.len > 0 and (ev.isKey("n", {modCtrl}) or ev.isKey("right", {modAlt})):
+      t.leavePeek()
+      t.core.next()
     elif t.lock != nil and ev.isKey("q") and not t.textFocused:
       # A client pane closes on `q` too, outside a text field.
       t.quitRequested = true
@@ -2506,6 +2762,7 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
     elif ev.isKey("f", {modCtrl}):
       t.toggleFiles()
     elif ev.isKey("g", {modCtrl}) and t.lock == nil:
+      t.leavePeek()
       t.goToBlocking()
     elif ev.isKey("o", {modCtrl}):
       discard t.sendMessage()
@@ -2541,7 +2798,7 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
     let col = ev.mouse.col
     for hit in t.hits:
       if hit.row == row and col >= hit.col0 and col < hit.col1:
-        t.doHit(hit.action)
+        t.doHit(hit.action, hit.arg)
         return
     if t.filesOpen:
       if t.listCols > 0 and col < t.listCols:
@@ -2567,6 +2824,12 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
       t.scrollBy(delta, keepFocus = false)
   of ekResize:
     t.pendingOutput.add t.resizeTo(ev.resize.cols, ev.resize.rows)
+    if t.peek.len > 0: discard t.showPeek(t.peek)   # the banner and card to the new width
+  of ekPaste:
+    if t.goto.open:
+      for ch in ev.paste.text.runes:
+        if ord(ch) >= 0x20 and ord(ch) != 0x7f and t.goto.text.len < MaxGotoText: t.goto.text.add $ch
+      t.gotoTyped()
   else: discard
 
 proc keyEvent*(name: string; mods: set[Modifier] = {}): TerminalEvent =

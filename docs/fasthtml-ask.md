@@ -61,12 +61,17 @@ rendered below them.
 
 ```sh
 fasthtml-ask client --question q-20261218T050000-aaaaaa [--dir DIR | --url URL] [--graphics MODE]
+fasthtml-ask client aaaaaa
 ```
 
 shows one question in this terminal beside the running app, locked to it. It
 finds the app through `DIR/url` (or `--url`, the printed URL with its token)
 and never moves anything else: the app's own terminal and every browser tab
-keep their question.
+keep their question. The question can be named by its id, its URL, or any part
+of its id that only it has (`aaaaaa`, case does not matter; see
+[Going to a question](#going-to-a-question)). When several questions share
+that part, the command lists them on stderr, one id per line with its state
+and title, and exits with status 2.
 
 - **Pending**: answered as in the app's terminal — Send (held for the undo
   window, with **Cancel send** on the question: `u`), messages (`Ctrl+O`),
@@ -82,6 +87,27 @@ keep their question.
 - When the app is not running or not reachable, it reads `DIR` itself,
   read-only, says "OFFLINE", and connects as soon as the app is back.
 - `q` (outside a text field) or `Ctrl+Q` closes it; the app keeps running.
+
+### Going to a question
+
+Question ids are long (`q-20261218T115459-2230a1`); any part of one that only
+that question has is enough to open it — usually the last six characters,
+`2230a1`. Case does not matter, and a whole id, a URL naming one or a pasted
+id in quotes or backticks works too. Every state is searched: pending and held
+questions, answered, withdrawn and triage ones.
+
+- **Terminal**: `Ctrl+K`, or `/` when the focus is not in a text field, opens
+  `Go to id:` on the status row. From three characters the matching
+  questions are listed above it (id, state, where it comes from, title),
+  pending ones first; `↑` / `↓` pick one, `Enter` goes there, `Esc` cancels.
+  A pending question becomes the one on screen (`Ctrl+P` goes back); an
+  answered, withdrawn or triage question is shown read-only — its banner, the
+  recorded answer and its page — until `Esc`. A part no question has says
+  "No question matches: …" and nothing moves.
+- **Browser**: the **Go to** box (see [The web surface](#the-web-surface)).
+- **`fasthtml-ask client <part>`**: see above.
+
+All three ask the same question of the app: `GET /api/questions/resolve?q=`.
 
 ### Where a question comes from
 
@@ -228,6 +254,7 @@ button) sends it alone as a message.
 | `Ctrl+E` | Dismiss the error shown under the title |
 | `Ctrl+O` | Send the comment field as a message, without answering |
 | `Ctrl+F` | Open or close the referenced-files viewer |
+| `Ctrl+K`, or `/` outside a text field | Go to a question by any part of its id ([Going to a question](#going-to-a-question)) |
 | `u` | On a question whose answer is being sent: cancel that send |
 | `Tab` / `Shift+Tab` | Next / previous field (a radio group or a multi-select is one stop), the page's file links, then `[Files (N)]` |
 | `↑` / `↓` | Previous / next field; inside a radio group, a multi-select or an open select, the previous / next option |
@@ -747,10 +774,17 @@ shows the recorded answer, the question's page read-only with the recorded
 values and its referenced files, and offers **Next pending question**; a
 question the same tab sent moves it on by itself.
 
-**Go to a question.** The box in the top bar ("Go to q-...") takes an id, or a
-URL or text naming one (`?q=<id>`, `/question/<id>`, a `q-…` id anywhere;
-quotes and backticks around a paste are dropped). Enter or **Go** takes this
-tab there; nothing else moves. Text that names no id is refused in red.
+**Go to a question.** The box in the top bar ("Go to id (e.g. 2230a1)") takes
+any part of an id (`2230a1`), a whole id, or a URL or text naming one
+(`?q=<id>`, `/question/<id>`, a `q-…` id anywhere; quotes and backticks around
+a paste are dropped). Enter or **Go** takes this tab to the one question it
+names, pending or not (`?q=` then holds its whole id, and **Prev** comes back);
+nothing else moves. From three typed characters the matching questions are
+listed below the box — id, state, where it comes from, title — and when
+several match, Enter opens that list with the first picked: `↑` / `↓` and
+Enter, or a click or a tap on a row, go to one; `Esc` closes it. A part no
+question has reads "No question matches: …" in red, text that is not an id
+"Not a question id: …", and the tab stays where it is.
 
 **One connection for all tabs.** A browser opens few connections to one
 server (six for HTTP/1.1), so the tabs of one browser share one live event
@@ -768,6 +802,7 @@ closes another takes over. Open as many tabs as you like.
 | `GET /q/<id>/` and `/q/<id>/<file>` | A question's page and its files |
 | `GET /q/<id>/files/<name>` | A referenced file, as nosniff plain text |
 | `GET /api/questions/<id>` | The question as `current` carries it; 404 with `status` `answered` (and `answered_at`), `withdrawn` or `unknown` when it is not pending |
+| `GET /api/questions/resolve?q=<text>` | The questions any part of an id names, in every state: `{"query", "exact", "total_matches", "matches": [{"id", "status", "title", "origin_label", "created_at", "updated_at", "effective_priority"}]}` — a whole id (any case) is the one match with `exact: true`; otherwise pending and held first (by priority, then newest), then the rest newest first, at most 20; 400 for an empty query or characters outside `[A-Za-z0-9._-]`. Moves nothing |
 | `POST /api/comment` | `{"id", "text"}`: message the asker |
 | `POST /api/questions/<id>/answer` | Hold an answer (202), see below |
 | `POST /api/questions/<id>/undo` | Cancel that question's held answer (`{"tab": true}`: without moving the terminal) |
@@ -819,7 +854,8 @@ so iOS does not zoom in when you tap one. The comment box and its button stay
 above the browser's toolbar and the home indicator. A question with files
 shows full width with a **Files (N)** button in the top bar; tapping it opens
 the files over the whole screen, with **× Close** to go back, and moving to
-another question closes them. On a desktop (wider than 768 px) nothing
+another question closes them. The Go to box's list of matches spans the
+screen's width with rows a finger can hit. On a desktop (wider than 768 px) nothing
 changes. To reach the app from a phone, serve its URL over HTTPS, for example
 through a tunnel; the app itself only listens on the address `--host` gives.
 
@@ -855,8 +891,8 @@ terminal, terminal mouse-and-keyboard, HTTP, referenced-files,
 messages/edit, restart-handoff, priority, tabs and question URLs, Undo
 without a button, errors, author-form, empty-choice, terminal-graphics,
 client-pane (`GET /api/question/<id>` and `fasthtml-ask client`),
-event-stream tick, originating-session, media / SVG add-on and no-add-on
-client suites
+event-stream tick, originating-session, go-to-by-partial-id, media / SVG
+add-on and no-add-on client suites
 (`tests/test_fasthtml_*.nim`).
 `tests/real_terminal/test_real_fasthtml_ask_client.nim` runs `fasthtml-ask
 client` in a real pty beside the running app. `just

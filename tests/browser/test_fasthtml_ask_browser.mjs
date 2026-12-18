@@ -211,6 +211,25 @@
 //   "the pill on top, the whole width" fails (the pill keeps its desktop
 //   width beside the title).
 //
+// FHA-M21 (a thirteenth app; FHA-AREQ26), 1000x760 then a 390x844 phone: any
+// part of an id in the Go to box. `2230a1` + Enter goes straight to
+// q-…-2230a1 (pending, interactive; ?q= the whole id; Prev back to where the
+// tab was), a unique part of an answered or a withdrawn id to its banner; a
+// part three questions share lists them live below the box (id, status pill,
+// origin, title) once three characters are typed, ↓ ↓ Enter goes to the
+// second, Enter before the list opens it with the first picked, a click on a
+// row goes to it, Esc closes it; `zzzzzz` says "No question matches: zzzzzz"
+// with the box outlined and the tab where it was; `../secret` is "Not a
+// question id"; the server's own answers (200 / 400). On the phone, by taps:
+// the same jumps, the picker's rows at least 44 px tall inside the screen,
+// no sideways scrolling with it open, a tapped row going there.
+// falsifying_mutation: in shell.html make goTo() adopt the parsed token
+//   directly (the FHA-M15 strict-id behaviour, no api/questions/resolve) —
+//   "2230a1 + Enter goes to q-…-2230a1" times out (QUESTION NOT FOUND: 2230a1).
+// falsifying_mutation: in shell.html keep the picker hidden (showGotoList
+//   never clears `hidden`) — "the picker lists the three" times out, on the
+//   desktop and the phone.
+//
 // The CDP client: a tab whose renderer is killed (chrome://kill) fails the call waiting on it
 // at once (not after its 30 s deadline), while another tab's call in flight
 // is answered.
@@ -225,7 +244,7 @@
 // SKIP line where none can be made.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, cpSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { createServer } from "node:net";
@@ -1205,7 +1224,7 @@ try {
   await open(url7, G1, tab7);
   await shows("Golf one", tab7);
   const current7 = (await state7Of()).current.id;
-  assert.equal(await evaluate(`document.getElementById('goto-id').placeholder`, tab7), "Go to q-...");
+  assert.equal(await evaluate(`document.getElementById('goto-id').placeholder`, tab7), "Go to id (e.g. 2230a1)");
   // A pending id, with the whitespace and backticks of a paste: interactive.
   await goto7("  `" + G2 + "`  ");
   await shows("Golf two", tab7);
@@ -1973,6 +1992,225 @@ try {
   }
   ok("FHA-M20: on a 390x844 phone the pill is on top of the bar, the whole width, wrapped, with no sideways scroll");
   await stopApp(a12);
+
+  // --- FHA-M21 (FHA-AREQ26): any part of an id in the Go to box ------------
+  const state13 = join(root, "state13");
+  const q13 = (id, title, at, sub = "queue", extra = {}) => {
+    const dir = join(state13, sub, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "custom_form", created_at: at,
+      html_entry: "index.html", asker: "host-j:window-" + id.slice(-3), ...extra }));
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>" + title + "</h1><form class=ah-stack>" +
+      "<label for=n>Note</label><input id=n type=text name=note value=''>" +
+      "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  };
+  const J1 = "q-20261218T115459-2230a1", JA = "q-20261217T090000-5e1f2a", JW = "q-20261216T080000-9c0d3b";
+  const S1 = "q-20261218T120000-abc111", S2 = "q-20261218T120100-abc222", S3 = "q-20261215T070000-abc333";
+  q13(J1, "Jump pending", "2026-12-18T11:54:59Z");
+  q13(S1, "Shared one", "2026-12-18T12:00:00Z");
+  q13(S2, "Shared two", "2026-12-18T12:01:00Z");
+  q13(JA, "Jump answered", "2026-12-17T09:00:00Z");
+  q13(S3, "Shared three", "2026-12-15T07:00:00Z");
+  mkdirSync(join(state13, "answers"), { recursive: true });
+  for (const id of [JA, S3])
+    writeFileSync(join(state13, "answers", id + ".json"), JSON.stringify({ id, answered_at: "2026-12-18T08:05:00.000Z",
+      surface: "tui", response: { note: "done" }, values: { note: "done" }, comment: "", revision: 1 }));
+  q13(JW, "Jump withdrawn", "2026-12-16T08:00:00Z", "withdrawn");
+  // Vacuity guard: five questions across queue/, answers/ and withdrawn/; 2230a1 in one id, abc in three.
+  const ids13 = [...readdirSync(join(state13, "queue")), ...readdirSync(join(state13, "withdrawn"))];
+  assert.equal(ids13.length, 6);
+  assert.equal(readdirSync(join(state13, "answers")).length, 2);
+  assert.equal(ids13.filter((i) => i.includes("2230a1")).length, 1);
+  assert.equal(ids13.filter((i) => i.includes("abc")).length, 3);
+  const a13 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state13,
+    "--undo-window-secs", "30"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a13);
+  const url13 = await firstLine(a13.stdout, /(http:\/\/\S+)/, 10000);
+  const tab13 = await newTab();
+  await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false }, tab13);
+  const shows13 = (title) => waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title)} &&
+    ${FD} && ${FD}.querySelector('h1') && ${FD}.querySelector('h1').textContent === ${JSON.stringify(title)}`,
+    "the tab shows " + title, 8000, tab13);
+  const key13 = async (key, code, vk) => {
+    await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code, windowsVirtualKeyCode: vk }, tab13);
+    if (key === "Enter") await send("Input.dispatchKeyEvent", { type: "char", key, code, text: "\r", windowsVirtualKeyCode: vk }, tab13);
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk }, tab13);
+  };
+  const typeGoto13 = async (text) => {
+    await evaluate(`(() => { const b = document.getElementById('goto-id'); b.focus(); b.value = ''; return true; })()`, tab13);
+    await send("Input.insertText", { text }, tab13);
+  };
+  const view13 = () => evaluate(`(() => { const l = document.getElementById('goto-list'), b = document.getElementById('goto-id');
+    const rows = Array.from(l.querySelectorAll('.gm')).map((r) => { const c = r.getBoundingClientRect();
+      return { id: r.getAttribute('data-id'), text: r.textContent, sel: r.classList.contains('sel'), h: c.height,
+        left: c.left, right: c.right, top: c.top, bottom: c.bottom,
+        st: r.querySelector('.gm-st') && r.querySelector('.gm-st').textContent,
+        origin: r.querySelector('.gm-o') && r.querySelector('.gm-o').textContent,
+        title: r.querySelector('.gm-t') && r.querySelector('.gm-t').textContent }; });
+    const lr = l.getBoundingClientRect(), br = b.getBoundingClientRect();
+    return { open: !l.hidden && lr.height > 0, rows, listLeft: lr.left, listRight: lr.right, listTop: lr.top,
+      boxBottom: br.bottom, expanded: b.getAttribute('aria-expanded'),
+      title: document.getElementById('title').textContent, search: location.search,
+      notice: document.getElementById('notice').textContent, noticeClass: document.getElementById('notice').className,
+      bad: b.classList.contains('bad'), banner: document.getElementById('record-banner').className,
+      vw: window.innerWidth, sw: document.documentElement.scrollWidth }; })()`, tab13);
+  const listShows13 = (n) => waitFor(`!document.getElementById('goto-list').hidden &&
+    document.getElementById('goto-list').querySelectorAll('.gm').length === ${n}`, "the picker lists the " + n, 8000, tab13);
+  const current13 = async () => (await (await fetch(url13 + "api/state")).json()).current.id;
+
+  await send("Page.navigate", { url: url13 + "?q=" + S1 }, tab13);
+  await shows13("Shared one");
+  const terminal13 = await current13();
+  assert.equal(await evaluate(`document.getElementById('goto-id').placeholder`, tab13), "Go to id (e.g. 2230a1)");
+  // A unique suffix of a pending question, Enter: straight there, interactive.
+  await typeGoto13("2230a1");
+  await key13("Enter", "Enter", 13);
+  await shows13("Jump pending");
+  let V13 = await view13();
+  assert.equal(V13.search, "?q=" + J1);
+  assert.equal(V13.banner.includes("on"), false);
+  assert.equal(V13.open, false);
+  assert.equal(await evaluate(`${FD}.querySelector('[data-ah-submit]').disabled`, tab13), false);
+  assert.equal(await current13(), terminal13);
+  // The question it replaced went onto the tab's history: Prev goes back to it.
+  await evaluate(`(document.getElementById('prev').click(), true)`, tab13);
+  await shows13("Shared one");
+  ok("FHA-M21: 2230a1 + Enter goes to q-…-2230a1 (pending, interactive, ?q= the whole id); Prev back; nothing else moves");
+
+  // Unique parts of an answered and a withdrawn id: their read-only views.
+  await typeGoto13("5E1F2A");
+  await key13("Enter", "Enter", 13);
+  await waitFor(`document.getElementById('record-banner').classList.contains('answered') &&
+    document.getElementById('title').textContent === 'Jump answered'`, "the answered question by part of its id", 8000, tab13);
+  assert.equal((await view13()).search, "?q=" + JA);
+  await typeGoto13("9c0d3b");
+  await evaluate(`(document.getElementById('goto-go').click(), true)`, tab13);
+  await waitFor(`document.getElementById('record-banner').classList.contains('withdrawn') &&
+    document.getElementById('title').textContent === 'Jump withdrawn'`, "the withdrawn question by part of its id", 8000, tab13);
+  assert.equal((await view13()).search, "?q=" + JW);
+  ok("FHA-M21: a unique part of an answered id and of a withdrawn id opens its read-only view (5E1F2A, 9c0d3b)");
+
+  // A part three share: listed live, ↓ ↓ Enter goes to the second.
+  await typeGoto13("abc");
+  await listShows13(3);
+  V13 = await view13();
+  assert.deepEqual(V13.rows.map((r) => r.id), [S2, S1, S3]);       // pending newest first, then the answered one
+  assert.deepEqual(V13.rows.map((r) => r.st), ["pending", "pending", "answered"]);
+  assert.deepEqual(V13.rows.map((r) => r.title), ["Shared two", "Shared one", "Shared three"]);
+  assert.equal(V13.rows[0].origin, "From host-j:window-222");
+  assert.ok(V13.rows.every((r) => !r.sel) && V13.expanded === "true", JSON.stringify(V13));
+  assert.ok(V13.listTop >= V13.boxBottom - 1 && V13.listLeft >= 0 && V13.listRight <= V13.vw, "below the box: " + JSON.stringify(V13));
+  assert.equal(V13.title, "Jump withdrawn");                         // listing moves nothing
+  await key13("ArrowDown", "ArrowDown", 40);
+  await key13("ArrowDown", "ArrowDown", 40);
+  V13 = await view13();
+  assert.deepEqual(V13.rows.map((r) => r.sel), [false, true, false]);
+  await key13("Enter", "Enter", 13);
+  await shows13("Shared one");
+  V13 = await view13();
+  assert.equal(V13.search, "?q=" + S1);
+  assert.equal(V13.open, false);
+  ok("FHA-M21: a part three questions share lists them live below the box (id, status, origin, title); ↓ ↓ Enter goes to the second");
+
+  // Enter before the list is there: the picker opens, the first picked; a click goes.
+  await typeGoto13("abc");
+  await key13("Enter", "Enter", 13);
+  await listShows13(3);
+  V13 = await view13();
+  assert.equal(V13.rows[0].sel, true);
+  assert.equal(V13.title, "Shared one");
+  assert.match(V13.notice, /^3 questions match abc/);
+  const c13 = await evaluate(`(() => { const r = document.querySelector('#goto-list .gm[data-id="${S3}"]').getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y);
+    return { x, y, hit: !!hit && !!hit.closest('.gm') && hit.closest('.gm').getAttribute('data-id') }; })()`, tab13);
+  assert.equal(c13.hit, S3, "the row is what is drawn there");
+  for (const type of ["mousePressed", "mouseReleased"])
+    await send("Input.dispatchMouseEvent", { type, x: c13.x, y: c13.y, button: "left", clickCount: 1 }, tab13);
+  await waitFor(`document.getElementById('record-banner').classList.contains('answered') &&
+    document.getElementById('title').textContent === 'Shared three'`, "a click on the answered row", 8000, tab13);
+  assert.equal((await view13()).search, "?q=" + S3);
+  // Esc closes it, nothing moves.
+  await typeGoto13("abc");
+  await listShows13(3);
+  await key13("Escape", "Escape", 27);
+  V13 = await view13();
+  assert.equal(V13.open, false);
+  assert.equal(V13.title, "Shared three");
+  ok("FHA-M21: Enter on a shared part opens the picker with the first picked; a click on a row goes there; Esc closes it");
+
+  // Negative control: nothing matches; not an id.
+  const before13 = await view13();
+  await typeGoto13("zzzzzz");
+  await key13("Enter", "Enter", 13);
+  await waitFor(`document.getElementById('notice').textContent === 'No question matches: zzzzzz'`, "No question matches", 8000, tab13);
+  V13 = await view13();
+  assert.equal(V13.noticeClass, "error");
+  assert.equal(V13.bad, true);
+  assert.equal(V13.search, before13.search);
+  assert.equal(V13.title, before13.title);
+  await typeGoto13("../secret");
+  await key13("Enter", "Enter", 13);
+  V13 = await view13();
+  assert.match(V13.notice, /^Not a question id: \.\.\/secret/);
+  assert.equal(V13.search, before13.search);
+  assert.equal((await fetch(url13 + "api/questions/resolve?q=2230a1")).status, 200);
+  assert.equal((await fetch(url13 + "api/questions/resolve?q=..%2Fsecret")).status, 400);
+  assert.equal(await current13(), terminal13);
+  ok("FHA-M21: zzzzzz says No question matches (box outlined), ../secret is not an id; the tab and the terminal stay");
+
+  // The phone: by taps.
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }, tab13);
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, tab13);
+  const tap13 = async (expr) => {
+    const c = await evaluate(`(() => { const el = (${expr}); if (!el) return null;
+      const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return { x, y, hit: hit === el || el.contains(hit) }; })()`, tab13);
+    assert.ok(c, "nothing to tap: " + expr);
+    assert.ok(c.hit, "something else is drawn over " + expr);
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: c.x, y: c.y }] }, tab13);
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, tab13);
+  };
+  const tapType13 = async (text) => {
+    await tap13(`document.getElementById('goto-id')`);
+    await evaluate(`(document.getElementById('goto-id').value = '', true)`, tab13);
+    await send("Input.insertText", { text }, tab13);
+  };
+  await send("Page.navigate", { url: url13 + "?q=" + S1 }, tab13);
+  await shows13("Shared one");
+  await tapType13("2230a1");
+  await tap13(`document.getElementById('goto-go')`);
+  await shows13("Jump pending");
+  assert.equal((await view13()).search, "?q=" + J1);
+  await tapType13("5e1f2a");
+  await tap13(`document.getElementById('goto-go')`);
+  await waitFor(`document.getElementById('record-banner').classList.contains('answered') &&
+    document.getElementById('title').textContent === 'Jump answered'`, "the answered one on the phone", 8000, tab13);
+  ok("FHA-M21: on a 390x844 phone, 2230a1 then 5e1f2a and Go (taps) go to the pending and the answered question");
+  await tapType13("abc");
+  await tap13(`document.getElementById('goto-go')`);
+  await listShows13(3);
+  await sleep(200);
+  V13 = await view13();
+  assert.equal(V13.vw, 390);
+  for (const r of V13.rows) {
+    assert.ok(r.h >= 44, "a 44 px row: " + JSON.stringify(r));
+    assert.ok(r.left >= 0 && r.right <= V13.vw, "inside the screen: " + JSON.stringify(r));
+  }
+  assert.ok(V13.listLeft >= 0 && V13.listRight <= V13.vw, "the picker inside the screen: " + JSON.stringify(V13));
+  assert.ok(V13.sw <= V13.vw, "no sideways scroll with the picker open: " + JSON.stringify(V13));
+  await tap13(`document.querySelector('#goto-list .gm[data-id="${S2}"]')`);
+  await shows13("Shared two");
+  V13 = await view13();
+  assert.equal(V13.search, "?q=" + S2);
+  assert.equal(V13.open, false);
+  assert.ok(V13.sw <= V13.vw, JSON.stringify(V13));
+  await tapType13("zzzzzz");
+  await tap13(`document.getElementById('goto-go')`);
+  await waitFor(`document.getElementById('notice').textContent === 'No question matches: zzzzzz'`, "No question matches on the phone", 8000, tab13);
+  assert.equal((await view13()).title, "Shared two");
+  ok("FHA-M21: on the phone the picker's rows are 44 px inside the screen, no sideways scroll; a tapped row goes there; zzzzzz stays");
+  await stopApp(a13);
 
   console.log(`${passed} passed`);
 } catch (e) {
