@@ -602,6 +602,8 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # the status row, clicks inside cards at any scroll offset, digit choices,
   # media mode (a TrueType font, as above).
   spec("test_fasthtml_ask_tui_ux"),
+  spec("test_fasthtml_ask_client"),
+  spec("test_fasthtml_ask_sse_tick"),
 ]
 
 proc justfileTestStems(justfile: string): seq[string] =

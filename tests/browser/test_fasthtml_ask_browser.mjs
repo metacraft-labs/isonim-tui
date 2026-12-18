@@ -118,6 +118,21 @@
 // falsifying_mutation: in shell.html ignore `choice_fields` (check `options`
 //   questions only) — "refused on a marked page" times out.
 //
+// FHA-M15 (a seventh and eighth app): the top bar's Go to box takes a pasted
+// id (backticks), a quoted whole URL and a /question/<id> URL; a pending id is
+// interactive, an answered one shows the ALREADY ANSWERED banner, the
+// Recorded Answer card and the page read-only with the recorded pick and its
+// file, a withdrawn one its banner and note, an unknown one QUESTION NOT
+// FOUND; text naming no id is an inline error. Nine tabs on one app all load
+// and update live over ONE event stream (exactly one leader); the leader tab
+// closed, another takes over; without Web Locks, eight tabs elect a leader by
+// heartbeat and all update live.
+// falsifying_mutation: in shell.html make startStream open a stream in every
+//   tab (`sse.mode = "own"; connect(); return;`) — the 7th tab's navigation
+//   never completes (CDP Page.navigate gets no answer): the hang this fixes.
+// falsifying_mutation: in shell.html make parseQuestionId take the text as
+//   it is — "the answered banner" times out for the pasted URL.
+//
 // The CDP client: a tab whose renderer is killed (chrome://kill) fails the call waiting on it
 // at once (not after its 30 s deadline), while another tab's call in flight
 // is answered.
@@ -846,7 +861,8 @@ try {
   // A third tab from a terminal link to an answered question.
   const tab3 = await newTab();
   await send("Page.navigate", { url: url4 + "question/q-400" }, tab3);
-  await waitFor(`document.getElementById('missing').classList.contains('on')`, "the already-answered banner", 8000, tab3);
+  await waitFor(`document.getElementById('missing').classList.contains('on') &&
+    document.getElementById('record-banner').classList.contains('answered')`, "the already-answered banner", 8000, tab3);
   const m = await evaluate(`({ search: location.search, text: document.getElementById('missing-text').textContent,
     t: document.getElementById('missing-title').textContent, title: document.getElementById('title').textContent,
     pos: document.getElementById('pos').textContent, frame: document.getElementById('frame').style.display,
@@ -857,7 +873,8 @@ try {
   assert.equal(m.title, "Old one");
   assert.equal(m.doc, "Old one — FastHTML Ask");
   assert.match(m.pos, /^—\/\d$/);
-  assert.equal(m.frame, "none");
+  // Since FHA-M15 the answered question's page is shown too, read-only.
+  assert.equal(m.frame, "block");
   await sleep(500);
   assert.equal(await evaluate(`location.search`, tab3), "?q=q-400");   // it did not jump away by itself
   await evaluate(`document.getElementById('missing-next').click(), true`, tab3);
@@ -1069,6 +1086,179 @@ try {
   assert.notEqual(await notice6(), EMPTY);
   ok("an unmarked custom_form page with every field empty is held, as before (negative control)");
   await stopApp(a6);
+
+  // --- FHA-M15: go to a question by id; a question that is not pending --
+  const state7 = join(root, "state7");
+  const q7 = (sub, id, title, at, extra = {}) => {
+    const dir = join(state7, sub, id);
+    mkdirSync(join(dir, "files"), { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "custom_form", created_at: at,
+      asker: "host-g:" + id, ah_session_id: "s-" + id, html_entry: "index.html",
+      referenced_files: [{ id: "f-plan", label: "docs/plan.md", src: "files/plan.md", lines: [2, 2] }], ...extra }));
+    writeFileSync(join(dir, "files", "plan.md"), "# Plan\nthe plan of " + id + "\n");
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>" + title + "</h1>" +
+      "<form class=ah-stack><fieldset data-ah-choice>" +
+      "<label><input type=radio name=answer value=rolling> Rolling</label>" +
+      "<label><input type=radio name=answer value=blue-green> Blue-green</label>" +
+      "<label for=other>Other</label><input id=other type=text name=answer_other></fieldset>" +
+      "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  };
+  const G1 = "q-20261218T050000-aaaaaa", G2 = "q-20261218T050100-bbbbbb";
+  const GA = "q-20261218T040000-cccccc", GW = "q-20261218T030000-dddddd", GX = "q-20991231T000000-ffffff";
+  q7("queue", G1, "Golf one", "2026-12-18T05:00:00Z");
+  q7("queue", G2, "Golf two", "2026-12-18T05:01:00Z");
+  q7("queue", GA, "Golf answered", "2026-12-18T04:00:00Z");
+  mkdirSync(join(state7, "answers"), { recursive: true });
+  writeFileSync(join(state7, "answers", GA + ".json"), JSON.stringify({ id: GA,
+    answered_at: "2026-12-18T03:26:00.000Z", surface: "tui",
+    response: { answer: "blue-green", answer_other: "after the freeze" },
+    values: { answer: "blue-green", answer_other: "after the freeze" }, comment: "ship it friday", revision: 1 }));
+  q7("withdrawn", GW, "Golf withdrawn", "2026-12-18T03:00:00Z");
+  writeFileSync(join(state7, "events.jsonl"), JSON.stringify({ ts: "2026-12-18T03:30:00Z", event: "question.withdrawn",
+    id: GW, detail: { note: "asked the wrong team" } }) + "\n");
+  const a7 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state7,
+    "--undo-window-secs", "30"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a7);
+  const url7 = await firstLine(a7.stdout, /(http:\/\/\S+)/, 10000);
+  const tab7 = await newTab();
+  const goto7 = (text) => evaluate(`(() => { const b = document.getElementById('goto-id'); b.value = ${JSON.stringify(text)};
+    document.getElementById('goto-go').click(); return true; })()`, tab7);
+  const state7Of = () => fetch(url7 + "api/state").then((r) => r.json());
+  await open(url7, G1, tab7);
+  await shows("Golf one", tab7);
+  const current7 = (await state7Of()).current.id;
+  assert.equal(await evaluate(`document.getElementById('goto-id').placeholder`, tab7), "Go to q-...");
+  // A pending id, with the whitespace and backticks of a paste: interactive.
+  await goto7("  `" + G2 + "`  ");
+  await shows("Golf two", tab7);
+  assert.equal(await evaluate(`location.search`, tab7), "?q=" + G2);
+  assert.equal(await evaluate(`document.getElementById('record-banner').classList.contains('on')`, tab7), false);
+  assert.equal(await evaluate(`${FD}.querySelector('[data-ah-submit]').disabled`, tab7), false);
+  assert.equal((await state7Of()).current.id, current7);
+  ok("FHA-M15: the top-bar box goes to a pending question (a pasted id in backticks), interactive; nothing else moves");
+
+  // A whole URL naming an answered question, in quotes.
+  await goto7('"' + url7 + "?q=" + GA + '"');
+  await waitFor(`document.getElementById('record-banner').classList.contains('answered')`, "the answered banner", 8000, tab7);
+  const rec = await evaluate(`({ banner: document.getElementById('record-banner').textContent,
+    card: document.getElementById('answer-card').textContent, search: location.search,
+    missing: document.getElementById('missing-text').textContent,
+    foot: getComputedStyle(document.getElementById('foot')).display })`, tab7);
+  assert.match(rec.banner, /^✓ ALREADY ANSWERED · .+ \(tui\)$/);
+  assert.match(rec.card, /Recorded Answer/);
+  assert.match(rec.card, /blue-green/);
+  assert.match(rec.card, /after the freeze/);
+  assert.match(rec.card, /ship it friday/);
+  assert.equal(rec.search, "?q=" + GA);
+  assert.match(rec.missing, /^This question was answered at .+\.$/);
+  assert.equal(rec.foot, "none");
+  // Its page, read-only, with the recorded pick; its files.
+  await waitFor(`${FD} && ${FD}.querySelector('h1') && ${FD}.querySelector('h1').textContent === 'Golf answered' &&
+    ${FD}.querySelector('input[value="blue-green"]').checked`, "the page with the recorded pick", 8000, tab7);
+  assert.equal(await evaluate(`${FD}.querySelector('[data-ah-submit]').disabled && ${FD}.querySelector('input[value=rolling]').disabled`, tab7), true);
+  assert.equal(await evaluate(`${FD}.getElementById('other').value`, tab7), "after the freeze");
+  await waitFor(`document.getElementById('files').classList.contains('on') &&
+    /the plan of ${GA}/.test(document.getElementById('file-view').textContent)`, "its referenced file", 8000, tab7);
+  assert.equal((await state7Of()).current.id, current7);
+  ok("FHA-M15: a pasted URL of an answered question: ALREADY ANSWERED, the recorded answer, its page read-only with the pick, its files");
+
+  await goto7(GW);
+  await waitFor(`document.getElementById('record-banner').classList.contains('withdrawn')`, "the withdrawn banner", 8000, tab7);
+  assert.match(await evaluate(`document.getElementById('record-banner').textContent`, tab7), /^⊘ WITHDRAWN/);
+  assert.match(await evaluate(`document.getElementById('answer-card').textContent`, tab7), /asked the wrong team/);
+  await goto7(url7.replace(/\/$/, "") + "/question/" + GX);
+  await waitFor(`document.getElementById('record-banner').classList.contains('not_found')`, "the not-found banner", 8000, tab7);
+  assert.equal(await evaluate(`document.getElementById('record-banner').textContent`, tab7), "✗ QUESTION NOT FOUND: " + GX);
+  assert.equal(await evaluate(`getComputedStyle(document.getElementById('frame')).display`, tab7), "none");
+  // Not an id at all: an inline error, the tab stays where it is.
+  await goto7("hello world!");
+  assert.equal(await evaluate(`document.getElementById('notice').className`, tab7), "error");
+  assert.match(await evaluate(`document.getElementById('notice').textContent`, tab7), /^Not a question id: hello world!/);
+  assert.equal(await evaluate(`document.getElementById('goto-id').classList.contains('bad')`, tab7), true);
+  assert.equal(await evaluate(`location.search`, tab7), "?q=" + GX);
+  assert.equal((await state7Of()).current.id, current7);
+  ok("FHA-M15: withdrawn and unknown ids show their banner; text that names no id is an inline error");
+
+  // --- one event stream for every tab of a browser (2026-12-18) ----------
+  // Chromium opens at most 6 HTTP/1.1 connections per origin; a stream per
+  // tab left a 7th tab hanging. Eight tabs at once, then a live change.
+  const manyTabs = async (base, n, ids) => {
+    const tabs = [];
+    for (let i = 0; i < n; i++) {
+      const t = await newTab();
+      await open(base, ids[i % ids.length], t);
+      tabs.push(t);
+    }
+    return tabs;
+  };
+  const leaders = async (tabs) => {
+    let n = 0;
+    for (const t of tabs) if (await evaluate(`!!(window.__ahSse && window.__ahSse.leader)`, t)) n++;
+    return n;
+  };
+  const t8 = await manyTabs(url7, 8, [G1, G2]);
+  for (let i = 0; i < t8.length; i++) {
+    await waitFor(`document.getElementById('title').textContent === ${JSON.stringify(i % 2 ? "Golf two" : "Golf one")} &&
+      document.getElementById('conn').className === 'ok'`, "tab #" + (i + 1) + " loaded and connected", 6000, t8[i]);
+  }
+  // tab7 (the go-to case's) is on the same server: nine tabs, one stream.
+  const all9 = [tab7, ...t8];
+  assert.equal(await leaders(all9), 1, "exactly one tab holds the stream");
+  assert.equal(await evaluate(`typeof navigator.locks`, t8[7]), "object");
+  // A new question arrives: every tab, the 8th included, counts it live.
+  q7("queue", "q-20261218T060000-eeeeee", "Golf new", "2026-12-18T06:00:00Z");
+  for (const t of all9) await waitFor(`document.getElementById('pending').textContent === '3 pending'`, "live in every tab", 8000, t);
+  ok("FHA-M15: eight tabs at once all load and update live over one shared event stream (Web Locks leader)");
+  // The leader closes: another tab takes the stream over, updates still arrive.
+  let lead = null;
+  for (const t of all9) if (await evaluate(`!!window.__ahSse.leader`, t)) lead = t;
+  const { targetInfo: leadInfo } = await send("Target.getTargetInfo", {}, lead);
+  await send("Target.closeTarget", { targetId: leadInfo.targetId });
+  const rest8 = all9.filter((t) => t !== lead);
+  await sleep(300);
+  q7("queue", "q-20261218T060100-ffffff", "Golf newer", "2026-12-18T06:01:00Z");
+  for (const t of rest8) await waitFor(`document.getElementById('pending').textContent === '4 pending'`, "live after the leader left", 10000, t);
+  assert.equal(await leaders(rest8), 1, "one tab took the stream over");
+  ok("FHA-M15: when the leading tab closes another takes the stream over; updates keep arriving");
+  await stopApp(a7);
+
+  // Without Web Locks (plain http to another host is not a secure context):
+  // the heartbeat election, the same eight tabs.
+  const state8 = join(root, "state8");
+  for (let i = 0; i < 3; i++) {
+    const id = "q-80" + i, dir = join(state8, "queue", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title: "Hotel " + i, type: "custom_form",
+      created_at: "2026-12-18T05:0" + i + ":00Z", asker: "h:" + id, html_entry: "index.html" }));
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>Hotel " + i + "</h1><button data-ah-submit>Send</button></body></html>");
+  }
+  const a8 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state8,
+    "--undo-window-secs", "30"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a8);
+  const url8 = await firstLine(a8.stdout, /(http:\/\/\S+)/, 10000);
+  const noLocks = [];
+  for (let i = 0; i < 8; i++) {
+    const t = await newTab();
+    await send("Page.addScriptToEvaluateOnNewDocument", { source:
+      "Object.defineProperty(Navigator.prototype, 'locks', { get() { return undefined; }, configurable: true });" }, t);
+    await open(url8, "q-80" + (i % 3), t);
+    noLocks.push(t);
+  }
+  for (let i = 0; i < noLocks.length; i++) {
+    await waitFor(`document.getElementById('title').textContent === 'Hotel ${i % 3}' &&
+      document.getElementById('conn').className === 'ok'`, "heartbeat tab #" + (i + 1) + " loaded and connected", 8000, noLocks[i]);
+  }
+  assert.equal(await evaluate(`typeof navigator.locks`, noLocks[7]), "undefined");
+  await sleep(1000);
+  assert.equal(await leaders(noLocks), 1, "exactly one tab holds the stream (heartbeat election)");
+  const dir8 = join(state8, "queue", "q-803");
+  mkdirSync(dir8, { recursive: true });
+  writeFileSync(join(dir8, "request.json"), JSON.stringify({ id: "q-803", title: "Hotel 3", type: "custom_form",
+    created_at: "2026-12-18T05:09:00Z", asker: "h:q-803", html_entry: "index.html" }));
+  writeFileSync(join(dir8, "index.html"), kitHead + "<h1>Hotel 3</h1><button data-ah-submit>Send</button></body></html>");
+  for (const t of noLocks) await waitFor(`document.getElementById('pending').textContent === '4 pending'`, "live in every heartbeat tab", 8000, t);
+  ok("FHA-M15: without Web Locks the tabs elect one leader by heartbeat; all eight load and update live");
+  await stopApp(a8);
 
   // --- the CDP client: a killed renderer fails its tab's calls at once ----
   // A renderer that dies never answers; the client must fail the calls

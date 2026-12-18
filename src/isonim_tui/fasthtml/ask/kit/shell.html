@@ -125,6 +125,30 @@
   #blocking { color: #fff; background: var(--ah-danger); border: 2px solid var(--ah-danger); font-weight: 700;
     letter-spacing: .02em; padding: 2px 10px; border-radius: 4px; white-space: nowrap; }
   #blocking[hidden] { display: none; }
+  /* Go to a question by id (FHA-AREQ19): paste an id or a URL. */
+  #goto { display: flex; gap: 4px; align-items: center; margin: 0; }
+  #goto-id { width: 13em; font-size: .85em; padding: 2px 8px; font-family: var(--ah-mono); }
+  #goto-id.bad { border-color: var(--ah-danger); }
+  #goto-go { font-size: .85em; padding: 2px 10px; }
+  /* A question that is not pending (FHA-AREQ19): its state, unmissable, and
+     the answer recorded for it. */
+  #record-banner { display: none; padding: 10px 16px; font-weight: 700; font-size: 1.05em;
+    color: #fff; letter-spacing: .02em; border-bottom: 1px solid var(--ah-border); }
+  #record-banner.on { display: block; }
+  #record-banner.answered { background: #1f6b35; }
+  #record-banner.withdrawn, #record-banner.triage { background: #7a5a12; }
+  #record-banner.not_found { background: var(--ah-danger); }
+  #answer-card { display: none; margin: 10px 16px 0; border: 2px solid var(--ah-ok); border-radius: 8px;
+    padding: 8px 12px; background: var(--ah-surface); }
+  #answer-card.on { display: block; }
+  #answer-card.withdrawn { border-color: var(--ah-accent); }
+  #answer-card h3 { margin: 0 0 6px; font-size: 1em; }
+  #answer-card dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 0; }
+  #answer-card dt { color: var(--ah-fg-muted); font-weight: 600; }
+  #answer-card dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #answer-card dd.failed { color: var(--ah-danger); font-weight: 600; }
+  #missing.compact { padding: 10px 16px; text-align: left; }
+  #missing.compact #missing-title { margin-bottom: 6px; }
 </style>
 </head>
 <body>
@@ -138,6 +162,9 @@
   <span id="blocking" role="status" hidden>BLOCKING · native question — answering unblocks notifications</span>
   <span id="boost" class="chip" hidden>+boost</span>
   <span id="prio-why" class="muted" hidden></span>
+  <form id="goto" autocomplete="off" title="Go to a question: paste its id (q-…) or its URL">
+    <input id="goto-id" type="text" placeholder="Go to q-..." aria-label="Go to question id" spellcheck="false">
+    <button id="goto-go" type="submit">Go</button></form>
   <span class="title" id="title">No questions</span>
   <span id="right">
     <span id="updated" hidden></span>
@@ -155,6 +182,8 @@
   <div id="content">
     <div id="held"><span id="held-text"></span><button id="cancel-send">Cancel send</button></div>
     <div id="empty">No pending questions. New ones appear here as they arrive.</div>
+    <div id="record-banner" role="alert"></div>
+    <div id="answer-card" aria-label="Recorded answer"><h3 id="answer-card-title">Recorded Answer</h3><dl id="answer-rows"></dl></div>
     <div id="missing" role="status"><div id="missing-text"></div><div id="missing-title"></div>
       <button id="missing-next">Next pending question</button></div>
     <iframe id="frame" title="Question"></iframe>
@@ -320,7 +349,27 @@
     missing = status || { id: id, status: "unknown" };
     tabDetail = null; detailKey = null;
     draw();
+    loadRecord(id);
   }
+  function loadRecord(id) {
+    // The question in whatever state it is in (GET api/question/<id>): the
+    // banner, the recorded answer, the page read-only and its files.
+    var my = fetchSeq;
+    api("question/" + encodeURIComponent(id)).then(function (j) {
+      if (id !== tabId || !missing || my !== fetchSeq) return;
+      delete j._status;
+      j.page_key = "rec:" + id + ":" + (j.answered_at || j.withdrawn_at || j.status);
+      missing.record = j;
+      if (j.title && !missing.title) missing.title = j.title;
+      draw();
+    }, failed("Loading the question"));
+  }
+  function record() {
+    // The record of this tab's question when it is not pending and has content.
+    return missing && missing.record && missing.record.status !== "not_found" &&
+      missing.record.page_url ? missing.record : null;
+  }
+  function shown() { return tab() || record(); }
   function reconcile() {
     // A new state: decide whether this tab's question must be (re)fetched.
     if (!state) return;
@@ -513,6 +562,7 @@
     renderPriority(cur);
     var mb = $("missing");
     mb.classList.toggle("on", !!missing);
+    drawRecord();
     if (missing) {
       var when = missing.answered_at ? " at " + new Date(missing.answered_at).toLocaleString() : "";
       $("missing-text").textContent = (MISSING[missing.status] || MISSING.unknown) +
@@ -521,16 +571,29 @@
       $("missing-next").disabled = !s.questions.length;
     }
     if (tabId && !cur && !missing) return;          // the tab's question is on its way
+    var rec = cur ? null : record();
     $("empty").style.display = cur || missing ? "none" : "block";
-    frame.style.display = cur ? "block" : "none";
+    frame.style.display = cur || rec ? "block" : "none";
+    $("foot").style.display = missing ? "none" : "";
     var held = cur && cur.held;
     $("held").classList.toggle("on", !!held);
     if (held) {
       var hh = s.held.filter(function (x) { return x.id === cur.id; })[0];
       $("held-text").textContent = "Your answer is being sent" + (hh ? " in " + Math.ceil(hh.remaining_ms / 1000) + " s" : "") + ".";
     }
-    renderFiles(cur);
-    renderThread(cur);
+    renderFiles(cur || rec);
+    renderThread(cur || rec);
+    if (!cur && rec) {
+      // Not pending: its page read-only, filled with the recorded answer.
+      if (shownId !== "rec:" + rec.id) {
+        shownId = "rec:" + rec.id; shownKey = rec.page_key; carry = null; pendingProposal = null;
+        $("commit").classList.remove("on");
+        frame.setAttribute("sandbox", rec.portable ? "allow-scripts allow-same-origin" : "allow-scripts");
+        frameLoading = true;
+        frame.src = rec.page_url;
+      } else sendRecord();
+      return;
+    }
     if (!cur) { shownId = null; shownKey = null; frame.removeAttribute("src"); return; }
     if (cur.id !== shownId) {
       shownId = cur.id;
@@ -548,6 +611,104 @@
       sendDraft();
     }
   }
+
+  var BANNER = { answered: "✓ ALREADY ANSWERED", withdrawn: "⊘ WITHDRAWN",
+                 triage: "IN TRIAGE — with its manager, not in your queue", not_found: "✗ QUESTION NOT FOUND" };
+  function when(ts) { var d = new Date(ts); return ts && !isNaN(d) ? d.toLocaleString() : ""; }
+  function valueText(v) {
+    if (v === null || v === undefined) return "";
+    if (Array.isArray(v)) return v.map(valueText).join(", ");
+    if (typeof v === "boolean") return v ? "yes" : "no";
+    if (typeof v === "object") return JSON.stringify(v);
+    return String(v);
+  }
+  function answerRows(r) {
+    // The same rows as the terminal client's Recorded Answer card.
+    var rows = [], a = r.answer || {}, resp = a.response, seen = {};
+    if (resp && typeof resp === "object" && !Array.isArray(resp)) {
+      [["answer", "Choice"], ["selectedOptions", "Choice"], ["text", "Answer"], ["confirmed", "Confirmed"],
+       ["acknowledged", "Acknowledged"], ["answer_other", "Other answer"], ["comment", "Page comment"]].forEach(function (k) {
+        if (Object.prototype.hasOwnProperty.call(resp, k[0])) { rows.push([k[1], valueText(resp[k[0]])]); seen[k[0]] = 1; }
+      });
+      Object.keys(resp).forEach(function (k) { if (!seen[k]) rows.push([k, valueText(resp[k])]); });
+    } else if (resp !== undefined && resp !== null) rows.push(["Answer", valueText(resp)]);
+    if (a.comment && a.comment.trim()) rows.push(["Comment", a.comment]);
+    if (!rows.length) rows.push(["Answer", "(no answer recorded)"]);
+    var who = [r.answered_by, r.surface].filter(Boolean).join(" · ");
+    rows.push(["Answered", when(r.answered_at) + (who ? "  (" + who + ")" : "")]);
+    var d = r.delivery || {};
+    rows.push(["Delivery", (d.status === "delivered" ? "✓ delivered " + when(d.at) : d.status === "failed" ?
+      "⚠ FAILED " + when(d.at) : "not recorded yet") + (d.detail ? " — " + d.detail : ""), d.status === "failed"]);
+    return rows;
+  }
+  function drawRecord() {
+    var r = missing && missing.record, b = $("record-banner"), card = $("answer-card");
+    b.className = r ? "on " + r.status : "";
+    card.className = "";
+    $("missing").classList.toggle("compact", !!r);
+    if (!r) return;
+    var t = BANNER[r.status] || r.status;
+    if (r.status === "answered") t += (r.answered_at ? " · " + when(r.answered_at) : "") + (r.surface ? " (" + r.surface + ")" : "");
+    else if (r.status === "withdrawn" && r.withdrawn_at) t += " · " + when(r.withdrawn_at);
+    else if (r.status === "not_found") t += ": " + r.id;
+    b.textContent = t;
+    var rows = r.status === "answered" ? answerRows(r) : r.status === "withdrawn" ?
+      [["Withdrawn", when(r.withdrawn_at)], ["Note", r.withdrawn_note || ""]].filter(function (x) { return x[1]; }) : [];
+    if (!rows.length) return;
+    card.className = "on " + r.status;
+    $("answer-card-title").textContent = r.status === "answered" ? "Recorded Answer" : "Withdrawn";
+    var dl = $("answer-rows");
+    dl.textContent = "";
+    rows.forEach(function (x) {
+      var dt = document.createElement("dt"); dt.textContent = x[0];
+      var dd = document.createElement("dd"); dd.textContent = x[1] && String(x[1]).trim() ? x[1] : "—";
+      if (x[2]) dd.className = "failed";
+      dl.appendChild(dt); dl.appendChild(dd);
+    });
+  }
+  function sendRecord() {
+    // The recorded answer in the page, which stays read-only.
+    var r = record();
+    if (!r || shownId !== "rec:" + r.id) return;
+    toFrame("ah.fasthtml.readonly", { readOnly: true });
+    var a = r.answer || {};
+    var vals = a.values && typeof a.values === "object" ? a.values :
+      (a.response && typeof a.response === "object" && !Array.isArray(a.response) ? a.response : null);
+    if (vals && appliedEpoch[shownId] !== "rec") { appliedEpoch[shownId] = "rec"; toFrame("ah.fasthtml.restore", { values: vals }); }
+  }
+  /* --- go to a question by id (FHA-AREQ19) ------------------------------- */
+  var ID_RE = /^[A-Za-z0-9._-]{1,128}$/, QID_RE = /q-[0-9]{8}T[0-9]{6}-[0-9a-f]{6}/;
+  var QUOTES = /^[\s`'"“”‘’<(\[]+|[\s`'"“”‘’>)\].,;:!]+$/g;
+  function parseQuestionId(text) {
+    // An id, or a URL / text naming one (?q=<id>, /question/<id>, q-…),
+    // without the quotes, backticks and punctuation around a paste.
+    var t = String(text || "").replace(QUOTES, "");
+    if (!t) return null;
+    var m = /[?&]q=([^&#\s]+)/.exec(t);
+    if (m) { try { t = decodeURIComponent(m[1]); } catch (e) { t = m[1]; } }
+    else if ((m = /\/question\/([^\/?#\s]+)/.exec(t))) t = m[1];
+    else if ((m = QID_RE.exec(t))) t = m[0];
+    t = t.replace(QUOTES, "");
+    return ID_RE.test(t) && t !== "." && t !== ".." ? t : null;
+  }
+  function goTo(text) {
+    var id = parseQuestionId(text);
+    var box = $("goto-id");
+    if (!id) {
+      box.classList.add("bad");
+      showNotice("Not a question id: " + String(text || "").trim().slice(0, 80), true);
+      box.focus();
+      return false;
+    }
+    box.classList.remove("bad");
+    box.value = "";
+    showNotice("");
+    if (id === tabId && !missing) return true;
+    if (tabId && tabId !== id && entryOf(tabId)) { tabHistory.push(tabId); if (tabHistory.length > 256) tabHistory.shift(); }
+    adopt(id, null);
+    return true;
+  }
+  window.__ahParseQuestionId = parseQuestionId;
 
   function toFrame(type, payload) {
     if (frame.contentWindow) frame.contentWindow.postMessage(
@@ -730,7 +891,7 @@
     }
   }
   function openFile(src, range, keepOpen) {
-    var cur = tab();
+    var cur = shown();
     var f = refs(cur).filter(function (x) { return x.src === src; })[0];
     if (!keepOpen) filesOpen = true;
     renderFiles(cur);
@@ -847,6 +1008,7 @@
                                     theme: dark ? "dark" : "light" });
       delete appliedEpoch[shownId];
       sendDraft();
+      sendRecord();
       if (carry) { toFrame("ah.fasthtml.restore", { values: carry }); carry = null; }
       hookFrameLinks();
     } else if (m.type === "ah.fasthtml.invalid") {
@@ -858,7 +1020,8 @@
       openHref(String((m.payload || {}).href || ""));
     } else if (m.type === "ah.feedback.submit") {
       var resp = (m.payload || {}).response;
-      if (tab() && tab().portable) send(resp);
+      if (!tab()) showNotice("This question is not pending; nothing was sent", true);
+      else if (tab().portable) send(resp);
       else {
         // A non-portable page runs its own script: its proposal is confirmed here,
         // outside the page, before it is held.
@@ -882,14 +1045,16 @@
   $("priority").onchange = function () { setPriority($("priority").value); };
   $("files-toggle").onclick = function () {
     filesOpen = !filesOpen;
-    renderFiles(tab());
-    if (filesOpen && !fileSel) openFirstFile(refs(tab()));
+    renderFiles(shown());
+    if (filesOpen && !fileSel) openFirstFile(refs(shown()));
   };
   $("file-wrap").onclick = function () {
     var unwrapped = $("file-view").classList.toggle("nowrap");
     $("file-wrap").setAttribute("aria-pressed", unwrapped ? "false" : "true");
   };
-  $("files-close").onclick = function () { filesOpen = false; renderFiles(tab()); };
+  $("files-close").onclick = function () { filesOpen = false; renderFiles(shown()); };
+  $("goto").onsubmit = function (ev) { ev.preventDefault(); goTo($("goto-id").value); };
+  $("goto-id").addEventListener("input", function () { $("goto-id").classList.remove("bad"); });
   $("comment").addEventListener("keydown", function (ev) {
     if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") { sendMessage(); ev.preventDefault(); }
   });
@@ -909,31 +1074,150 @@
     }
   });
 
+  /* --- the event stream, one per browser for all its tabs ----------------
+     A browser opens at most 6 HTTP/1.1 connections per origin, and each
+     EventSource holds one for good: with 6 tabs open a 7th never loads
+     (seen 2026-12-18). So one tab — the leader — holds the stream and relays
+     every event to the others over a BroadcastChannel. The leader is the
+     holder of a Web Lock (released when its tab closes, and the next tab
+     waiting for it takes over); where Web Locks do not exist (plain http to
+     another host is not a secure context) the leader says it is alive on
+     every event it relays and every 5 s, and a tab that has heard no
+     leader for a while claims the stream, the lowest claim winning. A tab
+     without BroadcastChannel opens its own stream. */
+  var SSE_KEY = "fasthtml-ask-sse:" + location.pathname;
+  var myKey = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  var bc = null;
+  try { bc = typeof BroadcastChannel === "function" ? new BroadcastChannel(SSE_KEY) : null; } catch (e) { bc = null; }
+  var sse = { mode: bc ? "follower" : "own", leader: false, es: null, heard: 0, claims: null };
+  window.__ahSse = sse;
+  function relay(msg) {
+    if (!bc || !sse.leader) return;
+    msg.from = myKey;
+    try { bc.postMessage(msg); } catch (e) { /* the other tabs resync on their own */ }
+  }
+  function onTick(data) {
+    // The countdown between changes (`event: tick`): only the held sends.
+    var t;
+    try { t = JSON.parse(data); } catch (e) { return; }
+    if (!state || typeof t.version !== "number") return;
+    if (t.version !== state.version) {
+      // A state this tab has not seen: fetch it.
+      api("state").then(render, failed("Loading the questions"));
+      return;
+    }
+    state.held = t.held || [];
+    if (typeof t.pending === "number") state.pending = t.pending;
+    draw();
+  }
+  function onEvent(type, data) {
+    // A server event, from this tab's stream or relayed by the leader.
+    markUp();
+    if (type === "state") {
+      var s;
+      try { s = JSON.parse(data); } catch (e) { showNotice("A server update could not be read", true); return; }
+      render(s);
+    } else if (type === "tick") onTick(data);
+  }
   function connect() {
     var es = new EventSource("api/events");
+    sse.es = es;
     es.onopen = function () {
       // Back (or first): a fresh full state, whatever was missed meanwhile.
       var wasDown = !conn.up;
+      relay({ t: "open" });
       api("state").then(function (s) {
         markUp();
         if (wasDown) resync = true;
         render(s);
       }, failed("Loading the questions"));
     };
-    es.addEventListener("state", function (ev) {
-      markUp();
-      var s;
-      try { s = JSON.parse(ev.data); } catch (e) { showNotice("A server update could not be read", true); return; }
-      render(s);
+    ["state", "tick", "ping"].forEach(function (type) {
+      es.addEventListener(type, function (ev) {
+        if (sse.es !== es) return;
+        relay({ t: type, d: ev.data });
+        onEvent(type, ev.data);
+      });
     });
     es.onerror = function () {
       es.close();
+      if (sse.es !== es) return;
+      sse.es = null;
+      relay({ t: "down", why: "the live connection was lost" });
       markDown("the live connection was lost");
       // Tell a refused URL (a new token) from a server that is away.
       api("state").then(function (s) { if (s && typeof s.version === "number") { /* up again: onopen resyncs */ } },
                         function () {});
-      setTimeout(connect, 1500);
+      setTimeout(function () { if (sse.leader || sse.mode === "own") connect(); }, 1500);
     };
+  }
+  function becomeLeader() {
+    if (sse.leader) return;
+    sse.leader = true;
+    sse.mode = "leader";
+    connect();
+    setInterval(function () { relay({ t: "hb", up: conn.up }); }, 5000);
+  }
+  function stepDown() {
+    // Another tab holds the stream (two claimed at once): follow it.
+    sse.leader = false;
+    sse.mode = "follower";
+    if (sse.es) { var es = sse.es; sse.es = null; es.close(); }
+  }
+  var LEADER_SILENCE_MS = 40000;            // the server pings every 15 s; a hidden tab's timers are slowed
+  function claim() {
+    // No leader heard: claim the stream; after a moment the lowest claim wins.
+    if (sse.leader || sse.claims) return;
+    sse.claims = {};
+    sse.claims[myKey] = 1;
+    try { bc.postMessage({ t: "claim", from: myKey }); } catch (e) { /* alone */ }
+    setTimeout(function () {
+      var keys = Object.keys(sse.claims || {}).sort();
+      sse.claims = null;
+      if (Date.now() - sse.heard < LEADER_SILENCE_MS && sse.heard) return;   // a leader spoke meanwhile
+      if (keys[0] === myKey) becomeLeader();
+    }, 400);
+  }
+  function startStream() {
+    if (!bc) { connect(); return; }
+    bc.onmessage = function (ev) {
+      var m = ev.data || {};
+      if (!m.from || m.from === myKey) return;
+      if (m.t === "claim") {
+        if (sse.claims) sse.claims[m.from] = 1;
+        if (sse.leader) relay({ t: "hb", up: conn.up });
+        return;
+      }
+      if (m.t === "hello") { if (sse.leader) relay({ t: "hb", up: conn.up }); return; }
+      if (m.t === "resign") { sse.heard = 0; if (sse.mode === "follower") setTimeout(claim, Math.random() * 150); return; }
+      // From a leader.
+      if (sse.leader) { if (m.from < myKey) stepDown(); else return; }
+      sse.heard = Date.now();
+      if (m.t === "state" || m.t === "tick" || m.t === "ping") onEvent(m.t, m.d);
+      else if (m.t === "hb") { if (m.up) markUp(); }
+      else if (m.t === "open") {
+        api("state").then(function (s) { markUp(); resync = true; render(s); }, failed("Loading the questions"));
+      } else if (m.t === "down") markDown(m.why || "the live connection was lost");
+    };
+    try { bc.postMessage({ t: "hello", from: myKey }); } catch (e) { /* alone */ }
+    if (navigator.locks && typeof navigator.locks.request === "function") {
+      sse.mode = "follower";
+      // Held for the life of this tab; the next waiting tab gets it when it closes.
+      navigator.locks.request(SSE_KEY, function () {
+        if (sse.es) { var es = sse.es; sse.es = null; es.close(); }
+        sse.leader = false;
+        becomeLeader();
+        return new Promise(function () {});
+      }).catch(function () { connect(); });
+      return;
+    }
+    setTimeout(function () { if (!sse.heard) claim(); }, 700);
+    setInterval(function () {
+      if (!sse.leader && Date.now() - sse.heard > LEADER_SILENCE_MS) claim();
+    }, 4000);
+    window.addEventListener("pagehide", function () {
+      if (sse.leader) { relay({ t: "resign" }); }
+    });
   }
   // The countdown text between server pushes.
   setInterval(function () {
@@ -943,7 +1227,7 @@
   }, 250);
   drawConn();
   api("state").then(render, failed("Loading the questions"));
-  connect();
+  startStream();
 })();
 </script>
 </body>

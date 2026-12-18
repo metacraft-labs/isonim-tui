@@ -52,6 +52,32 @@ of pending questions. The question is rendered below it.
   default, else `$FASTHTML_ASK_GRAPHICS`), `kitty`, `kitty-direct`, `sixel`,
   `iterm2`, `unicode` (octants), `sextant`, `halfblock`, or `off`.
 
+### One question in a pane of its own
+
+```sh
+fasthtml-ask client --question q-20261218T050000-aaaaaa [--dir DIR | --url URL] [--graphics MODE]
+```
+
+shows one question in this terminal beside the running app, locked to it. It
+finds the app through `DIR/url` (or `--url`, the printed URL with its token)
+and never moves anything else: the app's own terminal and every browser tab
+keep their question.
+
+- **Pending**: answered as in the app's terminal — Send (held for the undo
+  window, with **Cancel send** on the question: `u`), messages (`Ctrl+O`),
+  priority (`1`–`4`, `Alt+1`–`4`), referenced files (`Ctrl+F`). The app holds,
+  writes and delivers the answer; the answer file says `"surface": "tui"`.
+- **Already answered**: a green row "✓ ALREADY ANSWERED · 2026-12-18 05:26 (tui)",
+  a **Recorded Answer** card (the choice, the other answer, the comments, when,
+  from where, and whether it was delivered), then the question as it was
+  answered, read-only, and its files (`Ctrl+F`). There is no Send button.
+- **Withdrawn** or **not found**: a banner saying so.
+- It follows the app live: an edit, a message, a priority change or an
+  answer given anywhere else shows at once.
+- When the app is not running or not reachable, it reads `DIR` itself,
+  read-only, says "OFFLINE", and connects as soon as the app is back.
+- `q` (outside a text field) or `Ctrl+Q` closes it; the app keeps running.
+
 `fasthtml-ask validate [--json] PATH` checks a page or a directory against the
 portable subset. With `--json` it prints
 `{"portable": bool, "violations": [{"file", "line", "kind", "name"}]}`.
@@ -580,15 +606,30 @@ messages and the priority act on the question that tab shows, and the address
 bar and the tab's title follow it (`<title> — FastHTML Ask`). Nothing done in
 another tab or in the terminal replaces it; a tab opened without `?q=` starts
 on the terminal's question. A tab whose question was answered or withdrawn
-elsewhere, or a URL naming one, says so (with when it was answered) and offers
-**Next pending question**; a question the same tab sent moves it on by itself.
+elsewhere, or a URL naming one, says so in a banner across the top ("✓ ALREADY
+ANSWERED · <time> (<surface>)", "⊘ WITHDRAWN", "✗ QUESTION NOT FOUND: <id>"),
+shows the recorded answer, the question's page read-only with the recorded
+values and its referenced files, and offers **Next pending question**; a
+question the same tab sent moves it on by itself.
+
+**Go to a question.** The box in the top bar ("Go to q-...") takes an id, or a
+URL or text naming one (`?q=<id>`, `/question/<id>`, a `q-…` id anywhere;
+quotes and backticks around a paste are dropped). Enter or **Go** takes this
+tab there; nothing else moves. Text that names no id is refused in red.
+
+**One connection for all tabs.** A browser opens few connections to one
+server (six for HTTP/1.1), so the tabs of one browser share one live event
+stream: one tab holds it and passes every update to the others; when that tab
+closes another takes over. Open as many tabs as you like.
 
 | Route (under `/t/<token>/`) | Meaning |
 | --- | --- |
 | `GET /` | The page with the queue; `?q=<id>` names this tab's question |
 | `GET /question/<id>` | 302 to `?q=<id>` |
 | `GET /api/state` | The shared state as JSON |
-| `GET /api/events` | Server-Sent Events: `state` on every change |
+| `GET /api/events` | Server-Sent Events: `state` when anything changed, `tick` (the held answers' countdown, under 1 KB) once a second while answers are held, `ping` every 15 s otherwise |
+| `GET /api/question/<id>` | The question in any state: `status` `pending`, `answered` (with `answered_at`, `surface`, `answered_by`, `answer` and `delivery`), `withdrawn` (with `withdrawn_at`, `withdrawn_note`), `triage`; 404 with `status` `not_found` |
+| `GET /api/question/<id>/files/<name>` | A referenced file of that question, whatever its state |
 | `GET /q/<id>/` and `/q/<id>/<file>` | A question's page and its files |
 | `GET /q/<id>/files/<name>` | A referenced file, as nosniff plain text |
 | `GET /api/questions/<id>` | The question as `current` carries it; 404 with `status` `answered` (and `answered_at`), `withdrawn` or `unknown` when it is not pending |
@@ -603,7 +644,9 @@ elsewhere, or a URL naming one, says so (with when it was answered) and offers
 An answer's body is `{"response": {…}, "comment": "…"}`; with `"tab": true`
 (and the tab's `seen` and `history`) the 202 also carries `next_id`, the
 question the tab goes to. Sending a question other than the terminal's never
-moves the terminal. A required field
+moves the terminal; with `"keep_current": true` (what `fasthtml-ask client`
+sends) not even when the terminal shows that question. `"surface": "tui"`
+records the answer as given in a terminal. A required field
 left empty gets 422, an answer already held 409. A message that is empty gets
 400, one over 64 KiB 413, one for an unknown question 404. A priority that is
 not one of the four levels gets 400, an unknown question 404, and a question
@@ -654,8 +697,11 @@ focused.
 `just test` runs the parser, validator, form-value, layout, send-queue,
 terminal, terminal mouse-and-keyboard, HTTP, referenced-files,
 messages/edit, restart-handoff, priority, tabs and question URLs, Undo
-without a button, errors, author-form, empty-choice and terminal-graphics
-suites (`tests/test_fasthtml_*.nim`). `just
+without a button, errors, author-form, empty-choice, terminal-graphics,
+client-pane (`GET /api/question/<id>` and `fasthtml-ask client`) and
+event-stream tick suites (`tests/test_fasthtml_*.nim`).
+`tests/real_terminal/test_real_fasthtml_ask_client.nim` runs `fasthtml-ask
+client` in a real pty beside the running app. `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,
 which drives the built binary in a real pty, also with `--graphics=kitty` and
 `--graphics=unicode`. `just test-fasthtml-ask-browser`

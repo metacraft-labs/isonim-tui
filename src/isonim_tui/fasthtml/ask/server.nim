@@ -23,7 +23,7 @@ import std/[asyncdispatch, asynchttpserver, asyncnet, json, os, strutils, uri,
             mimetypes, sysrand, options, nativesockets, tables, posix, sets]
 
 import ../portable
-import ./core, ./question
+import ./core, ./question, ./lookup
 from ./store import containedFile, isValidId
 
 const
@@ -54,6 +54,7 @@ type
     clients: seq[SseClient]
     mimes: MimeDB
     running: bool
+    lookupCache: LookupCache     ## content of questions that are not pending (`GET /api/question/<id>`)
 
 proc newToken*(): string =
   ## 128 random bits, hex encoded.
@@ -139,21 +140,41 @@ proc shellState(s: AskServer): JsonNode =
 proc stateEvent(s: AskServer): string =
   "event: state\ndata: " & $s.shellState & "\n\n"
 
+proc tickEvent*(s: AskServer): string =
+  ## The countdown between changes: `event: tick` with the version and the
+  ## held sends only (well under 1 KB), never the questions list, which is
+  ## hundreds of KB with hundreds of questions pending (2026-12-18:
+  ## a 425 KB state pushed every second to every tab during a countdown).
+  "event: tick\ndata: " & $(%*{"version": s.core.version, "held": s.core.heldJson,
+                                "pending": s.core.pendingCount}) & "\n\n"
+
+proc pingEvent(s: AskServer): string =
+  ## Keep-alive as a named event (not a comment line): a browser tab that
+  ## relays the stream to the other tabs (shell.html) sees it, so they know
+  ## the stream is alive while nothing changes.
+  "event: ping\ndata: {\"version\": " & $s.core.version & "}\n\n"
+
 proc pump*(s: AskServer; now = monoSeconds()) =
-  ## Push the state to every SSE client whose view is stale, and a comment
-  ## line now and then so dead connections are noticed. Call from the loop.
+  ## Push to every SSE client: the whole state when the core's version
+  ## changed since its last one; otherwise, while sends are held, a `tick`
+  ## once a second (the countdown); otherwise a `ping` every
+  ## `KeepAliveSecs`, so dead connections are noticed. Call from the loop.
   var alive: seq[SseClient] = @[]
   var ev = ""
+  var tick = ""
   for c in s.clients:
     if c.done.finished: continue
-    if c.lastVersion != s.core.version or
-       (s.core.held.len > 0 and now - c.lastPing >= 1.0):
+    if c.lastVersion != s.core.version:
       if ev.len == 0: ev = s.stateEvent
       if s.pushTo(c, ev):
         c.lastVersion = s.core.version
         c.lastPing = now
+    elif s.core.held.len > 0 and now - c.lastPing >= 1.0:
+      if tick.len == 0: tick = s.tickEvent
+      if s.pushTo(c, tick):
+        c.lastPing = now
     elif now - c.lastPing >= KeepAliveSecs:
-      if s.pushTo(c, ": keep-alive\n\n"):
+      if s.pushTo(c, s.pingEvent):
         c.lastPing = now
     alive.add c
   s.clients = alive
@@ -173,10 +194,48 @@ proc serveEvents(s: AskServer; req: Request) {.async.} =
 # Question files
 # ----------------------------------------------------------------------------
 
+proc serveRefFile(s: AskServer; req: Request; q: Question; name: string) {.async.} =
+  ## A referenced file of `q` (`referenced_files`): only the entries the
+  ## request lists, re-resolved now (a symlink swapped in since the load is
+  ## caught), always as plain text that no browser may sniff into HTML or
+  ## script.
+  let idx = q.refFileIndex(name)
+  if idx < 0:
+    await req.sendText(Http404, "not a referenced file of this question")
+    return
+  let v = resolveRefFile(q.qd.dir, q.files[idx].meta)
+  if v.path.len == 0:
+    await req.sendText(Http404, "referenced file unavailable: " & v.problem)
+    return
+  var body = ""
+  var readOk = true
+  try:
+    body = readFile(v.path)
+  except IOError, OSError:
+    readOk = false
+  if not readOk:
+    await req.sendText(Http404, "referenced file unreadable")
+    return
+  await req.respond(Http200, body, securityHeaders({
+    "Content-Type": "text/plain; charset=utf-8",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Disposition": "inline"}))
+
+proc anyQuestion(s: AskServer; id: string): Question =
+  ## The pending question `id`, else the content of an answered, withdrawn
+  ## or triaged one (read-only: the shell and the client show it with the
+  ## recorded answer), else nil.
+  result = s.core.find(id)
+  if result == nil and isValidId(id):
+    result = lookupQuestion(s.core.store, id, s.core, addr s.lookupCache).question
+
 proc serveQuestion(s: AskServer; req: Request; id, rest: string) {.async.} =
-  let q = s.core.find(id)
+  # A question that is no longer pending is still served, so its page and
+  # files can be read beside its recorded answer; an answer to it is
+  # refused by the core (`POST .../answer` → 404).
+  let q = s.anyQuestion(id)
   if q == nil:
-    await req.sendText(Http404, "no such pending question")
+    await req.sendText(Http404, "no such question")
     return
   let csp = questionCsp(q.portable)
   let entry = q.request.htmlEntry
@@ -190,31 +249,8 @@ proc serveQuestion(s: AskServer; req: Request; id, rest: string) {.async.} =
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy": csp}))
     return
-  # Referenced files (`referenced_files`): only the entries the request
-  # lists, re-resolved now (a symlink swapped in since the load is caught),
-  # always as plain text that no browser may sniff into HTML or script.
   if rest.startsWith("files/"):
-    let idx = q.refFileIndex(rest["files/".len .. ^1])
-    if idx < 0:
-      await req.sendText(Http404, "not a referenced file of this question")
-      return
-    let v = resolveRefFile(q.qd.dir, q.files[idx].meta)
-    if v.path.len == 0:
-      await req.sendText(Http404, "referenced file unavailable: " & v.problem)
-      return
-    var body = ""
-    var readOk = true
-    try:
-      body = readFile(v.path)
-    except IOError, OSError:
-      readOk = false
-    if not readOk:
-      await req.sendText(Http404, "referenced file unreadable")
-      return
-    await req.respond(Http200, body, securityHeaders({
-      "Content-Type": "text/plain; charset=utf-8",
-      "Content-Security-Policy": "default-src 'none'; sandbox",
-      "Content-Disposition": "inline"}))
+    await s.serveRefFile(req, q, rest["files/".len .. ^1])
     return
   # The kit's own files always win over a file of the same name in the
   # question's directory: the validator accepts `feedback-client.js` as the
@@ -287,6 +323,17 @@ proc tabNavJson(s: AskServer; n: NavState): JsonNode =
     if q.id in n.swept: seen.add %q.id
   %*{"seen": seen, "history": n.history}
 
+proc surfaceOf(body: JsonNode): Surface =
+  ## `"surface": "tui"` from a terminal client (`fasthtml-ask client`);
+  ## anything else is the web.
+  if body != nil and body{"surface"}.getStr == "tui": sfTui else: sfWeb
+
+proc keepCurrent(body: JsonNode): bool =
+  ## `"keep_current": true`: a client pane's Send never moves the
+  ## terminal's `current`, even when it shows this question.
+  body != nil and body.hasKey("keep_current") and body["keep_current"].kind == JBool and
+    body["keep_current"].bval
+
 proc answer(s: AskServer; req: Request; id: string) {.async.} =
   let body = parseBody(req)
   if body == nil or not body.hasKey("response"):
@@ -301,7 +348,8 @@ proc answer(s: AskServer; req: Request; id: string) {.async.} =
       await req.sendJson(Http400, %*{"error": "seen and history must be lists of question ids"})
       return
   let comment = if body.hasKey("comment") and body["comment"].kind == JString: body["comment"].str else: ""
-  let r = s.core.submit(id, body["response"], comment, sfWeb)
+  let r = s.core.submit(id, body["response"], comment, surfaceOf(body),
+                        moveCurrent = not keepCurrent(body))
   case r.status
   of ssHeld, ssCommitted:
     let res = %*{"status": (if r.status == ssHeld: "held" else: "committed"),
@@ -349,7 +397,7 @@ proc commentRoute(s: AskServer; req: Request) {.async.} =
   if s.core.find(id) == nil:
     await req.sendJson(Http404, %*{"error": "no such pending question"})
     return
-  let r = s.core.comment(id, b["text"].str, sfWeb)
+  let r = s.core.comment(id, b["text"].str, surfaceOf(b))
   if not r.ok:
     let code = if r.message.startsWith("could not write"): Http500
                elif "larger" in r.message: Http413
@@ -366,7 +414,7 @@ proc priorityRoute(s: AskServer; req: Request) {.async.} =
      not b.hasKey("priority") or b["priority"].kind != JString:
     await req.sendJson(Http400, %*{"error": "body must be {\"id\": \"...\", \"priority\": \"urgent|high|normal|low\"}"})
     return
-  let r = s.core.setSessionPriority(b["id"].str, b["priority"].str, sfWeb)
+  let r = s.core.setSessionPriority(b["id"].str, b["priority"].str, surfaceOf(b))
   case r.status
   of psOk: await req.sendJson(Http200, s.core.stateJson)
   of psUnknownQuestion: await req.sendJson(Http404, %*{"error": r.message})
@@ -384,6 +432,33 @@ proc questionRoute(s: AskServer; req: Request; id: string) {.async.} =
   let j = s.core.questionStatusJson(id)
   j["error"] = %"no such pending question"
   await req.sendJson(Http404, j)
+
+proc recordRoute(s: AskServer; req: Request; rest: string) {.async.} =
+  ## `GET /api/question/<id>`: the question in whatever state it is in
+  ## (`lookup.recordJson`): 200 for pending, answered, withdrawn and
+  ## triage, 404 with `"status": "not_found"` otherwise.
+  ## `GET /api/question/<id>/files/<name>`: one of its referenced files,
+  ## for any of those states.
+  let slash = rest.find('/')
+  let id = if slash < 0: rest else: rest[0 ..< slash]
+  let tail = if slash < 0: "" else: rest[slash + 1 .. ^1]
+  if tail.len > 0:
+    if not tail.startsWith("files/") or not isValidId(id):
+      await req.sendText(Http404, "not found")
+      return
+    let q = s.anyQuestion(id)
+    if q == nil:
+      await req.sendText(Http404, "no such question")
+      return
+    await s.serveRefFile(req, q, tail["files/".len .. ^1])
+    return
+  let l = lookupQuestion(s.core.store, id, s.core, addr s.lookupCache)
+  let j = l.recordJson(s.core.store, s.core)
+  if l.status == lsNotFound:
+    j["error"] = %(if l.problem.len > 0: l.problem else: "no such question")
+    await req.sendJson(Http404, j)
+  else:
+    await req.sendJson(Http200, j)
 
 proc navRoute(s: AskServer; req: Request; forward: bool) {.async.} =
   ## `POST /api/next|prev`. `{}`: the terminal's Next / Prev (spec §8).
@@ -516,6 +591,8 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
     elif path.startsWith("/api/questions/") and meth == HttpGet and
          '/' notin path["/api/questions/".len .. ^1]:
       await s.questionRoute(req, path["/api/questions/".len .. ^1])
+    elif path.startsWith("/api/question/") and meth == HttpGet:
+      await s.recordRoute(req, path["/api/question/".len .. ^1])
     elif path == "/api/undo" and meth == HttpPost:
       await s.undoRoute(req, "")
     elif path.startsWith("/api/questions/") and meth == HttpPost:

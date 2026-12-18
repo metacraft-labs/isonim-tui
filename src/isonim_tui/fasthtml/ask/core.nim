@@ -67,7 +67,33 @@ type
     missing*: seq[string]
     message*: string
 
+  CommentResult* = object
+    ok*: bool
+    commentId*: string
+    message*: string
+
+  PriorityStatus* = enum
+    psOk, psUnknownQuestion, psBadLevel, psNoSession, psWriteFailed
+
+  PriorityResult* = object
+    status*: PriorityStatus
+    message*: string
+    fromLevel*, toLevel*: Priority
+
+  AskRemote* = ref object
+    ## Set on a core that mirrors another process's (`fasthtml-ask client`,
+    ## `client.nim`): the mirror fills `questions`, `held`, `drafts` and the
+    ## error from the server, and the operations that change state are sent
+    ## to the server through these instead of applied here. Each is called
+    ## after the core's own checks (required fields, an empty choice, an
+    ## empty message, a known level), so a refusal shows at once.
+    submit*: proc(id: string; values: JsonNode; comment: string): SubmitResult {.closure.}
+    undo*: proc(id: string): Option[HeldSend] {.closure.}
+    comment*: proc(id, text: string): CommentResult {.closure.}
+    setPriority*: proc(id, level: string): PriorityResult {.closure.}
+
   AskCore* = ref object
+    remote*: AskRemote                 ## nil: this process owns the state
     store*: Store
     undoWindow*: float
     questions*: seq[Question]          ## pending, including held ones
@@ -117,7 +143,7 @@ proc newAskCore*(store: Store; undoWindow = 15.0; notify: NotifyRunner = nil;
                    wallClock: (if wallClock != nil: wallClock else: getTime),
                    lastScan: -1e18)
 
-proc changed(c: AskCore) {.inline.} = inc c.version
+proc changed*(c: AskCore) {.inline.} = inc c.version
 
 proc say*(c: AskCore; msg: string) =
   c.notice = msg
@@ -480,7 +506,9 @@ proc pollNotify*(c: AskCore) =
 
 proc tick*(c: AskCore) =
   ## Commit every held send whose window has expired (in deadline order)
-  ## and collect finished notify hooks. Call often from the loop.
+  ## and collect finished notify hooks. Call often from the loop. A mirror
+  ## (`remote`) commits nothing: its server does.
+  if c.remote != nil: return
   let now = c.clock()
   var due: seq[HeldSend] = @[]
   for _, h in c.held:
@@ -494,10 +522,12 @@ proc tick*(c: AskCore) =
 # ----------------------------------------------------------------------------
 
 proc submit*(c: AskCore; id: string; values: JsonNode; comment = "";
-             surface = sfTui): SubmitResult =
+             surface = sfTui; moveCurrent = true): SubmitResult =
   ## Hold an answer for the undo window and move on. `values` are the
   ## typed form values (`forms.collectValues`); they are checked against the page's form
-  ## (`data-ah-required`) before anything is held.
+  ## (`data-ah-required`) before anything is held. With `moveCurrent`
+  ## false (a `fasthtml-ask client` pane) the terminal's `current` stays
+  ## even when it shows this question.
   let q = c.find(id)
   if q == nil: return SubmitResult(status: ssUnknownQuestion, message: "no pending question " & id)
   if c.held.hasKey(id):
@@ -510,6 +540,7 @@ proc submit*(c: AskCore; id: string; values: JsonNode; comment = "";
                         message: "required: " & missing.join(", "))
   if q.emptyChoice(values, comment):
     return SubmitResult(status: ssEmptyChoice, message: EmptyChoiceMessage)
+  if c.remote != nil: return c.remote.submit(id, values, comment)
   let h = HeldSend(id: id, values: values, response: q.mapResponse(values),
                    comment: comment, surface: surface,
                    deadline: c.clock() + c.undoWindow, order: c.nextOrder)
@@ -525,7 +556,7 @@ proc submit*(c: AskCore; id: string; values: JsonNode; comment = "";
   # The terminal moves on only when it was showing this question: a Send
   # from a browser tab on another question leaves `current` where it is
   # (FHA-AREQ13; the tab moves itself, `navAfterSubmit`).
-  if c.current == id:
+  if c.current == id and moveCurrent:
     var n = c.nav
     if c.navAfterSubmit(n): c.setNav(n)
   c.say("Sending the answer to \"" & q.title & "\" in " & $int(c.undoWindow) & " s")
@@ -536,6 +567,10 @@ proc undo*(c: AskCore; id = ""; selectInCore = true): Option[HeldSend] =
   ## written. Its draft is restored and, with `selectInCore`, the question
   ## is put on the terminal's screen (a browser tab passes false: it shows
   ## the question itself). Nothing is written or sent.
+  if c.remote != nil:
+    let r = c.remote.undo(id)
+    if r.isSome: c.changed()
+    return r
   var target = id
   if target.len == 0:
     let l = c.latestHeld()
@@ -558,12 +593,6 @@ proc draftFor*(c: AskCore; id: string): Option[Draft] =
   if c.drafts.hasKey(id):
     result = some(c.drafts[id])
 
-type
-  CommentResult* = object
-    ok*: bool
-    commentId*: string
-    message*: string
-
 proc comment*(c: AskCore; id, text: string; surface = sfTui): CommentResult =
   ## Message the asker about `id` without answering it: append to
   ## `queue/<id>/comments.jsonl`, log `question.commented` and start the
@@ -574,6 +603,7 @@ proc comment*(c: AskCore; id, text: string; surface = sfTui): CommentResult =
   let body = text.strip
   if body.len == 0: return CommentResult(message: "the message is empty")
   if text.len > MaxCommentBytes: return CommentResult(message: "the message is larger than 64 KiB")
+  if c.remote != nil: return c.remote.comment(id, text)
   let now = c.wallClock()
   let cid = newCommentId(now)
   # The asking side's line schema: id ts author surface revision text
@@ -601,15 +631,6 @@ proc comment*(c: AskCore; id, text: string; surface = sfTui): CommentResult =
   c.say("Sent a message about \"" & q.title & "\"")
   CommentResult(ok: true, commentId: cid)
 
-type
-  PriorityStatus* = enum
-    psOk, psUnknownQuestion, psBadLevel, psNoSession, psWriteFailed
-
-  PriorityResult* = object
-    status*: PriorityStatus
-    message*: string
-    fromLevel*, toLevel*: Priority
-
 proc setSessionPriority*(c: AskCore; id, level: string; surface = sfTui): PriorityResult =
   ## The operator sets the priority of `id`'s session: `by_session[its
   ## ah_session_id]` and `by_asker[its asker]` (each when non-empty) in
@@ -622,6 +643,7 @@ proc setSessionPriority*(c: AskCore; id, level: string; surface = sfTui): Priori
   if p.isNone:
     return PriorityResult(status: psBadLevel,
                           message: "priority must be urgent, high, normal or low, not " & level)
+  if c.remote != nil: return c.remote.setPriority(id, level)
   let req = q.request
   if req.ahSessionId.len == 0 and req.asker.len == 0:
     return PriorityResult(status: psNoSession,
@@ -757,6 +779,18 @@ proc questionStatusJson*(c: AskCore; id: string): JsonNode =
       except CatchableError:
         discard
 
+proc heldJson*(c: AskCore): JsonNode =
+  ## The held sends, latest first, with their remaining time: the state's
+  ## `held`, and the whole of a countdown `tick` (server.nim).
+  result = newJArray()
+  var hs: seq[HeldSend] = @[]
+  for _, h in c.held: hs.add h
+  hs.sort(proc(a, b: HeldSend): int = cmp(b.order, a.order))
+  for h in hs:
+    let q = c.find(h.id)
+    result.add %*{"id": h.id, "title": (if q != nil: q.title else: h.id),
+                  "remaining_ms": int(c.remaining(h.id) * 1000), "surface": $h.surface}
+
 proc stateJson*(c: AskCore): JsonNode =
   ## The model both surfaces draw, as the web shell receives it.
   var qs = newJArray()
@@ -771,14 +805,7 @@ proc stateJson*(c: AskCore): JsonNode =
               "draft_epoch": (if c.drafts.hasKey(q.id): c.drafts[q.id].epoch else: 0)}
     c.addPriority(e, q)
     qs.add e
-  var held = newJArray()
-  var hs: seq[HeldSend] = @[]
-  for _, h in c.held: hs.add h
-  hs.sort(proc(a, b: HeldSend): int = cmp(b.order, a.order))
-  for h in hs:
-    let q = c.find(h.id)
-    held.add %*{"id": h.id, "title": (if q != nil: q.title else: h.id),
-                "remaining_ms": int(c.remaining(h.id) * 1000), "surface": $h.surface}
+  let held = c.heldJson
   var cur: JsonNode = newJNull()
   let q = c.currentQuestion
   if q != nil: cur = c.questionDetailJson(q)

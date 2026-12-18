@@ -28,8 +28,10 @@ import ../../drivers/posix_driver
 import ../../events
 import ../../testing/harness
 from nim_termctl/posix_backend import terminalSize
-import ./store, ./core, ./notify, ./server, ./tui, ./handoff
+import ./store, ./core, ./notify, ./server, ./tui, ./handoff, ./client
 import ../graphics
+
+export client.ClientOptions
 
 type
   AppOptions* = object
@@ -263,3 +265,10 @@ proc runApp*(opts: AppOptions) =
     drv.stop()
     core.flushAll()
     removeUrlFile(urlFile)
+
+proc runClientPane*(opts: ClientOptions) =
+  ## `fasthtml-ask client`: one question in this terminal, beside the
+  ## running app (`client.nim`). Raises `AppError` for bad options.
+  if opts.id.len == 0: raise newException(AppError, "client needs --question <id>")
+  if not isValidId(opts.id): raise newException(AppError, "not a question id: " & opts.id)
+  runClient(opts, graphicsFor(opts.graphics))
