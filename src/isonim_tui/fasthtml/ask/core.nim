@@ -686,9 +686,14 @@ proc addPriority*(c: AskCore; j: JsonNode; q: Question) =
   j["session_priority_source"] = %($p.source)
   j["priority_boost"] = %p.boostRequested
   j["boost_reason"] = %p.boostReason
-  j["effective_priority"] = %($p.effective)
+  j["effective_priority"] = %p.level
   j["boosted"] = %p.boosted
   j["priority_explanation"] = %p.explanation
+  j["blocking"] = %p.blocking           # FHA-AREQ20: a live native question
+  if p.blocking:
+    j["badge"] = %BlockingBadge
+    j["native_source"] = %q.request.nativeSource
+    j["native_tool"] = %q.request.nativeTool
 
 proc pageKey(q: Question): string = q.id & ":" & $q.reloads
 

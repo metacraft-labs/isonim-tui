@@ -17,6 +17,16 @@
 ##
 ## The queue is ordered by effective priority (highest first), then boosted
 ## first, then `created_at`, then id.
+##
+## **Blocking** (FHA-AREQ20) is a layer above all four levels: a live native
+## question — a session waiting in its own AskUserQuestion / request_user_input
+## / ask_question dialog, found and queued by the asking side's `native-sync`
+## (`request.json` `session_priority: "blocking"` beside a `native_question`
+## object). Answering it unblocks the session and every notice queued behind
+## its dialog, so it sorts before every urgent question. It is never a
+## session's level: no override, operator setting or boost reaches it, and
+## `session-priorities.json` does not demote it. Its `effective` is `prUrgent`
+## (the strongest of the four styles) with `blocking` set.
 
 import std/[tables, options, strutils]
 import ./store
@@ -24,7 +34,7 @@ import ./store
 type
   PrioritySource* = enum
     psBySession = "by_session", psByAsker = "by_asker", psRequest = "request",
-    psDefault = "default"
+    psDefault = "default", psNative = "native"
 
   PriorityInfo* = object
     session*: Priority     ## the resolved session priority
@@ -34,6 +44,10 @@ type
     effective*: Priority
     boosted*: bool         ## the boost applies (the session is not urgent)
     explanation*: string
+    blocking*: bool        ## a live native question: above every level
+
+const BlockingBadge* = "BLOCKING · native question — answering unblocks notifications"
+  ## The badge both surfaces show on a blocking question (FHA-AREQ20).
 
 proc label*(p: Priority): string =
   ## "Urgent", "High", "Normal", "Low".
@@ -75,10 +89,22 @@ proc resolve*(o: PriorityOverrides; req: Request): PriorityInfo =
   result.boosted = req.priorityBoost and result.session != prUrgent
   result.effective = if result.boosted: boostedLevel(result.session) else: result.session
   result.explanation = explain(result.session, result.effective, result.boosted, req.boostReason)
+  if req.nativeBlocking:
+    # Above every session level and override; no boost applies.
+    result.blocking = true
+    result.source = psNative
+    result.boosted = false
+    result.effective = prUrgent
+    result.explanation = BlockingBadge
+
+proc level*(p: PriorityInfo): string =
+  ## The effective level's name: "blocking", or the four levels.
+  if p.blocking: "blocking" else: $p.effective
 
 proc tag*(p: PriorityInfo): string =
   ## The terminal's compact tag: `[URGENT]`, `[HIGH+]`, `[HIGH]`, `[NORM+]`,
   ## `[LOW]`; "" for an unboosted normal question.
+  if p.blocking: return "[BLOCKING · native]"
   case p.effective
   of prUrgent: "[URGENT]"
   of prHigh: (if p.boosted: "[HIGH+]" else: "[HIGH]")
@@ -86,9 +112,10 @@ proc tag*(p: PriorityInfo): string =
   of prLow: "[LOW]"
 
 proc rankCmp*(a, b: PriorityInfo; aCreated, bCreated, aId, bId: string): int =
-  ## The queue order: effective priority descending, boosted first,
-  ## `created_at` ascending, id ascending.
-  result = cmp(ord(b.effective), ord(a.effective))
+  ## The queue order: blocking first, then effective priority descending,
+  ## boosted first, `created_at` ascending, id ascending.
+  result = cmp(ord(b.blocking), ord(a.blocking))
+  if result == 0: result = cmp(ord(b.effective), ord(a.effective))
   if result == 0: result = cmp(ord(b.boosted), ord(a.boosted))
   if result == 0: result = cmp(aCreated, bCreated)
   if result == 0: result = cmp(aId, bId)

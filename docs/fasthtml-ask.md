@@ -235,6 +235,22 @@ terminal (`1` to `4` there too when the focus is not in a text field). Every
 waiting question of that session takes the new priority at once, and the
 question on screen stays.
 
+**Blocking questions.** Above all four levels sits one more: a session that
+is waiting in its own native question dialog right now (Claude Code's
+AskUserQuestion, Codex's request_user_input, an ask_question), which the
+asking side found and queued for you. Such a session receives nothing else
+until the dialog is answered, so these come first: before every urgent
+question in the list, on Next and after a Send. Its `request.json` has
+`session_priority: "blocking"` and a `native_question` object; without that
+object "blocking" is ignored (and named on the status line), and no setting,
+boost or `session-priorities.json` entry makes a question blocking or demotes
+one. The terminal tags it `[BLOCKING · native]` in red on row 1; the browser
+shows a red badge, "BLOCKING · native question — answering unblocks
+notifications", in place of the explanation line. Its answer is delivered by
+the same `--on-answer-cmd`; the asking side types it into the dialog. The
+state's question entries carry `blocking`, and for a blocking one `badge`,
+`native_source` and `native_tool`, with `effective_priority: "blocking"`.
+
 ## The state directory
 
 ```text

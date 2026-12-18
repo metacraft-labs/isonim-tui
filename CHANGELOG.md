@@ -6,6 +6,13 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` ranks **blocking** questions above urgent ones (FHA-AREQ20): a
+  live native question dialog that the asking side queued (`request.json`
+  `session_priority: "blocking"` beside a `native_question` object) comes first
+  in the list, on Next and after a Send, tagged `[BLOCKING · native]` in the
+  terminal and badged "BLOCKING · native question — answering unblocks
+  notifications" in the browser. It is never a session's level: no override,
+  boost or priority setting reaches or removes it.
 - `fasthtml-ask --graphics=auto|kitty|kitty-direct|sixel|iterm2|unicode|sextant|halfblock|off`
   (and `$FASTHTML_ASK_GRAPHICS`) draws a question's content as pictures in the
   terminal while its form controls stay interactive widgets between them. The

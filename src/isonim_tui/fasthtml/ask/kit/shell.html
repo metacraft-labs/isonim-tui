@@ -121,6 +121,10 @@
   #boost { color: var(--ah-accent); border-color: var(--ah-accent); cursor: help; }
   #prio-why { font-size: .85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32em; }
   #prio-why[hidden] { display: none; }
+  /* A live native question (FHA-AREQ20): above urgent, unmistakable. */
+  #blocking { color: #fff; background: var(--ah-danger); border: 2px solid var(--ah-danger); font-weight: 700;
+    letter-spacing: .02em; padding: 2px 10px; border-radius: 4px; white-space: nowrap; }
+  #blocking[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -131,6 +135,7 @@
   <select id="priority" class="p-normal" aria-label="Session priority" title="This question's session priority (keys 1–4)">
     <option value="urgent">Urgent</option><option value="high">High</option>
     <option value="normal">Normal</option><option value="low">Low</option></select>
+  <span id="blocking" role="status" hidden>BLOCKING · native question — answering unblocks notifications</span>
   <span id="boost" class="chip" hidden>+boost</span>
   <span id="prio-why" class="muted" hidden></span>
   <span class="title" id="title">No questions</span>
@@ -273,7 +278,7 @@
   function summaryKey(e) {
     // What, in a questions[] entry, means the tab's question must be fetched again.
     return e ? JSON.stringify([e.page_key, e.comments_key, e.held, e.draft_epoch, e.revision, e.files,
-      e.session_priority, e.effective_priority, e.boosted, e.priority_explanation]) : null;
+      e.session_priority, e.effective_priority, e.boosted, e.priority_explanation, e.blocking]) : null;
   }
   function addSeen(id) { if (id && tabSeen.indexOf(id) < 0) tabSeen.push(id); }
   function topUnheld() {
@@ -362,10 +367,17 @@
     sel.className = "p-" + level;
     var boosted = !!(cur && cur.boosted);
     boost.hidden = !boosted;
+    var blk = $("blocking"), blocking = !!(cur && cur.blocking);
+    blk.hidden = !blocking;
+    if (blocking) {
+      blk.textContent = cur.badge || "BLOCKING · native question — answering unblocks notifications";
+      blk.title = "A live " + (cur.native_tool || "native") + " dialog waits in the asking session" +
+        (cur.native_source ? " (found via " + cur.native_source + ")" : "") + "; your answer is typed into it";
+    }
     var text = cur ? cur.priority_explanation || "" : "";
     boost.title = text;
     sel.title = (text || "Normal priority") + " — this question's session priority (keys 1–4)";
-    var show = !!cur && (boosted || cur.effective_priority !== "normal");
+    var show = !!cur && !blocking && (boosted || cur.effective_priority !== "normal");
     why.hidden = !show;
     why.textContent = show ? text : "";
     why.title = text;
