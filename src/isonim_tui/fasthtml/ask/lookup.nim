@@ -174,8 +174,7 @@ proc recordJson*(l: Lookup; store: Store; core: AskCore = nil): JsonNode =
       result["blocking"] = %p.blocking     # FHA-AREQ20: no thread, no comment strip
       result["held"] = %false
     result["priority"] = result{"session_priority"}
-    result["asker"] = %req.asker
-    result["manager"] = %req.manager
+    result.addOrigin(req)               # asker, manager, ah_session_id, origin (FHA-AREQ25)
     result["created_at"] = %req.createdAt
     result["prompt"] = %req.prompt
     # Every referenced file, served for any state by

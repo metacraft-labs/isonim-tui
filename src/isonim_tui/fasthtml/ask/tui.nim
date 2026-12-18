@@ -8,7 +8,11 @@
 ## row 0      the URL, ◀ Prev  n/N  Next ▶, the pending count (`· N sending`
 ##            while answers are held), [Files (N)]
 ## row 1      the question's title rule: its priority tag (`[URGENT]`,
-##            `[HIGH+]`, …), title, boost reason, type, asker, id
+##            `[HIGH+]`, …), title, boost reason (and type, id when row 2
+##            is not shown)
+## row 2      the originating session, when the question names one
+##            (FHA-AREQ25): `From <origin label>` in bold bright cyan, the
+##            short session id, `type · id`
 ## body       the question laid out by `fasthtml/layout`, scrolled, its
 ##            message thread, the comment field, [ Send Message (^O) ] —
 ##            or, while open (Ctrl+F), the referenced-files viewer
@@ -1169,6 +1173,42 @@ proc errorLine(t: AskTui; row: int): Line =
     Seg(text: DismissButton, style: TextStyle(bg: ErrorBg, fg: "bright_yellow", bold: true, underline: true)),
     Seg(text: " ", style: st)]
 
+proc originLine*(t: AskTui): Line =
+  ## Row 2, the originating session (FHA-AREQ25): ` From ` then the
+  ## canonical `originLabel` in bold bright cyan, the short `ah_session_id`
+  ## when the label does not already hold it, and `<type> · <id>` muted at
+  ## the right. Narrow, the short id goes first, then `type · id`; the label
+  ## itself is cut only when it alone is wider than the row. Empty (no row at
+  ## all) when there is no question or nothing names its origin.
+  let q = t.core.currentQuestion
+  if q == nil: return @[]
+  let label = q.request.originLabel
+  if label.len == 0: return @[]
+  let w = t.h.cols
+  const lead = " From "
+  let sid = shortSessionId(originField(q.request.ahSessionId))
+  let short = if sid.len > 0 and sid notin label: " · " & sid else: ""
+  let right = " " & q.qtype & " · " & q.id & " "
+  let leadW = displayWidth(lead)
+  let labelW = displayWidth(label)
+  var shown = label
+  var extra, tail = ""
+  # The first of these that fits whole: label + short + type·id, label +
+  # type·id, label + short, the label alone (cut to the row).
+  for (e, r) in [(short, right), ("", right), (short, ""), ("", "")]:
+    if leadW + labelW + displayWidth(e) + displayWidth(r) <= w:
+      extra = e
+      tail = r
+      break
+  if leadW + labelW > w: shown = clip(label, max(1, w - leadW))
+  let used = leadW + displayWidth(shown) + displayWidth(extra)
+  result = @[Seg(text: lead, style: TextStyle(fg: Muted)),
+             Seg(text: shown, style: TextStyle(fg: "bright_cyan", bold: true))]
+  if extra.len > 0: result.add Seg(text: extra, style: TextStyle(fg: "cyan"))
+  if tail.len > 0:
+    result.add Seg(text: spaces(max(0, w - used - displayWidth(tail))))
+    result.add Seg(text: tail, style: TextStyle(fg: Muted))
+
 proc titleLine(t: AskTui): Line =
   let q = t.core.currentQuestion
   let w = t.h.cols
@@ -1176,8 +1216,9 @@ proc titleLine(t: AskTui): Line =
     return plainLine(repeat("─", w), TextStyle(fg: Muted))
   let p = t.core.priorityOf(q)
   let tag = p.tag
-  let right = " " & q.qtype & (if q.request.asker.len > 0: " · " & q.request.asker else: "") &
-              " · " & q.id & " "
+  # `type · id` moves to the origin row when there is one (FHA-AREQ25).
+  let right = if q.request.originLabel.len > 0: ""
+              else: " " & q.qtype & " · " & q.id & " "
   let tagW = if tag.len > 0: displayWidth(tag) + 1 else: 0
   let room = max(4, w - displayWidth(right) - 6 - tagW)
   let title = clip(q.title, max(4, room - (if p.boosted and p.boostReason.len > 0: min(room div 2, 24) else: 0)))
@@ -1624,9 +1665,14 @@ proc paint*(t: AskTui) =
   t.hits.setLen(0)
   r.appendChild(root, rowNode(r, t.headerLine, w))
   r.appendChild(root, rowNode(r, t.titleLine, w))
-  # No Undo banner (a held send shows on its own question); an error the
-  # operator has not dismissed takes row 2, whatever question is shown.
   var top = 2
+  # The originating session (FHA-AREQ25) on row 2 when anything names it.
+  let origin = t.originLine
+  if origin.len > 0:
+    r.appendChild(root, rowNode(r, origin, w))
+    inc top
+  # No Undo banner (a held send shows on its own question); an error the
+  # operator has not dismissed takes the next row, whatever question is shown.
   if t.showsError:
     r.appendChild(root, rowNode(r, t.errorLine(top), w))
     inc top

@@ -74,11 +74,13 @@ suite "FastHTML Ask: the terminal surface":
     check core.isHeld("q-001")
     check core.current == "q-002"
     # No Undo button or banner on the next question (FHA-AREQ14): row 0
-    # counts the held send, and the body starts on row 2.
+    # counts the held send, and the body starts right under the origin row
+    # (FHA-AREQ25).
     check "1 sending" in t.screenText[0]
     check not t.anyRow("Undo")
     check not t.anyRow("Sending “")
-    check t.bodyTop == 2
+    check t.screenText[2].startsWith(" From host-a:window-1")
+    check t.bodyTop == 3
     check "Cache size" in t.screenText[1]
     check not fileExists(dir / "answers" / "q-001.json")
     check eventsNamed(dir, "question.answered").len == 0
