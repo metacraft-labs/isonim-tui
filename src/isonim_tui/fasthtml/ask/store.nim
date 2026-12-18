@@ -340,11 +340,28 @@ proc parseRequest*(text, dirName: string): Request =
   parsePriorityFields(j, result)
   if result.title.len == 0: result.title = result.id
 
-proc loadQuestion*(s: Store; id: string): QuestionDir =
-  ## Load `queue/<id>`. Raises `StoreError` when it is not a valid question.
+proc resolvedDir*(s: Store): string = s.root / "resolved"
+proc triageDir*(s: Store): string = s.root / "triage"
+
+const QuestionLocations* = ["queue", "resolved", "withdrawn", "triage"]
+  ## Where a question's directory can be, in lookup order: the operator's
+  ## queue (pending, or answered by this app, which never moves it), the
+  ## asking side's `resolved/` (a triage question its manager answered),
+  ## `withdrawn/` and the manager's `triage/` (never listed by the app).
+
+proc locateQuestion*(s: Store; id: string): tuple[location, dir: string] =
+  ## The first of `QuestionLocations` whose `<location>/<id>/request.json`
+  ## exists; ("", "") when none does or `id` is not a question id.
+  if not isValidId(id): return
+  for sub in QuestionLocations:
+    let d = s.root / sub / id
+    if fileExists(d / "request.json"): return (sub, d)
+
+proc loadQuestionAt*(s: Store; id, dir: string): QuestionDir =
+  ## Load the question directory `dir` (any of `QuestionLocations`) of
+  ## `id`. Raises `StoreError` when it is not a valid question.
   if not isValidId(id):
     raise newException(StoreError, "invalid id")
-  let dir = s.questionDir(id)
   let reqPath = dir / "request.json"
   if not fileExists(reqPath):
     raise newException(StoreError, "no request.json")
@@ -357,6 +374,10 @@ proc loadQuestion*(s: Store; id: string): QuestionDir =
     try: readFile(reqPath)
     except IOError as e: raise newException(StoreError, "unreadable request.json: " & e.msg)
   QuestionDir(id: id, dir: dir, request: parseRequest(text, id), requestStamp: stamp)
+
+proc loadQuestion*(s: Store; id: string): QuestionDir =
+  ## Load `queue/<id>`. Raises `StoreError` when it is not a valid question.
+  s.loadQuestionAt(id, s.questionDir(id))
 
 proc scan*(s: Store; known: proc(id: string): bool = nil): ScanResult =
   ## The pending questions, ordered by `created_at` then id, and the queue
@@ -451,6 +472,39 @@ proc makeEvent*(event: string; req: Request; answerPath = "";
      "asker": req.asker, "manager": req.manager,
      "ah_session_id": req.ahSessionId, "answer_path": answerPath,
      "detail": detail}
+
+const MaxEventsTailBytes* = 8 * 1024 * 1024
+  ## How much of the end of `events.jsonl` a lookup reads.
+
+proc questionEvents*(s: Store; id: string; maxBytes = MaxEventsTailBytes): seq[JsonNode] =
+  ## The `events.jsonl` records about `id`, oldest first, read from the last
+  ## `maxBytes` of the log (it only grows; a question's own events are near
+  ## its end). Lines that are not JSON objects are skipped. Missing or
+  ## unreadable log → empty.
+  if not isValidId(id): return
+  let path = s.eventsPath
+  var f: File
+  if not open(f, path, fmRead): return
+  defer: f.close()
+  var text = ""
+  try:
+    let size = f.getFileSize
+    let start = max(0'i64, size - maxBytes.int64)
+    f.setFilePos(start)
+    text = f.readAll()
+    if start > 0:
+      let nl = text.find('\n')
+      text = if nl < 0: "" else: text[nl + 1 .. ^1]
+  except IOError, OSError:
+    return
+  let needle = "\"" & id & "\""
+  for line in text.splitLines():
+    if needle notin line: continue
+    try:
+      let j = parseJson(line)
+      if j.kind == JObject and j.hasKey("id") and j["id"].kind == JString and j["id"].str == id:
+        result.add j
+    except CatchableError: discard
 
 proc readAnswer*(s: Store; id: string): Option[JsonNode] =
   if not s.isAnswered(id): return none(JsonNode)

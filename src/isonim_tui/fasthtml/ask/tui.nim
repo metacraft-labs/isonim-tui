@@ -116,6 +116,8 @@ type
     totalRows: int               ## virtual rows at the last paint
     draftEpoch: int
     shownHeld: bool              ## built from the held values (read-only)
+    recorded: bool               ## built read-only for a client lock (`ClientLock.readOnly`)
+    lockEpoch: int               ## the `ClientLock.epoch` it was built with
     commentsKey: string          ## the thread it was built with
 
   RowKind* = enum
@@ -157,7 +159,22 @@ type
     row, col0, col1: int
     action: HitAction
 
+  ClientLock* = ref object
+    ## `fasthtml-ask client` (`client.nim`): this view shows one question
+    ## only, which may no longer be pending. nil on the app's own terminal,
+    ## where nothing below applies.
+    id*: string
+    headerNote*: string          ## row 0, after the id: the connection ("live", "offline …")
+    banner*: Line                ## a status row under the title (empty: none)
+    lead*: seq[Line]             ## rows above the question's body (the recorded answer);
+                                 ## the whole body when there is no question to show
+    readOnly*: bool              ## nothing can be sent from this pane (answered, withdrawn, offline)
+    readOnlyWhy*: string         ## what a refused Send, message or priority key says
+    values*: JsonNode            ## the values the read-only page shows (the recorded answer); nil: its defaults
+    epoch*: int                  ## bumped by the client on every change (the view is rebuilt)
+
   AskTui* = ref object
+    lock*: ClientLock            ## non-nil in `fasthtml-ask client`
     h*: TerminalTestHarness
     core*: AskCore
     url*: string
@@ -361,6 +378,13 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
                        commentsKey: commentsKeyOf(q))
   proc addLines(lines: seq[Line]) =
     for l in lines: v.parts.add Part(kind: pkLine, line: l, field: -1)
+  # A client pane on an answered (withdrawn, offline) question: its
+  # recorded answer above the page, and no button that could send.
+  let recorded = readOnly and t.lock != nil and t.lock.readOnly
+  v.recorded = recorded
+  if t.lock != nil:
+    addLines(t.lock.lead)
+    v.lockEpoch = t.lock.epoch
   if not q.portable:
     var lines: seq[Line] = @[]
     lines.add plainLine("This question needs a web browser.", TextStyle(bold: true))
@@ -489,6 +513,7 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
       f.cursor = max(0, f.radios.selectedIndex)
       fieldPart(v.addField(f))
     of bkSubmit:
+      if recorded: continue
       let c = form.controls[b.control]
       let label = if isGenericSend(c.label): "Send Answer" else: c.label
       var f = Field(kind: fkButton, controls: @[c.index], label: label, frames: b.frames)
@@ -501,16 +526,19 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
   let fw = fieldWidth(width)
   if commentCtl < 0:
     # The message thread, then the shell's comment field and its Send
-    # Message button.
+    # Message button (none on a recorded, read-only view).
     addLines(@[newSeq[Seg]()])
     addLines(threadLines(q, width))
-    var cf = Field(kind: fkComment,
-                   label: "Comment — sent with the answer, or alone with Send Message (^O)")
-    cf.input = newInput(r, value = comment, placeholder = "a note or a message for the asker", width = fw)
-    let ci = v.addField(cf)
-    labelPart(ci)
-    fieldPart(ci)
-    addSendMessage()
+    if not recorded:
+      var cf = Field(kind: fkComment,
+                     label: "Comment — sent with the answer, or alone with Send Message (^O)")
+      cf.input = newInput(r, value = comment, placeholder = "a note or a message for the asker", width = fw)
+      let ci = v.addField(cf)
+      labelPart(ci)
+      fieldPart(ci)
+      addSendMessage()
+  if recorded:
+    return v
   # A page without a submit button still has one, at the end.
   var hasSubmit = false
   for f in v.fields:
@@ -599,18 +627,24 @@ proc currentView(t: AskTui): QuestionView =
   ## stopped being held.
   let q = t.core.currentQuestion
   if q == nil: return nil
-  let held = t.core.isHeld(q.id)
+  let recorded = t.lock != nil and t.lock.readOnly
+  let held = t.core.isHeld(q.id) or recorded
   let draft = t.core.draftFor(q.id)
   var v = t.views.getOrDefault(q.id)
   let width = t.h.cols
   var rebuild = v == nil or v.width != width or v.shownHeld != held or v.q != q or
-                v.commentsKey != commentsKeyOf(q)
+                v.commentsKey != commentsKeyOf(q) or v.recorded != recorded or
+                (t.lock != nil and v.lockEpoch != t.lock.epoch)
   if not rebuild and draft.isSome and draft.get.epoch != v.draftEpoch: rebuild = true
   if not rebuild: return v
   var st: FormState
   var comment = ""
   var epoch = 0
-  if held:
+  if recorded:
+    let vals = t.lock.values
+    st = if vals != nil and vals.kind == JObject: q.form.stateFromValues(vals)
+         else: q.form.initialState
+  elif held:
     let h = t.core.held[q.id]
     st = q.form.stateFromValues(h.values)
     comment = h.comment
@@ -902,7 +936,31 @@ proc virtualRows(v: QuestionView): seq[VRow] =
 
 proc fmtSecs(s: float): string = $int(s + 0.999)
 
+proc clientHeaderLine(t: AskTui): Line =
+  ## Row 0 of a client pane: which question it is locked to and how it is
+  ## connected; no Prev / Next (the pane never moves).
+  var l: Line = @[]
+  var col = 0
+  proc add(text: string; st = TextStyle(bg: HeaderBg, fg: "white")) =
+    l.add Seg(text: text, style: st)
+    col += displayWidth(text)
+  add(" ")
+  add("◆ " & t.lock.id, TextStyle(bg: HeaderBg, fg: "bright_cyan", bold: true))
+  if t.lock.headerNote.len > 0:
+    add("   " & t.lock.headerNote, TextStyle(bg: HeaderBg, fg: "bright_yellow"))
+  let q = t.core.currentQuestion
+  if q != nil and q.files.len > 0:
+    add("   ")
+    let f0 = col
+    add("[Files (" & $q.files.len & ")]",
+        TextStyle(bg: (if t.filesOpen: "bright_black" else: HeaderBg), fg: "bright_cyan", bold: true))
+    t.hits.add Hit(row: 0, col0: f0, col1: col, action: haFiles)
+  add("   q / ^Q close", TextStyle(bg: HeaderBg, fg: Muted))
+  add(spaces(max(0, t.h.cols - col)))
+  l
+
 proc headerLine(t: AskTui): Line =
+  if t.lock != nil: return t.clientHeaderLine
   let c = t.core
   var l: Line = @[]
   let base = TextStyle(bg: HeaderBg, fg: "white")
@@ -1031,7 +1089,13 @@ proc helpLine(t: AskTui): Line =
                     ("Esc", "back"), ("^S", "send"), ("^Q", "quit")])
   let q = t.core.currentQuestion
   let v = t.currentView
+  if t.lock != nil and (v == nil or v.recorded):
+    var pairs = @[("PgUp/PgDn ↑↓", "scroll")]
+    if q != nil and q.files.len > 0: pairs.add ("^F", "files")
+    pairs.add ("q / ^Q", "close")
+    return keyHelp(pairs)
   if v != nil and v.shownHeld:
+    if t.lock != nil: return keyHelp([("u", "cancel send"), ("q / ^Q", "close")])
     return keyHelp([("u", "cancel send"), ("^P/^N", "prev/next"), ("^Q", "quit")])
   var pairs: seq[(string, string)] = @[]
   let f = t.focusedField
@@ -1050,9 +1114,9 @@ proc helpLine(t: AskTui): Line =
       else: pairs.add [("Enter", "open"), ("←→", "change")]
     of fkButton: pairs.add ("Enter", "send answer")
     of fkSendMessage: pairs.add ("Enter", "send message")
-  pairs.add [("Tab", "next"), ("^S", "send"), ("^O", "msg"), ("^Q", "quit")]
+  pairs.add [("Tab", "next"), ("^S", "send"), ("^O", "msg"), ("^Q", (if t.lock != nil: "close" else: "quit"))]
   if q != nil and q.files.len > 0: pairs.add ("^F", "files")
-  pairs.add ("^P/^N", "prev/next")
+  if t.lock == nil: pairs.add ("^P/^N", "prev/next")
   pairs.add ("PgUp/PgDn", "scroll")
   pairs.add ("M-1..4", "priority")     # last: dropped first on a narrow screen
   # Whole entries are dropped from the end until the line fits.
@@ -1394,6 +1458,9 @@ proc paint*(t: AskTui) =
   if t.showsError:
     r.appendChild(root, rowNode(r, t.errorLine(top), w))
     inc top
+  if t.lock != nil and t.lock.banner.len > 0:
+    r.appendChild(root, rowNode(r, t.lock.banner, w))
+    inc top
   t.bodyTop = top
   t.bodyHeight = max(1, t.h.rows - top - 2)   # the status row and the key help below
   t.shown.setLen(0)
@@ -1411,6 +1478,11 @@ proc paint*(t: AskTui) =
       if used >= t.bodyHeight: break
       r.appendChild(root, rowNode(r, l, w))
       inc used
+  elif v == nil and t.lock != nil:
+    for l in t.lock.lead:
+      if used >= t.bodyHeight: break
+      r.appendChild(root, rowNode(r, l, w))
+      inc used
   elif v == nil:
     let lines = @[plainLine(""), plainLine("  No pending questions.", TextStyle(bold: true)),
                   plainLine(""),
@@ -1422,7 +1494,7 @@ proc paint*(t: AskTui) =
       r.appendChild(root, rowNode(r, l, w))
       inc used
   else:
-    if v.shownHeld and used < t.bodyHeight:
+    if v.shownHeld and not v.recorded and used < t.bodyHeight:
       let lead = " This answer is being sent in " & fmtSecs(t.core.remaining(v.q.id)) & " s — "
       const cancel = "[ Cancel send: u ]"
       let line = @[Seg(text: lead, style: TextStyle(fg: "bright_yellow", bold: true)),
@@ -1624,6 +1696,9 @@ proc caretCol*(t: AskTui): int =
 
 proc submitCurrent*(t: AskTui; submitter = -1): SubmitResult =
   ## Collect the current question's values and hold them (Undo Send).
+  if t.lock != nil and t.lock.readOnly:
+    t.message = t.lock.readOnlyWhy
+    return SubmitResult(status: ssBadValues, message: t.lock.readOnlyWhy)
   let v = t.currentView
   if v == nil: return SubmitResult(status: ssUnknownQuestion, message: "no question")
   if v.shownHeld:
@@ -1739,6 +1814,9 @@ proc textFocused(t: AskTui): bool =
 proc setPriority*(t: AskTui; level: string): PriorityResult =
   ## Set the priority of the session of the question on screen; it stays
   ## on screen.
+  if t.lock != nil and t.lock.readOnly:
+    t.message = t.lock.readOnlyWhy
+    return PriorityResult(status: psUnknownQuestion, message: t.lock.readOnlyWhy)
   let q = t.core.currentQuestion
   if q == nil: return PriorityResult(status: psUnknownQuestion, message: "no question")
   result = t.core.setSessionPriority(q.id, level, sfTui)
@@ -1758,6 +1836,9 @@ proc doHit(t: AskTui; a: HitAction) =
 proc sendMessage*(t: AskTui): CommentResult =
   ## Send the comment field as a message to the asker, without answering:
   ## the question stays pending and the rest of the form is untouched.
+  if t.lock != nil and t.lock.readOnly:
+    t.message = t.lock.readOnlyWhy
+    return CommentResult(message: t.lock.readOnlyWhy)
   let v = t.currentView
   if v == nil: return CommentResult(message: "no question")
   let cfi = v.commentField
@@ -2004,6 +2085,12 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
     let digitLevel = ev.priorityLevel({})
     if ev.isKey("q", {modCtrl}) or ev.isKey("c", {modCtrl}):
       t.quitRequested = true
+    elif t.lock != nil and ev.isKey("q") and not t.textFocused:
+      # A client pane closes on `q` too, outside a text field.
+      t.quitRequested = true
+    elif t.lock != nil and (ev.isKey("p", {modCtrl}) or ev.isKey("n", {modCtrl}) or
+                            ev.isKey("left", {modAlt}) or ev.isKey("right", {modAlt})):
+      t.message = "This pane shows " & t.lock.id & " only; Prev / Next are in the questions app."
     elif ev.isKey("e", {modCtrl}):
       t.dismissError()
     elif altLevel.len > 0:

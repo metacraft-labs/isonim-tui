@@ -32,6 +32,21 @@ section expands the commit summary into 1–3 sentences of context.
   in a pane of the same server counts by whoever views that pane. The tmux
   probing runs on its own thread, every `tmux` / `ps` killed after 3 s, so a
   slow tmux server never stalls the web server or the terminal.
+- `fasthtml-ask client --question <id>` shows one question in a terminal pane
+  beside the running app, locked to it and moving nothing else: a pending one
+  is answered there (the app holds and writes the answer), an answered one
+  shows "✓ ALREADY ANSWERED" with the recorded answer, the question read-only
+  and its files, a withdrawn or unknown one says so; it follows the app over
+  its event stream and reads the state directory read-only while the app is
+  away. `GET /api/question/<id>` answers for every state.
+- The browser's top bar has a "Go to q-..." box (an id or a pasted URL), and
+  a tab on a question that is no longer pending shows its state in a banner,
+  the recorded answer, and the page read-only with its files.
+- All tabs of a browser share one event stream (one tab holds it, the others
+  get its updates over a BroadcastChannel), so a 7th tab no longer hangs at
+  the browser's per-server connection limit; and a held answer's countdown is
+  sent as a small `tick` event instead of the whole state every second.
+
 - `fasthtml-ask --graphics=auto|kitty|kitty-direct|sixel|iterm2|unicode|sextant|halfblock|off`
   (and `$FASTHTML_ASK_GRAPHICS`) draws a question's content as pictures in the
   terminal while its form controls stay interactive widgets between them. The

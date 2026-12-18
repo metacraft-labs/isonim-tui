@@ -7,6 +7,7 @@
 ##                [--on-answer-cmd CMD] [--on-answer-timeout-secs S]
 ##                [--on-comment-cmd CMD] [--on-priority-cmd CMD] [--no-tui]
 ##                [--graphics auto|kitty|kitty-direct|sixel|iterm2|unicode|off]
+##   fasthtml-ask client --question ID [--url URL | --dir DIR] [--graphics MODE]
 ##   fasthtml-ask validate [--json] FILE-OR-DIR
 ##
 ## See the module documentation of `isonim_tui/fasthtml/ask/app` and
@@ -20,6 +21,9 @@ import isonim_tui/fasthtml/graphics
 const Usage = """
 Usage:
   fasthtml-ask [serve] [options]      run the terminal and web surfaces
+  fasthtml-ask client --question ID [--url URL | --dir DIR] [--graphics MODE]
+                                      one question in this terminal, beside
+                                      the running app (answered or not)
   fasthtml-ask validate [--json] PATH check a page or directory against the
                                       portable FastHTML subset
 
@@ -54,6 +58,25 @@ Options for serve:
                             halfblock, or off (text). Form controls stay
                             interactive text widgets. Default
                             $FASTHTML_ASK_GRAPHICS, else auto.
+"""
+
+const ClientUsage = """
+Usage: fasthtml-ask client --question ID [--url URL | --dir DIR] [--graphics MODE]
+
+Shows one question in this terminal, locked to it, beside the running app:
+answer it (Send, the undo window and Cancel send, messages, priority, its
+referenced files with Ctrl+F) when it is pending; when it is already
+answered, the recorded answer and the question read-only; when it was
+withdrawn or does not exist, says so. Nothing moves in the app's terminal or
+in any browser tab. q (outside a text field) or Ctrl+Q closes it; the app
+keeps running.
+
+  --question ID   the question (q-...)
+  --dir DIR       the app's state directory: its `url` file names the app,
+                  and it is read directly (read-only) while the app is away
+                  (default $FASTHTML_ASK_DIR, else $XDG_STATE_HOME/fasthtml-ask)
+  --url URL       the app's URL with its token (default: DIR/url)
+  --graphics MODE as for serve (default $FASTHTML_ASK_GRAPHICS, else auto)
 """
 
 proc fail(msg: string; code = 2) =
@@ -131,9 +154,41 @@ proc serveMain(args: seq[string]) =
   except OSError as e:
     fail("could not start: " & e.msg, 1)
 
+proc clientMain(args: seq[string]) =
+  let d = defaultOptions()
+  var opts = ClientOptions(dir: d.dir, graphics: d.graphics)
+  var p = initOptParser(args, longNoVal = @["help"])
+  for kind, key, val in p.getopt():
+    case kind
+    of cmdLongOption, cmdShortOption:
+      case key
+      of "question", "q", "id": opts.id = val
+      of "dir": opts.dir = val
+      of "url": opts.url = val
+      of "graphics":
+        let (ok, mode) = parseGraphicsMode(val)
+        if not ok: fail("--graphics must be one of " & graphicsModeNames() & ", got " & val)
+        opts.graphics = mode
+      of "help", "h":
+        stdout.write ClientUsage
+        quit(0)
+      else: fail("unknown option --" & key & "\n" & ClientUsage)
+    of cmdArgument:
+      if opts.id.len == 0: opts.id = key
+      else: fail("unexpected argument " & key & "\n" & ClientUsage)
+    of cmdEnd: discard
+  if opts.id.len == 0: fail("client needs --question <id>\n" & ClientUsage)
+  if opts.dir.len == 0 and opts.url.len == 0: fail("--dir is empty")
+  try:
+    runClientPane(opts)
+  except AppError as e:
+    fail(e.msg)
+
 when isMainModule:
   var args = commandLineParams()
-  if args.len > 0 and args[0] == "validate":
+  if args.len > 0 and args[0] == "client":
+    clientMain(args[1 .. ^1])
+  elif args.len > 0 and args[0] == "validate":
     validateMain(args[1 .. ^1])
   elif args.len > 0 and args[0] == "serve":
     serveMain(args[1 .. ^1])
