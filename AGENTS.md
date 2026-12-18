@@ -116,6 +116,18 @@ same value typing as `forms.nim`, and `tests/fasthtml_fixtures/parity.html`
 is checked against both. Keep everything here generic: the repository is
 public.
 
+Audio, video and SVG drawing are add-ons (FHA-AREQ24):
+`fasthtml/capabilities.nim` is the boundary the core knows (handler types
+and `FastHtmlCapabilities`, every handler `nil` by default), and
+`fasthtml/addons/` holds `svg_resvg` (libresvg through `dlopen`), `audio`,
+`video` and their shared `players` (exact-pid child processes) and
+`media_probe`. No core module imports `addons/`; a client registers the
+add-ons it wants (`tools/fasthtml_ask/fasthtml_ask.nim` registers all three,
+`-d:fasthtmlNoSvg` / `NoAudio` / `NoVideo` leave one out).
+`tests/test_fasthtml_minimal_no_addons.nim` proves a client without them
+compiles none of it. `fasthtml/svg.nim` (core) is the safe SVG subset both
+the validator and the SVG add-on enforce.
+
 ## Architectural decisions
 
 - **Why isonim-tui doesn't reimplement signals.** The reactive core

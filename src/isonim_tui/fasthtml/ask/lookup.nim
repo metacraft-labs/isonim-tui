@@ -154,6 +154,7 @@ proc recordJson*(l: Lookup; store: Store; core: AskCore = nil): JsonNode =
       result["title"] = %q.title
       result["type"] = %q.qtype
       result["portable"] = %q.portable
+      result["scripted"] = %q.scripted
       result["revision"] = %req.revision
       result["updated_at"] = %req.updatedAt
       result["comments"] = q.commentsJson

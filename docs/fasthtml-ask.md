@@ -9,7 +9,8 @@ so a send can be undone, as in a mail client.
 The questions are written by other programs into a state directory, and
 those programs read the answers back from it. The pages follow the portable
 FastHTML subset described below: plain HTML forms with a small kit of
-classes, no scripts of their own.
+classes, audio, video and safe SVG, and, when a page needs it, script of its
+own (run in the browser; the terminal shows the page without it).
 
 ## Running it
 
@@ -592,11 +593,13 @@ browser:
 - **Elements:** `div section header footer p h1–h6 span strong em code pre
   blockquote ul ol li dl dt dd hr br details summary figure figcaption table
   thead tbody tr th td img a form label fieldset legend input select option
-  textarea button`.
+  textarea button audio video source`, and inline `svg` (below).
 - **Input types:** `text number range checkbox radio email url date`.
 - **Attributes:** `name value type min max step checked selected multiple
   placeholder required data-ah-required data-ah-choice data-ah-other-for data-ah-submit data-ah-chart id for
-  class alt src href colspan rowspan open style`.
+  class alt src href colspan rowspan open style`; on `audio`, `video` and
+  `source` also `controls poster preload muted loop playsinline autoplay width
+  height type title`.
 - **CSS:** `display` (`block inline flex grid none`), flex and grid layout,
   `gap`, margins, paddings, borders, sizes, `color`, `background-color`,
   `border-radius`, font size, weight and style, `text-align`, `line-height`,
@@ -607,9 +610,78 @@ browser:
   `{"type", "x", "series": [{"name", "values"}], "xLabel", "yLabel"}`;
   `type` is `bar`, `line` or `scatter`.
 
-Images come from the question's directory or a `data:` URL. A page outside the
-subset still works in the browser; the terminal then shows its title, the parts
-that are outside the subset, and the page's URL.
+Images, audio, video and posters come from the question's directory or a
+`data:` URL, never from another site. A page outside the subset still works in
+the browser; the terminal then shows its title, the parts that are outside the
+subset, and the page's URL.
+
+### Audio, video, SVG and scripts
+
+```html
+<audio controls preload="metadata" title="Alert sound"><source src="alert.wav" type="audio/wav"></audio>
+<video controls poster="poster.png" width="640" height="360"><source src="demo.mp4" type="video/mp4"></video>
+<svg width="240" height="120" viewBox="0 0 240 120"><title>Error budget</title>
+  <rect x="20" y="40" width="40" height="70" fill="#e33"/><circle cx="200" cy="70" r="28" fill="#36f"/>
+  <text x="10" y="22">budget</text></svg>
+<img src="chart.svg" alt="Error budget">
+```
+
+- **Audio and video** play in the browser; the server sends the types
+  (`.mp3 .wav .ogg .oga .opus .m4a .flac .webm .mp4 .svg`) and answers byte
+  ranges (`206 Partial Content`), so seeking works, iOS Safari included.
+- **SVG** may be inline or a `.svg` file: `svg g rect line polyline polygon
+  circle ellipse path text tspan defs clipPath title desc linearGradient
+  radialGradient stop image`, with their presentation attributes. Never:
+  `<script>`, `<foreignObject>`, `<animate>` and its kin, `<set>`, `<filter>`,
+  `<use>`, `<style>`, `on…` handlers, or a reference out of the drawing (an
+  `href` or `url(…)` to anything but `#id`, or a `data:` image). A `.svg` file
+  of the question's directory is checked by the same rules, and must stay
+  under 1 MiB.
+- **Scripts** may be inline or a file of the question's directory; never a
+  URL of another site. Such a page is *scripted*: the browser runs it framed
+  without access to the app's origin, and what it proposes to send is shown
+  in a bar outside the page and held only when you press **Send** there. The
+  terminal shows the page without its script.
+
+In the terminal, `fasthtml-ask` draws them with its add-ons (below): an SVG
+as a picture (with the graphics of [Graphics in the terminal](#graphics-in-the-terminal));
+an audio clip as a line with its format and length and **▶ Play**, **■ Stop**
+and **↗ Open** buttons (`←`/`→` choose, `Enter` or a click presses); a video
+as its poster, its format, length and size, and **▶ Play**, **■ Stop** and
+**↗ WebUI**. Playback runs a player of the host: `$FASTHTML_ASK_AUDIO_PLAYER`
+(a command line; the file is added at its end), else `afplay` on macOS, else
+the first of `ffplay`, `pw-play`, `paplay`, `aplay`; for video
+`$FASTHTML_ASK_VIDEO_PLAYER`, else `mpv`, `ffplay`, `vlc` or the system's
+opener. Only one plays at a time. **■ Stop**, moving to another question and
+quitting stop it — that process and no other.
+
+#### Add-ons
+
+SVG drawing, audio and video are add-ons of the FastHTML runtime
+(`isonim_tui/fasthtml/addons/`): a program that shows FastHTML pages opts in
+to each, and one that does not register an add-on does not compile it.
+`fasthtml-ask` carries all three unless it is built with
+`-d:fasthtmlNoSvg`, `-d:fasthtmlNoAudio` or `-d:fasthtmlNoVideo`. Without an
+add-on the element is still validated and shows a card in its place:
+`[Audio: <title> — audio add-on not enabled]`, `[Video: <title> — open in
+WebUI]` with the page's URL, `[SVG: <title> — svg add-on not enabled]`.
+
+```nim
+import isonim_tui/fasthtml/capabilities
+import isonim_tui/fasthtml/addons/[svg_resvg, audio]   # no video in this client
+var caps: FastHtmlCapabilities
+registerSvgResvgAddon(caps)
+registerAudioAddon(caps)
+# pass `caps` to layoutPage / layoutPageHybrid, or AppOptions.caps / newAskTui
+```
+
+The SVG add-on draws with [resvg](https://github.com/linebender/resvg)'s C
+library, `libresvg`, loaded the first time an SVG is drawn: from
+`$RESVG_LIB_PATH` when it is set (the dev shell sets it), else
+`libresvg.so` / `libresvg.dylib` where the system loader finds it. Where it
+is missing, each SVG shows `[SVG: <title> — libresvg not found …]`. A
+240 × 120 chart takes about 2 ms; the first SVG of a run also loads the
+system's fonts (about half a second), once.
 
 In the terminal, text, tables, cards, side-by-side layouts and charts are drawn
 with characters; images are shown as a captioned placeholder naming the file;
@@ -740,8 +812,9 @@ focused.
 terminal, terminal mouse-and-keyboard, HTTP, referenced-files,
 messages/edit, restart-handoff, priority, tabs and question URLs, Undo
 without a button, errors, author-form, empty-choice, terminal-graphics,
-client-pane (`GET /api/question/<id>` and `fasthtml-ask client`) and
-event-stream tick suites (`tests/test_fasthtml_*.nim`).
+client-pane (`GET /api/question/<id>` and `fasthtml-ask client`),
+event-stream tick, media / SVG add-on and no-add-on client suites
+(`tests/test_fasthtml_*.nim`).
 `tests/real_terminal/test_real_fasthtml_ask_client.nim` runs `fasthtml-ask
 client` in a real pty beside the running app. `just
 test-real-terminal` includes `tests/real_terminal/test_real_fasthtml_ask.nim`,

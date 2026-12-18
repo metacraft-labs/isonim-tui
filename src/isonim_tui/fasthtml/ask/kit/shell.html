@@ -523,11 +523,14 @@
   }
 
   /* --- the frame ------------------------------------------------------- */
+  // Only the kit's client runs in a portable page without script of its own
+  // (FHA-AREQ24): that page may share the origin and hold a send at once.
+  function trusted(q) { return !!(q && q.portable && !q.scripted); }
   function frameUrl(cur) {
     return "q/" + encodeURIComponent(cur.id) + "/" + (cur.reloads ? "?rev=" + cur.reloads : "");
   }
   function loadFrame(cur) {
-    frame.setAttribute("sandbox", cur.portable ? "allow-scripts allow-same-origin" : "allow-scripts");
+    frame.setAttribute("sandbox", trusted(cur) ? "allow-scripts allow-same-origin" : "allow-scripts");
     frameLoading = true;
     frame.src = frameUrl(cur);
   }
@@ -655,7 +658,7 @@
       if (shownId !== "rec:" + rec.id) {
         shownId = "rec:" + rec.id; shownKey = rec.page_key; carry = null; pendingProposal = null;
         $("commit").classList.remove("on");
-        frame.setAttribute("sandbox", rec.portable ? "allow-scripts allow-same-origin" : "allow-scripts");
+        frame.setAttribute("sandbox", trusted(rec) ? "allow-scripts allow-same-origin" : "allow-scripts");
         frameLoading = true;
         frame.src = rec.page_url;
       } else sendRecord();
@@ -1104,9 +1107,9 @@
     } else if (m.type === "ah.feedback.submit") {
       var resp = (m.payload || {}).response;
       if (!tab()) showNotice("This question is not pending; nothing was sent", true);
-      else if (tab().portable) send(resp);
+      else if (trusted(tab())) send(resp);
       else {
-        // A non-portable page runs its own script: its proposal is confirmed here,
+        // A non-portable or scripted page runs its own script: its proposal is confirmed here,
         // outside the page, before it is held.
         pendingProposal = resp;
         $("proposal").textContent = JSON.stringify(resp, null, 2);

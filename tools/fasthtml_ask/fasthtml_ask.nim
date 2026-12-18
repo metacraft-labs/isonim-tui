@@ -12,11 +12,25 @@
 ##
 ## See the module documentation of `isonim_tui/fasthtml/ask/app` and
 ## `docs/fasthtml-ask.md` for the on-disk protocol.
+##
+## The SVG, audio and video add-ons (FHA-AREQ24) are compiled in unless
+## built with `-d:fasthtmlNoSvg`, `-d:fasthtmlNoAudio` or
+## `-d:fasthtmlNoVideo`; without one, its elements show their fallback card.
 
 import std/[os, parseopt, strutils, json]
 import isonim_tui/fasthtml/portable
 import isonim_tui/fasthtml/ask/app
 import isonim_tui/fasthtml/graphics
+import isonim_tui/fasthtml/capabilities
+when not defined(fasthtmlNoSvg): import isonim_tui/fasthtml/addons/svg_resvg
+when not defined(fasthtmlNoAudio): import isonim_tui/fasthtml/addons/audio
+when not defined(fasthtmlNoVideo): import isonim_tui/fasthtml/addons/video
+
+proc addonCapabilities(): FastHtmlCapabilities =
+  ## The add-ons this build carries (SVG first: a video poster may be an SVG).
+  when not defined(fasthtmlNoSvg): registerSvgResvgAddon(result)
+  when not defined(fasthtmlNoAudio): registerAudioAddon(result)
+  when not defined(fasthtmlNoVideo): registerVideoAddon(result)
 
 const Usage = """
 Usage:
@@ -58,6 +72,17 @@ Options for serve:
                             halfblock, or off (text). Form controls stay
                             interactive text widgets. Default
                             $FASTHTML_ASK_GRAPHICS, else auto.
+
+Media and SVG (add-ons built into this binary unless it was built with
+-d:fasthtmlNoSvg / -d:fasthtmlNoAudio / -d:fasthtmlNoVideo):
+  <svg> and .svg images     drawn with libresvg, loaded at the first one from
+                            $RESVG_LIB_PATH, else libresvg.so / .dylib
+  <audio>                   Play / Stop / Open in the terminal; the player is
+                            $FASTHTML_ASK_AUDIO_PLAYER (the file appended), else
+                            afplay, ffplay, pw-play, paplay or aplay
+  <video>                   its poster, length and Play / Stop; the player is
+                            $FASTHTML_ASK_VIDEO_PLAYER, else mpv, ffplay, vlc or
+                            the host's opener
 """
 
 const ClientUsage = """
@@ -114,6 +139,7 @@ proc validateMain(args: seq[string]) =
 
 proc serveMain(args: seq[string]) =
   var opts = defaultOptions()
+  opts.caps = addonCapabilities()
   var p = initOptParser(args, longNoVal = @["no-token", "ephemeral-token", "no-tui", "help"])
   for kind, key, val in p.getopt():
     case kind
@@ -156,7 +182,7 @@ proc serveMain(args: seq[string]) =
 
 proc clientMain(args: seq[string]) =
   let d = defaultOptions()
-  var opts = ClientOptions(dir: d.dir, graphics: d.graphics)
+  var opts = ClientOptions(dir: d.dir, graphics: d.graphics, caps: addonCapabilities())
   var p = initOptParser(args, longNoVal = @["help"])
   for kind, key, val in p.getopt():
     case kind

@@ -36,7 +36,7 @@
 
 import std/[unittest, json, os, strutils, sequtils, options, times, sets]
 from std/unicode import runes
-import isonim_tui
+import isonim_tui except GraphicsTier, gtKittyPlaceholder, gtKittyDirect, gtSixelNative, gtITerm2Direct, gtUnicodeOctant, gtUnicodeSextant, gtAsciiFallback  # nim-termctl's tiers; this suite means fasthtml/graphics'
 import isonim_tui/events
 import isonim_tui/text/width
 import isonim_tui/fasthtml/[graphics, layout, dom, forms]

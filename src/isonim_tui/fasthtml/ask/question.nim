@@ -30,6 +30,8 @@ type
     doc*: FhDocument
     form*: FhForm
     portable*: bool
+    scripted*: bool          ## the page runs script of its own (FHA-AREQ24): a browser
+                             ## runs it sandboxed, its proposals confirmed outside it
     violations*: seq[Violation]
     loadError*: string       ## non-empty when the page could not be read
     files*: seq[RefFileView] ## the referenced files, in request order
@@ -334,6 +336,7 @@ proc loadPage*(qd: QuestionDir): Question =
     try:
       let report = validatePath(qd.dir, skipDirs = ["files"])
       result.violations = report.violations
+      result.scripted = report.scripted
     except CatchableError as e:
       result.violations = @[Violation(file: ".", line: 0, kind: "parse", name: e.msg)]
     # The synthesized form is portable by construction; validate it when
@@ -342,6 +345,7 @@ proc loadPage*(qd: QuestionDir): Question =
       for v in validateDocument(result.doc, "(synthesized)"):
         result.violations.add v
     result.portable = result.violations.len == 0
+  if result.doc.isScripted: result.scripted = true
 
 # ----------------------------------------------------------------------------
 # For the surfaces' state

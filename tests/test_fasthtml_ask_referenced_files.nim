@@ -165,9 +165,15 @@ suite "FastHTML Ask: referenced files on disk":
     let q = loadPage(initStore(dir).loadQuestion("q-001"))
     check q.violations.len == 0
     check q.portable
-    # The same HTML file as a page of the question is a violation: the
-    # validator does read it outside files/.
+    check not q.scripted
+    # The same HTML file as a page of the question counts: the validator
+    # does read it outside files/. Its inline script is allowed since
+    # FHA-AREQ24 and makes the question scripted.
     copyFile(qdir / "files" / "f-04-page.html", qdir / "other.html")
+    let withPage = loadPage(initStore(dir).loadQuestion("q-001"))
+    check withPage.scripted
+    # A page outside the subset there makes it non-portable.
+    writeFile(qdir / "other.html", "<html><body><iframe src=\"x.html\"></iframe></body></html>")
     check not loadPage(initStore(dir).loadQuestion("q-001")).portable
 
   test "symlinks out of the question's directory are refused":

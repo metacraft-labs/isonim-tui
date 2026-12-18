@@ -736,7 +736,7 @@ proc questionDetailJson*(c: AskCore; q: Question): JsonNode =
   ## One question as a surface shows it: the state's `current` and
   ## `GET /api/questions/<id>` (spec §5.2, §8). `draft` is the held answer
   ## while held, else the draft an Undo restored.
-  result = %*{"id": q.id, "title": q.title, "type": q.qtype, "portable": q.portable,
+  result = %*{"id": q.id, "title": q.title, "type": q.qtype, "portable": q.portable, "scripted": q.scripted,
               "held": c.held.hasKey(q.id), "revision": q.request.revision,
               "updated_at": q.request.updatedAt,
               "page_key": q.pageKey, "reloads": q.reloads,
@@ -817,7 +817,7 @@ proc stateJson*(c: AskCore): JsonNode =
   for q in c.questions:
     let e = %*{"id": q.id, "title": q.title, "type": q.qtype,
               "created_at": q.request.createdAt, "asker": q.request.asker,
-              "manager": q.request.manager, "portable": q.portable,
+              "manager": q.request.manager, "portable": q.portable, "scripted": q.scripted,
               "held": c.held.hasKey(q.id), "revision": q.request.revision,
               "files": q.files.len, "comments": q.comments.len,
               "page_key": q.pageKey, "reloads": q.reloads,
