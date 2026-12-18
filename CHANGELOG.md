@@ -6,6 +6,19 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` (FHA-M19): a blocking native question has no banner and takes
+  no messages (FHA-AREQ20). The browser's priority selector reads **Blocking**,
+  locked; the comment strip, **Send message** and the thread are gone there
+  and in the terminal and client pane; `Ctrl+Enter` / `Ctrl+O` send nothing and
+  `POST /api/comment` answers 409. While another question is shown, a
+  `N blocking ▶` chip (browser) and `[ N blocking ▶ ^G ]` (terminal status
+  row) count the blocking questions waiting and go to the first. "Other" is one of a choice's options
+  (FHA-AREQ23): a `__other__` radio or checkbox paired with a text field
+  marked `data-ah-other-for`. Typing into the text picks Other and unselects
+  the option picked before, and a blank Other is an empty choice. After Send
+  the browser shows the next question at once (FHA-AREQ22): the 202 carries
+  `next_detail`, the state is serialized once per version, and a timed-out
+  notify command is killed without the loop waiting for it.
 - `fasthtml-ask`'s browser page works on a phone (FHA-AREQ21): at 768 px and
   narrower the top bar wraps with no sideways scrolling, controls are 44 px
   tall and fields 16 px (no iOS zoom on focus), the page fills `100dvh` inside

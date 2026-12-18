@@ -55,6 +55,9 @@ type
     mimes: MimeDB
     running: bool
     lookupCache: LookupCache     ## content of questions that are not pending (`GET /api/question/<id>`)
+    stateText: string            ## `shellState` serialized at `stateVersion` (`stateTextNow`)
+    stateVersion: int            ## the core's version `stateText` is of; -1: none yet
+    stateSerializations*: int    ## how many times the state was serialized for it (tests)
 
 proc newToken*(): string =
   ## 128 random bits, hex encoded.
@@ -137,8 +140,19 @@ proc shellState(s: AskServer): JsonNode =
   result = s.core.stateJson
   result["reconnect_hint"] = %(if s.reconnectHint.len > 0: s.reconnectHint else: DefaultReconnectHint)
 
+proc stateTextNow(s: AskServer): string =
+  ## The shell's state as JSON text, serialized once per core version: a
+  ## Send's 202 and the event stream's push after it share one
+  ## serialization (with hundreds of questions pending it is hundreds of
+  ## KB). Every change to what the state says bumps the version.
+  if s.stateVersion != s.core.version or s.stateText.len == 0:
+    s.stateText = $s.shellState
+    s.stateVersion = s.core.version
+    inc s.stateSerializations
+  s.stateText
+
 proc stateEvent(s: AskServer): string =
-  "event: state\ndata: " & $s.shellState & "\n\n"
+  "event: state\ndata: " & s.stateTextNow & "\n\n"
 
 proc tickEvent*(s: AskServer): string =
   ## The countdown between changes: `event: tick` with the version and the
@@ -353,8 +367,7 @@ proc answer(s: AskServer; req: Request; id: string) {.async.} =
   case r.status
   of ssHeld, ssCommitted:
     let res = %*{"status": (if r.status == ssHeld: "held" else: "committed"),
-                 "undo_window_secs": s.core.undoWindow,
-                 "state": s.shellState}
+                 "undo_window_secs": s.core.undoWindow}
     if tab:
       # The tab's own move after the Send (spec §8 Tabs): the same rule as
       # the terminal's, over the tab's copy.
@@ -363,8 +376,16 @@ proc answer(s: AskServer; req: Request; id: string) {.async.} =
       discard s.core.navAfterSubmit(n)
       if s.core.find(n.current) == nil: n.current = s.core.topUnheld()
       res["next_id"] = %n.current
+      # The question the tab moves to, as `GET /api/questions/<id>` gives
+      # it: the tab shows it without a second round trip.
+      let nq = s.core.find(n.current)
+      if nq != nil: res["next_detail"] = s.core.questionDetailJson(nq)
       for k, v in s.tabNavJson(n): res[k] = v
-    await req.sendJson(Http202, res)
+    # The state is spliced in as text: the same serialization the event
+    # stream pushes for this version.
+    var body = $res
+    body = body[0 ..< body.len - 1] & ",\"state\":" & s.stateTextNow & "}"
+    await req.respond(Http202, body, securityHeaders({"Content-Type": "application/json"}))
   of ssUnknownQuestion:
     await req.sendJson(Http404, %*{"error": r.message})
   of ssAlreadyHeld:
@@ -401,6 +422,7 @@ proc commentRoute(s: AskServer; req: Request) {.async.} =
   if not r.ok:
     let code = if r.message.startsWith("could not write"): Http500
                elif "larger" in r.message: Http413
+               elif r.message == BlockingNoMessages: Http409
                else: Http400
     await req.sendJson(code, %*{"error": r.message})
     return

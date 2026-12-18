@@ -42,6 +42,7 @@ type
     maxConcurrent*: int
     waiting: Deque[NotifyJob]
     running: seq[RunningJob]
+    reaping: seq[Process]   ## killed hooks not yet reaped (`poll` reaps them, never waiting)
 
 proc newNotifyRunner*(command: string; timeoutSecs = 60.0;
                       maxConcurrent = 4): NotifyRunner =
@@ -106,25 +107,43 @@ proc finish(rj: RunningJob; code: int): NotifyOutcome =
     NotifyOutcome(id: rj.job.id, args: rj.job.args, delivered: false,
       detail: "exit " & $code & (if errors.strip.len > 0: ": " & tail(errors.strip, 500) else: ""))
 
-proc kill(rj: RunningJob; why: string): NotifyOutcome =
-  rj.process.kill()
-  discard rj.process.waitForExit(1000)
-  rj.process.close()
+proc kill(r: NotifyRunner; rj: RunningJob; why: string): NotifyOutcome =
+  ## SIGKILL the hook and hand it to `reaping`: the app's loop (the HTTP
+  ## server's thread) never waits for a process to go away. A later `poll`
+  ## reaps it.
+  try: rj.process.kill()
+  except OSError: discard
+  r.reaping.add rj.process
   discard readAndRemove(rj.outPath)
   discard readAndRemove(rj.errPath)
   NotifyOutcome(id: rj.job.id, args: rj.job.args, delivered: false, detail: why)
 
+proc reap(r: NotifyRunner) =
+  ## Collect the killed hooks that have exited (`waitpid` with `WNOHANG`).
+  var still: seq[Process] = @[]
+  for p in r.reaping:
+    if p.peekExitCode() == -1: still.add p
+    else: p.close()
+  r.reaping = still
+
+proc reapingPids*(r: NotifyRunner): seq[int] =
+  ## The killed hooks not reaped yet (tests).
+  if r != nil:
+    for p in r.reaping: result.add p.processID
+
 proc poll*(r: NotifyRunner; now = epochTime()): seq[NotifyOutcome] =
   ## Start queued hooks while there is room, and collect the outcomes of
-  ## those that finished or timed out. Call from the app's loop.
+  ## those that finished or timed out. Call from the app's loop. Never
+  ## waits for a process.
   if not r.enabled: return
+  r.reap()
   result.add r.startNext(now)
   var still: seq[RunningJob] = @[]
   for rj in r.running:
     let code = rj.process.peekExitCode()
     if code == -1:
       if now - rj.started > r.timeoutSecs:
-        result.add rj.kill("timed out after " & $int(r.timeoutSecs) & " s; killed")
+        result.add r.kill(rj, "timed out after " & $int(r.timeoutSecs) & " s; killed")
       else:
         still.add rj
       continue
@@ -144,8 +163,13 @@ proc drain*(r: NotifyRunner; deadlineSecs: float): seq[NotifyOutcome] =
     if r.busy: sleep(20)
   result.add r.poll()
   for rj in r.running:
-    result.add rj.kill("still running when the app quit; killed")
+    result.add r.kill(rj, "still running when the app quit; killed")
   r.running = @[]
+  # Quitting: give the killed hooks a moment to be reaped, never more.
+  let reapBy = epochTime() + 1.0
+  while r.reaping.len > 0 and epochTime() < reapBy:
+    r.reap()
+    if r.reaping.len > 0: sleep(5)
   while r.waiting.len > 0:
     let job = r.waiting.popFirst()
     result.add NotifyOutcome(id: job.id, args: job.args, delivered: false,

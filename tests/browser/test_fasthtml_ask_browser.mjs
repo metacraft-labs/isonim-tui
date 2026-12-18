@@ -157,6 +157,32 @@
 //   label holding a radio or checkbox — "every control at least 44px tall"
 //   fails on the page's checkbox label (26px).
 //
+// FHA-M19 (a tenth app, a 2 s undo window, 1000x760): a blocking native
+// question ranked above an urgent one shows no banner, no comment strip, no
+// Send message and no thread (its agent message on disk), the selector
+// locked on Blocking; Ctrl+Enter sends nothing, the digit keys set no
+// priority, POST api/comment is 409. "Other" is one of the radios: Option 1,
+// then typing in Other picks Other and unselects Option 1, Option 1 again
+// unselects Other (its text kept, unsent); the Other radio focuses its text;
+// a blank Other is refused; with text the answer is written and the tab
+// shows the next question with no GET api/questions/<id> (`next_detail`)
+// while the terminal shows a third question (so `current` cannot stand in).
+// Negative control: the urgent, non-blocking question keeps the strip, the
+// thread and Send message, which work by Ctrl+Enter and by the button. A
+// blocking question arriving then shows a "1 blocking ▶" chip and moves
+// nothing; a click on it goes there, where the chip is gone.
+// falsifying_mutation: in shell.html never show #blocking-chip
+//   (`chip.hidden = true`) — "the blocking chip" times out.
+// falsifying_mutation: in shell.html show #foot on a blocking question
+//   (`missing ? "none" : ""`) — "no Comment, no Send message" fails.
+// falsifying_mutation: in shell.html pass `adopt(j.next_id, null)` — "no
+//   GET api/questions/<id>" fails.
+// falsifying_mutation: in feedback-client.js drop the `input` / `focusin`
+//   listeners — "typing in Other picks Other" fails.
+// falsifying_mutation: in shell.html put the `#blocking` banner back
+//   ("BLOCKING · native question — answering unblocks notifications") —
+//   "no banner" fails.
+//
 // The CDP client: a tab whose renderer is killed (chrome://kill) fails the call waiting on it
 // at once (not after its 30 s deadline), while another tab's call in flight
 // is answered.
@@ -1517,6 +1543,179 @@ try {
   assert.equal(desk.close, "none");
   ok("FHA-M17: negative control: on a 1000x760 desktop the drawer still opens by itself beside the question");
   await stopApp(a9);
+
+  // --- FHA-M19: a blocking native question; Other as a radio; a Send moves on at once
+  const state10 = join(root, "state10");
+  const otherPage10 = (title) => kitHead + "<h1>" + title + "</h1><form class=ah-stack><fieldset data-ah-choice>" +
+    "<label><input type=radio name=answer value=Flat> Flat</label>" +
+    "<label><input type=radio name=answer value=Nested> Nested</label>" +
+    "<label><input type=radio name=answer value=__other__> Other</label>" +
+    "<input type=text name=answer_other data-ah-other-for=answer placeholder='Another answer'>" +
+    "</fieldset><div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>";
+  const q10 = (id, title, at, extra) => {
+    const dir = join(state10, "queue", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "options", created_at: at,
+      asker: "host-n:w1", html_entry: "index.html", ...extra }));
+    writeFileSync(join(dir, "index.html"), otherPage10(title));
+    writeFileSync(join(dir, "comments.jsonl"), JSON.stringify({ id: "c-agent-" + id, ts: "2026-12-18T08:00:00Z",
+      author: "agent", text: "agent note on " + id }) + "\n");
+  };
+  q10("q-a01", "Native ask", "2026-12-18T08:05:00Z", { ah_session_id: "s-n", session_priority: "blocking",
+    native_question: { source: "ah+tmux", tool_name: "AskUserQuestion", ah_inbox_item_id: "s-n@1" } });
+  q10("q-a02", "Urgent ask", "2026-12-18T08:00:00Z", { ah_session_id: "s-u", session_priority: "urgent" });
+  q10("q-a03", "Normal ask", "2026-12-18T07:00:00Z", { ah_session_id: "s-o" });
+  const a10 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state10,
+    "--undo-window-secs", "2"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a10);
+  const url10 = await firstLine(a10.stdout, /(http:\/\/\S+)/, 10000);
+  const tab10 = await newTab();
+  await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false }, tab10);
+  const shows10 = (title) => waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title)} &&
+    ${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback && ${FD}.querySelector('h1') &&
+    ${FD}.querySelector('h1').textContent === ${JSON.stringify(title)}`, "shows " + title, 8000, tab10);
+  // A real mouse click at the centre of what `expr` names (in the frame when
+  // `inFrame`), checked to be what is drawn there.
+  const click10 = async (expr, inFrame = false) => {
+    const c = await evaluate(`(() => { const el = (${expr}); if (!el) return null;
+      el.scrollIntoView({ block: 'center' });
+      const r = el.getBoundingClientRect(), fr = document.getElementById('frame').getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const hit = (${inFrame} ? document.getElementById('frame').contentDocument : document).elementFromPoint(x, y);
+      return { x: x + (${inFrame} ? fr.left : 0), y: y + (${inFrame} ? fr.top : 0), hit: hit === el || el.contains(hit) ||
+        (hit && hit.control === el) }; })()`, tab10);
+    assert.ok(c, "nothing to click: " + expr);
+    assert.ok(c.hit, "something else is drawn over " + expr);
+    for (const type of ["mousePressed", "mouseReleased"])
+      await send("Input.dispatchMouseEvent", { type, x: c.x, y: c.y, button: "left", clickCount: 1 }, tab10);
+  };
+  const view10 = () => evaluate(`(() => { const vis = (id) => { const e = document.getElementById(id);
+      return !!e && e.offsetParent !== null && e.getClientRects().length > 0; };
+    const sel = document.getElementById('priority');
+    return { blockingEl: !!document.getElementById('blocking'), banner: /answering unblocks notifications/i.test(document.body.innerText),
+      foot: vis('foot'), comment: vis('comment'), sendMsg: vis('send-message'), thread: vis('thread'),
+      threadText: document.getElementById('thread').textContent, selDisabled: sel.disabled, selValue: sel.value,
+      selText: sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : "" }; })()`, tab10);
+  const lines10 = (id) => readFileSync(join(state10, "queue", id, "comments.jsonl"), "utf8").trim().split("\n").length;
+
+  await send("Page.navigate", { url: url10 }, tab10);
+  await shows10("Native ask");
+  const st10 = await (await fetch(url10 + "api/state")).json();
+  assert.deepEqual(st10.questions.map((q) => [q.id, q.effective_priority]), [["q-a01", "blocking"], ["q-a02", "urgent"], ["q-a03", "normal"]]);
+  assert.equal(st10.questions[0].blocking, true);                 // vacuity guard
+  await sleep(500);
+  let V = await view10();
+  assert.deepEqual(V, { blockingEl: false, banner: false, foot: false, comment: false, sendMsg: false, thread: false,
+    threadText: "", selDisabled: true, selValue: "blocking", selText: "Blocking" }, JSON.stringify(V));
+  ok("FHA-M19: a blocking question first (above urgent): no banner, no Comment, no Send message, no thread; the selector locked on Blocking");
+
+  // Ctrl+Enter (the Send message key) and the priority keys do nothing.
+  await evaluate(`(() => { const c = document.getElementById('comment'); c.value = 'sneaky';
+    c.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })); return true; })()`, tab10);
+  await evaluate(`document.activeElement && document.activeElement.blur(), true`, tab10);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "4", code: "Digit4", text: "4", windowsVirtualKeyCode: 52 }, tab10);
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "4", code: "Digit4", windowsVirtualKeyCode: 52 }, tab10);
+  await sleep(700);
+  assert.equal(lines10("q-a01"), 1);
+  assert.equal(existsSync(join(state10, "session-priorities.json")), false);
+  const direct = await evaluate(`fetch('api/comment', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'q-a01', text: 'direct' }) }).then(r => r.status)`, tab10);
+  assert.equal(direct, 409);
+  assert.equal(lines10("q-a01"), 1);
+  ok("FHA-M19: on a blocking question Ctrl+Enter sends no message, the keys set no priority, POST api/comment is 409");
+
+  // Other: Flat, then a click into Other's text and typing: Other picked,
+  // Flat unselected; Flat again: Other unselected, its text kept but unsent.
+  const picks10 = () => evaluate(`(() => { const d = ${FD}; const on = (v) => d.querySelector('input[value=' + v + ']').checked;
+    return { flat: on('Flat'), nested: on('Nested'), other: on('__other__'), text: d.querySelector('[name=answer_other]').value,
+      focus: d.activeElement && d.activeElement.name || '', values: ${F}.AhFeedback.collect(null) }; })()`, tab10);
+  await click10(`${FD}.querySelector('input[value=Flat]')`, true);
+  let P = await picks10();
+  assert.ok(P.flat && !P.other, JSON.stringify(P));
+  await click10(`${FD}.querySelector('[name=answer_other]')`, true);
+  await send("Input.insertText", { text: "my own words" }, tab10);
+  P = await picks10();
+  assert.deepEqual([P.flat, P.nested, P.other, P.text], [false, false, true, "my own words"], JSON.stringify(P));
+  assert.deepEqual(P.values, { answer: "__other__", answer_other: "my own words" });
+  await click10(`${FD}.querySelector('input[value=Flat]')`, true);
+  P = await picks10();
+  assert.deepEqual([P.flat, P.other, P.text], [true, false, "my own words"], JSON.stringify(P));
+  assert.deepEqual(P.values, { answer: "Flat", answer_other: "" });
+  // A click on the Other radio picks it and puts the caret in its text.
+  await click10(`${FD}.querySelector('input[value=__other__]')`, true);
+  P = await picks10();
+  assert.deepEqual([P.flat, P.other, P.focus], [false, true, "answer_other"], JSON.stringify(P));
+  ok("FHA-M19: Option 1, then typing in Other picks Other and unselects it; Option 1 again unselects Other (text kept, unsent); the Other radio focuses its text");
+
+  // A blank Other is an empty choice: refused in the shell, nothing posted.
+  await evaluate(`(${FD}.querySelector('[name=answer_other]').value = '', true)`, tab10);
+  await click10(`${FD}.querySelector('[data-ah-submit]')`, true);
+  await waitFor(`/nothing chosen/.test(document.getElementById('notice').textContent)`, "blank Other refused", 8000, tab10);
+  assert.equal((await (await fetch(url10 + "api/state")).json()).held.length, 0);
+  // With text: held; the tab moves to the next question from the 202 alone.
+  await click10(`${FD}.querySelector('[name=answer_other]')`, true);
+  await send("Input.insertText", { text: "in my words" }, tab10);
+  // The terminal shows another question (as when the operator answers in the
+  // browser while the terminal sits elsewhere), so the state's `current` is
+  // not the tab's next question and only `next_detail` spares the fetch.
+  assert.equal(await evaluate(`fetch('api/select', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'q-a03' }) }).then(r => r.status)`, tab10), 200);
+  await evaluate(`(() => { window.__gets = []; const f = window.fetch;
+    window.fetch = function (u, o) { if (!o || !o.method || o.method === 'GET') window.__gets.push(String(u)); return f.apply(this, arguments); };
+    return true; })()`, tab10);
+  await click10(`${FD}.querySelector('[data-ah-submit]')`, true);
+  await shows10("Urgent ask");
+  const gets10 = await evaluate(`window.__gets`, tab10);
+  // The next question (q-a02) is never fetched: it came with the 202. (The
+  // sent question itself may be refetched when the push marks it held.)
+  assert.deepEqual(gets10.filter((u) => /api\/questions\/q-a02$/.test(u)), [], JSON.stringify(gets10));
+  const stop10 = Date.now() + 10000;
+  while (!existsSync(join(state10, "answers", "q-a01.json")) && Date.now() < stop10) await sleep(200);
+  const ans10 = JSON.parse(readFileSync(join(state10, "answers", "q-a01.json"), "utf8"));
+  assert.deepEqual(ans10.response, { answer: "__other__", answer_other: "in my words" }, JSON.stringify(ans10));
+  assert.equal(ans10.comment, "");
+  ok("FHA-M19: a blank Other is refused; with text the answer is written, and the tab shows the next question with no GET api/questions/<next id>");
+
+  // Negative control: the urgent, non-blocking question keeps them all.
+  await sleep(300);
+  V = await view10();
+  assert.deepEqual([V.blockingEl, V.banner, V.foot, V.comment, V.sendMsg, V.thread, V.selDisabled, V.selValue],
+    [false, false, true, true, true, true, false, "urgent"], JSON.stringify(V));
+  assert.match(V.threadText, /agent note on q-a02/);
+  await click10(`document.getElementById('comment')`);
+  await send("Input.insertText", { text: "a note for the asker" }, tab10);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", modifiers: 2, windowsVirtualKeyCode: 13 }, tab10);
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", modifiers: 2, windowsVirtualKeyCode: 13 }, tab10);
+  await waitFor(`Array.from(document.querySelectorAll('#thread .msg.operator .text')).some((t) => t.textContent === 'a note for the asker')`,
+    "the message in the thread", 8000, tab10);
+  assert.equal(lines10("q-a02"), 2);
+  await click10(`document.getElementById('comment')`);
+  await send("Input.insertText", { text: "by the button" }, tab10);
+  await click10(`document.getElementById('send-message')`);
+  await waitFor(`Array.from(document.querySelectorAll('#thread .msg.operator .text')).some((t) => t.textContent === 'by the button')`,
+    "the button's message in the thread", 8000, tab10);
+  assert.equal(lines10("q-a02"), 3);
+  ok("FHA-M19: negative control: a non-blocking question shows Comment, Send message and its thread; Ctrl+Enter and the button send");
+
+  // A blocking question arriving while the tab shows another: a chip, never
+  // a jump; a click on it goes there, and on a blocking question it is gone.
+  const chip10 = () => evaluate(`(() => { const c = document.getElementById('blocking-chip');
+    return { shown: !c.hidden && c.offsetParent !== null, text: c.textContent,
+      title: document.getElementById('title').textContent }; })()`, tab10);
+  assert.equal((await chip10()).shown, false);
+  q10("q-a04", "Native two", "2026-12-18T08:10:00Z", { ah_session_id: "s-n2", session_priority: "blocking",
+    native_question: { source: "ah+tmux", tool_name: "AskUserQuestion", ah_inbox_item_id: "s-n2@1" } });
+  await waitFor(`!document.getElementById('blocking-chip').hidden`, "the blocking chip", 10000, tab10);
+  let C = await chip10();
+  assert.deepEqual(C, { shown: true, text: "1 blocking ▶", title: "Urgent ask" });
+  await sleep(1000);
+  assert.equal((await chip10()).title, "Urgent ask");          // never moved by itself
+  await click10(`document.getElementById('blocking-chip')`);
+  await shows10("Native two");
+  C = await chip10();
+  assert.equal(C.shown, false);
+  ok("FHA-M19: a blocking question arriving while another is shown: a \"1 blocking ▶\" chip, no jump; a click goes to it, and there the chip is gone");
+  await stopApp(a10);
 
   // --- the CDP client: a killed renderer fails its tab's calls at once ----
   // A renderer that dies never answers; the client must fail the calls

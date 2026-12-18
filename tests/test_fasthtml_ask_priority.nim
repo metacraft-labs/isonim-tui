@@ -584,7 +584,7 @@ suite "FastHTML Ask: the blocking layer (FHA-AREQ20)":
     check c.priorityOf(c.find("q-b")).blocking
     check c.ids == @["q-b", "q-u"]
 
-  test "the terminal's row 1 and the web shell show the badge":
+  test "the terminal's row 1 tag; the web shell's locked selector, no banner (FHA-M19)":
     let dir = freshDir("prio-blocking-tui")
     discard nativeQ(dir, "q-b", "2026-12-18T05:01:00Z", "s-b", "h:b")
     discard q(dir, "q-u", "2026-12-18T05:00:00Z", "s-u", "h:u", %*{"session_priority": "urgent"})
@@ -598,9 +598,10 @@ suite "FastHTML Ask: the blocking layer (FHA-AREQ20)":
     check c.current == "q-u"
     check "[URGENT] Title q-u" in t.screenText[1]
     check "BLOCKING" notin t.screenText[1]
-    # The shell carries the badge element and shows it from `blocking`.
+    # The shell has no banner (FHA-M19): the selector, locked, reads Blocking.
     let shell = readFile(currentSourcePath().parentDir.parentDir /
                          "src/isonim_tui/fasthtml/ask/kit/shell.html")
-    check "id=\"blocking\"" in shell
-    check BlockingBadge in shell
+    check "id=\"blocking\"" notin shell
+    check BlockingBadge notin shell
+    check "value=\"blocking\" disabled hidden" in shell
     check "cur.blocking" in shell

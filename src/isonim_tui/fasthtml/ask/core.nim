@@ -593,6 +593,9 @@ proc draftFor*(c: AskCore; id: string): Option[Draft] =
   if c.drafts.hasKey(id):
     result = some(c.drafts[id])
 
+const BlockingNoMessages* =
+  "a blocking native question takes no messages: its session reads nothing until it is answered"
+
 proc comment*(c: AskCore; id, text: string; surface = sfTui): CommentResult =
   ## Message the asker about `id` without answering it: append to
   ## `queue/<id>/comments.jsonl`, log `question.commented` and start the
@@ -603,6 +606,10 @@ proc comment*(c: AskCore; id, text: string; surface = sfTui): CommentResult =
   let body = text.strip
   if body.len == 0: return CommentResult(message: "the message is empty")
   if text.len > MaxCommentBytes: return CommentResult(message: "the message is larger than 64 KiB")
+  if c.priorityOf(q).blocking:
+    # A live native question (FHA-AREQ20): its session reads nothing until
+    # its dialog is answered, so a message could never reach it.
+    return CommentResult(message: BlockingNoMessages)
   if c.remote != nil: return c.remote.comment(id, text)
   let now = c.wallClock()
   let cid = newCommentId(now)
@@ -719,6 +726,12 @@ proc addPriority*(c: AskCore; j: JsonNode; q: Question) =
 
 proc pageKey(q: Question): string = q.id & ":" & $q.reloads
 
+proc otherFieldsJson(q: Question): JsonNode =
+  ## `{group: its Other text field's name}` (spec §4.4): the shell's empty
+  ## choice check reads a group's `__other__` through it.
+  result = newJObject()
+  for (g, name) in q.form.otherFields: result[g] = %name
+
 proc questionDetailJson*(c: AskCore; q: Question): JsonNode =
   ## One question as a surface shows it: the state's `current` and
   ## `GET /api/questions/<id>` (spec §5.2, §8). `draft` is the held answer
@@ -729,7 +742,8 @@ proc questionDetailJson*(c: AskCore; q: Question): JsonNode =
               "page_key": q.pageKey, "reloads": q.reloads,
               "referenced_files": q.referencedFilesJson,
               "referenced_files_rejected": q.rejectedFilesJson,
-              "comments": q.commentsJson, "choice_fields": %q.choiceFields}
+              "comments": q.commentsJson, "choice_fields": %q.choiceFields,
+              "other_fields": q.otherFieldsJson}
   c.addPriority(result, q)
   if c.held.hasKey(q.id):
     result["draft"] = %*{"values": c.held[q.id].values, "comment": c.held[q.id].comment}
@@ -791,6 +805,12 @@ proc heldJson*(c: AskCore): JsonNode =
     result.add %*{"id": h.id, "title": (if q != nil: q.title else: h.id),
                   "remaining_ms": int(c.remaining(h.id) * 1000), "surface": $h.surface}
 
+proc blockingWaiting*(c: AskCore): seq[string] =
+  ## The blocking questions not being sent, in queue order (FHA-AREQ20): what
+  ## the surfaces' "N blocking" chip counts and goes to.
+  for q in c.questions:
+    if not c.held.hasKey(q.id) and c.priorityOf(q).blocking: result.add q.id
+
 proc stateJson*(c: AskCore): JsonNode =
   ## The model both surfaces draw, as the web shell receives it.
   var qs = newJArray()
@@ -812,5 +832,7 @@ proc stateJson*(c: AskCore): JsonNode =
   %*{"version": c.version, "current": cur, "position": c.position,
      "total": c.questions.len, "pending": c.pendingCount, "questions": qs,
      "held": held, "undo_window_secs": c.undoWindow, "notice": c.notice,
+     "blocking_waiting": (let bw = c.blockingWaiting; %*{"count": bw.len,
+                          "next": (if bw.len > 0: bw[0] else: "")}),
      "error": (if c.errorId > 0: %*{"id": c.errorId, "message": c.errorMessage, "at": c.errorAt}
                else: newJNull())}

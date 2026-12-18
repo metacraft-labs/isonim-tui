@@ -125,10 +125,11 @@
   #boost { color: var(--ah-accent); border-color: var(--ah-accent); cursor: help; }
   #prio-why { font-size: .85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32em; }
   #prio-why[hidden] { display: none; }
-  /* A live native question (FHA-AREQ20): above urgent, unmistakable. */
-  #blocking { color: #fff; background: var(--ah-danger); border: 2px solid var(--ah-danger); font-weight: 700;
-    letter-spacing: .02em; padding: 2px 10px; border-radius: 4px; white-space: nowrap; }
-  #blocking[hidden] { display: none; }
+  /* A live native question (FHA-AREQ20): the selector, locked, reads Blocking. */
+  /* Blocking questions waiting while another is shown: a chip, never a jump. */
+  #blocking-chip { color: var(--ah-danger); border-color: var(--ah-danger); font-weight: 700; }
+  #blocking-chip[hidden] { display: none; }
+  #priority.p-blocking { color: #fff; background: var(--ah-danger); border-color: var(--ah-danger); font-weight: 700; opacity: 1; }
   /* Go to a question by id (FHA-AREQ19): paste an id or a URL. */
   #goto { display: flex; gap: 4px; align-items: center; margin: 0; }
   #goto-id { width: 13em; font-size: .85em; padding: 2px 8px; font-family: var(--ah-mono); }
@@ -163,7 +164,6 @@
     #bar .title { flex: 1 1 100%; order: -1; min-width: 0; }
     #right { flex-wrap: wrap; gap: 6px; min-width: 0; }
     #prio-why { flex: 1 1 100%; max-width: 100%; white-space: normal; }
-    #blocking { white-space: normal; }
     #goto { flex: 1 1 12em; min-width: 0; }
     #goto-id { flex: 1 1 auto; width: auto; min-width: 0; }
     button, select, #goto-id, #files-toggle, #file-wrap, #files-close {
@@ -195,8 +195,8 @@
   <button id="next" title="Next question, highest priority first (Alt+→)">Next ▶</button>
   <select id="priority" class="p-normal" aria-label="Session priority" title="This question's session priority (keys 1–4)">
     <option value="urgent">Urgent</option><option value="high">High</option>
-    <option value="normal">Normal</option><option value="low">Low</option></select>
-  <span id="blocking" role="status" hidden>BLOCKING · native question — answering unblocks notifications</span>
+    <option value="normal">Normal</option><option value="low">Low</option>
+    <option value="blocking" disabled hidden>Blocking</option></select>
   <span id="boost" class="chip" hidden>+boost</span>
   <span id="prio-why" class="muted" hidden></span>
   <form id="goto" autocomplete="off" title="Go to a question: paste its id (q-…) or its URL">
@@ -205,6 +205,7 @@
   <span class="title" id="title">No questions</span>
   <span id="right">
     <span id="updated" hidden></span>
+    <button id="blocking-chip" class="chip" hidden title="Blocking native questions are waiting: go to the first">0 blocking ▶</button>
     <button id="files-toggle" class="chip" hidden aria-pressed="false" title="Referenced files">Files (0)</button>
     <span id="pending" class="muted"></span>
     <span id="conn" class="wait" role="status" aria-live="polite">● Connecting…</span>
@@ -344,6 +345,7 @@
   }
 
   function tab() { return missing ? null : tabDetail; }
+  function isBlocking(q) { return !!(q && q.blocking); }
   function entryOf(id) {
     if (!state || !id) return null;
     for (var i = 0; i < state.questions.length; i++) if (state.questions[i].id === id) return state.questions[i];
@@ -455,30 +457,45 @@
   var LEVELS = ["urgent", "high", "normal", "low"];
   function renderPriority(cur) {
     var sel = $("priority"), boost = $("boost"), why = $("prio-why");
-    sel.disabled = !cur;
-    var level = cur && cur.session_priority || "normal";
+    // A blocking native question (FHA-AREQ20) has no banner: the selector,
+    // locked, reads Blocking.
+    var blocking = !!(cur && cur.blocking);
+    sel.disabled = !cur || blocking;
+    var level = blocking ? "blocking" : (cur && cur.session_priority || "normal");
     sel.value = level;
     sel.className = "p-" + level;
     var boosted = !!(cur && cur.boosted);
     boost.hidden = !boosted;
-    var blk = $("blocking"), blocking = !!(cur && cur.blocking);
-    blk.hidden = !blocking;
-    if (blocking) {
-      blk.textContent = cur.badge || "BLOCKING · native question — answering unblocks notifications";
-      blk.title = "A live " + (cur.native_tool || "native") + " dialog waits in the asking session" +
-        (cur.native_source ? " (found via " + cur.native_source + ")" : "") + "; your answer is typed into it";
-    }
     var text = cur ? cur.priority_explanation || "" : "";
     boost.title = text;
-    sel.title = (text || "Normal priority") + " — this question's session priority (keys 1–4)";
+    sel.title = blocking
+      ? "Blocking: a live " + (cur.native_tool || "native") + " dialog waits in the asking session" +
+        (cur.native_source ? " (found via " + cur.native_source + ")" : "") + "; your answer is typed into it"
+      : (text || "Normal priority") + " — this question's session priority (keys 1–4)";
     var show = !!cur && !blocking && (boosted || cur.effective_priority !== "normal");
     why.hidden = !show;
     why.textContent = show ? text : "";
     why.title = text;
   }
+  // "N blocking ▶" while the tab shows a question that is not blocking and
+  // blocking ones wait unheld (FHA-AREQ20): a click goes to the first; the
+  // tab never moves by itself.
+  function renderBlockingChip(cur) {
+    var chip = $("blocking-chip"), bw = (state && state.blocking_waiting) || { count: 0, next: "" };
+    var show = bw.count > 0 && !!bw.next && !isBlocking(cur);
+    chip.hidden = !show;
+    if (show) chip.textContent = bw.count + " blocking ▶";
+  }
+  function goToBlocking() {
+    var bw = state && state.blocking_waiting;
+    if (!bw || !bw.next) return;
+    if (tabId && tabId !== bw.next && entryOf(tabId)) { tabHistory.push(tabId); if (tabHistory.length > 256) tabHistory.shift(); }
+    adopt(bw.next, null);
+  }
   function setPriority(level) {
     var cur = tab();
     if (!cur) { showNotice("Priority failed: there is no question on screen", true); return; }
+    if (cur.blocking) { showNotice("A blocking native question ranks first; its priority is locked", true); return; }
     api("priority", { id: cur.id, priority: level }).then(function (j) {
       if (j._status >= 400) {
         showNotice("Priority failed: " + (j.error || ("error " + j._status)), true);
@@ -605,6 +622,7 @@
     syncUrl(cur ? cur.title : (missing ? mt : null));
     drawNotice();
     renderPriority(cur);
+    renderBlockingChip(cur);
     var mb = $("missing");
     mb.classList.toggle("on", !!missing);
     drawRecord();
@@ -619,7 +637,11 @@
     var rec = cur ? null : record();
     $("empty").style.display = cur || missing ? "none" : "block";
     frame.style.display = cur || rec ? "block" : "none";
-    $("foot").style.display = missing ? "none" : "";
+    // No comment strip, Send message or thread on a blocking native
+    // question (FHA-AREQ20): its session reads nothing until it is answered.
+    var blocking = isBlocking(cur || rec);
+    $("foot").style.display = missing || blocking ? "none" : "";
+    if (blocking) $("comment").value = "";
     var held = cur && cur.held;
     $("held").classList.toggle("on", !!held);
     if (held) {
@@ -792,6 +814,17 @@
   function field(values, name) {
     return Object.prototype.hasOwnProperty.call(values, name) ? values[name] : undefined;
   }
+  // A group answered Other (`__other__`) says what its Other text field
+  // says (`other_fields`, question.nim `choiceValueEmpty`).
+  function choiceValueEmpty(q, values, name) {
+    var v = field(values, name), others = q.other_fields || {};
+    var picks = v === "__other__" || (Array.isArray(v) && v.indexOf("__other__") >= 0);
+    if (!picks) return isEmptyValue(v);
+    // A multi-choice group: any real option picked says something.
+    if (Array.isArray(v) && v.some(function (e) { return e !== "__other__" && !isEmptyValue(e); })) return false;
+    if (!Object.prototype.hasOwnProperty.call(others, name)) return false;
+    return isEmptyValue(field(values, others[name]));
+  }
   function emptyChoice(q, values, comment) {
     if (!blank(comment || "")) return false;
     var obj = values !== null && typeof values === "object" && !Array.isArray(values);
@@ -800,14 +833,14 @@
       // A page that marks its choice (`data-ah-choice`), of any type.
       if (obj) {
         if (!isEmptyValue(field(values, "comment"))) return false;
-        for (var i = 0; i < marked.length; i++) if (!isEmptyValue(field(values, marked[i]))) return false;
+        for (var i = 0; i < marked.length; i++) if (!choiceValueEmpty(q, values, marked[i])) return false;
       }
       return true;
     }
     if (q.type !== "options") return false;
     if (!obj) return true;
     for (var k in values) {
-      if (Object.prototype.hasOwnProperty.call(values, k) && !isEmptyValue(values[k])) return false;
+      if (Object.prototype.hasOwnProperty.call(values, k) && !choiceValueEmpty(q, values, k)) return false;
     }
     return true;
   }
@@ -815,10 +848,11 @@
   function send(response) {
     var cur = tab();
     if (!cur) { showNotice("Send failed: there is no question on screen", true); return; }
-    if (emptyChoice(cur, response, $("comment").value)) { showNotice(EMPTY_CHOICE, true); return; }
+    var comment = isBlocking(cur) ? "" : $("comment").value;
+    if (emptyChoice(cur, response, comment)) { showNotice(EMPTY_CHOICE, true); return; }
     showNotice("Sending…");
     api("questions/" + encodeURIComponent(cur.id) + "/answer",
-        tabBody({ response: response, comment: $("comment").value })).then(function (j) {
+        tabBody({ response: response, comment: comment })).then(function (j) {
       if (j._status >= 400) { showNotice("Send failed: " + (j.error || ("error " + j._status)), true); return; }
       showNotice("");
       delete appliedEpoch[cur.id];
@@ -827,7 +861,9 @@
       // terminal and the other tabs stay where they are.
       tabSeen = j.seen || tabSeen; tabHistory = j.history || tabHistory;
       applyState(j.state);
-      if (j.next_id && j.next_id !== tabId) adopt(j.next_id, null);
+      // The next question comes with the answer (`next_detail`): no second
+      // round trip before it is on screen.
+      if (j.next_id && j.next_id !== tabId) adopt(j.next_id, j.next_detail || null);
       else { reconcile(); draw(); }
     }, failed("Send"));
   }
@@ -835,6 +871,7 @@
   /* --- messages to the asker (no answer) -------------------------------- */
   function sendMessage() {
     var cur = tab();
+    if (isBlocking(cur)) return;                      // no messages on a blocking question
     var text = $("comment").value;
     if (!cur || !text.trim()) { $("comment").focus(); return; }
     var btn = $("send-message");
@@ -853,7 +890,7 @@
   }
   function renderThread(cur) {
     var t = $("thread");
-    var list = (cur && cur.comments) || [];
+    var list = (cur && !isBlocking(cur) && cur.comments) || [];
     var key = (cur ? cur.id : "") + ":" + list.map(function (c) { return c.id; }).join(",");
     if (key === threadKey) return;
     threadKey = key;
@@ -1106,6 +1143,7 @@
     var onMq = function () { if (mq.matches && filesOpen) { filesOpen = false; renderFiles(shown()); } };
     if (mq.addEventListener) mq.addEventListener("change", onMq); else if (mq.addListener) mq.addListener(onMq);
   } catch (e) { /* no matchMedia: never a phone */ }
+  $("blocking-chip").onclick = goToBlocking;
   $("goto").onsubmit = function (ev) { ev.preventDefault(); goTo($("goto-id").value); };
   $("goto-id").addEventListener("input", function () { $("goto-id").classList.remove("bad"); });
   $("comment").addEventListener("keydown", function (ev) {
