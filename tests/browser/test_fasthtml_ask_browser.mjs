@@ -135,11 +135,14 @@
 //
 // FHA-M17 (a ninth app, a 15 s undo window; a 390x844 then a 375x812 phone
 // with mobile emulation and real taps): a question with files fills the
-// width with the drawer shut and a 44px `Files (2)` chip; the chip opens the
+// width with the drawer shut and a `Files (2)` chip on screen in the bar;
+// the chip opens the
 // drawer over the whole screen with wrapped lines and a 44px `× Close`, which
 // gives the question back; going to another question closes it; no sideways
 // scrolling in the shell or the page (a ten-column table, a 400-character
-// code line); every control 44px tall and every field 16px, shell and page;
+// code line); the bars compact (see below); the bar's controls 36px tall,
+// the comment strip's 40px, every control of the page and of the open Go to
+// strip 44px, every field 16px;
 // pick, Send, Prev to the Undo Send strip, Cancel send, a message, Send again
 // (written) and the Go to box, all by taps; a 1000x760 desktop still opening
 // the drawer by itself beside the question (negative control).
@@ -149,10 +152,9 @@
 //   phone query — "the drawer covers the screen" fails.
 // falsifying_mutation: drop the 16px font-size rules of the phone query
 //   (shell.html) — "every field at least 16px" fails on the comment box.
-// falsifying_mutation: drop the 44px min-height of buttons in both phone
-//   queries (shell.html's and feedback-kit.css's, which the shell links too;
-//   either alone still gives a 390px phone's shell 44px buttons) — "a 44px
-//   Files (2) chip" fails (37px).
+// falsifying_mutation: drop the 36px min-height of the bar's buttons in
+//   shell.html's phone query — the phone's general 44px rule applies:
+//   "the bars are compact" fails (a 53px bar).
 // falsifying_mutation: in feedback-kit.css drop the 44px min-height of a
 //   label holding a radio or checkbox — "every control at least 44px tall"
 //   fails on the page's checkbox label (26px).
@@ -165,6 +167,44 @@
 //   `display: flex; align-items: center` again — "generated option labels
 //   wrap" fails (the <code> items do not wrap: the page is 548px wide).
 // vacuity_guard: one line of the first label's text is wider than the phone.
+// The bars on the phone, on a question with a long title and session, six
+// messages and a fieldset holding a 300-character code line and a wide
+// table: the top bar is one row (Prev, the position, Next, the session pill
+// cut with "…" and the title on one line, all on screen) at most 48px with
+// Prev and Next 36-40px, the comment strip at most 52px with its box one
+// 40px line, the two together at most 100px; the messages at most a fifth of
+// the screen and 112px; the question at least 60% of the screen; nothing sideways in the shell or the page. Go to is hidden behind
+// its toggle (aria-expanded false); a tap opens it as a strip under the bar,
+// focused, 44px, on screen; a bad id shows its notice under the strip; the
+// toggle closes it; Go by taps goes there and closes it. A tap on the pill
+// shows the whole label in a strip the screen's width; another hides it. On
+// a 1280x800 desktop the bar, Go to, Prev / Next, the pill, the notice, the
+// comment strip and the messages keep their desktop styles, and a click on
+// the pill does nothing (negative control).
+// vacuity_guard: the messages, the title and the code line are each longer
+//   than the phone gives them.
+// falsifying_mutation: drop `flex-wrap: nowrap; overflow-x: auto` from the
+//   phone #bar rule (shell.html) — "the bars are compact" fails (the bar
+//   wraps: 116px).
+// falsifying_mutation: drop the phone `#foot` padding rule (shell.html) —
+//   "the bars are compact" fails (the strip 57px).
+// falsifying_mutation: make the phone `#foot textarea` 44px again
+//   (shell.html) — "the bars are compact" fails (the strip 53px).
+// falsifying_mutation: drop the phone #thread rule (shell.html) — "the
+//   messages take a few lines" fails (135px).
+// falsifying_mutation: drop the phone `#goto { display: none; }` (shell.html)
+//   — "Go to waits behind its toggle" fails.
+// falsifying_mutation: drop `#goto.open` from the phone strip rule
+//   (shell.html) — "Go to opened" times out.
+// falsifying_mutation: drop `min-width: 0` from the fieldset rule
+//   (feedback-kit.css) — "nothing sideways" fails (the page is wider than
+//   the phone).
+// falsifying_mutation: give the desktop the phone's `#foot { padding: 4px
+//   8px; }` (outside the phone query, shell.html) — "the desktop keeps its
+//   bars" fails.
+// falsifying_mutation: drop the phone `#bar { margin-bottom:
+//   var(--ah-notice-space) }` (shell.html) — the notice strip covers the
+//   Undo Send strip: "something else is drawn over cancel-send" fails.
 //
 // FHA-M19 (a tenth app, a 2 s undo window, 1000x760): a blocking native
 // question ranked above an urgent one shows no banner, no comment strip, no
@@ -210,15 +250,16 @@
 // selectable, in its own teal colours; still there beside a 180-character
 // title; following Next, Prev and Go to; on an answered question opened by
 // Go to; cut with "…" on a very long label; hidden on a question with no
-// origin metadata (negative control); on the phone at the top of the bar,
-// the whole width, wrapped, with no sideways scrolling.
+// origin metadata (negative control); on the phone in the bar's one row, a
+// tap showing it whole under the bar, the whole width, wrapped, with no
+// sideways scrolling.
 // falsifying_mutation: in shell.html make renderOrigin() always hide the
 //   pill (`el.hidden = true`) — "#origin reads From <label>" times out.
 // falsifying_mutation: in lookup.recordJson drop `result.addOrigin(req)` —
 //   "#origin on an answered question opened by Go to" times out.
-// falsifying_mutation: drop the phone query's #origin rule (shell.html) —
-//   "the pill on top, the whole width" fails (the pill keeps its desktop
-//   width beside the title).
+// falsifying_mutation: drop the phone query's #origin.whole rule (shell.html)
+//   — the pill stays in the row: FHA-M17's "the whole label in a strip under
+//   the bar" fails (before this section runs).
 //
 // FHA-M21 (a thirteenth app; FHA-AREQ26), 1000x760 then a 390x844 phone: any
 // part of an id in the Go to box. `2230a1` + Enter goes straight to
@@ -1408,6 +1449,18 @@ try {
     "<label><input type=checkbox name=b value=x> <strong>The app</strong> - rebuild " + code9 + " and " + code9 + "</label>" +
     "<label><input type=checkbox name=b value=y> <strong>Short</strong></label></div></fieldset>" +
     "<div class=ah-actions><button data-ah-submit>Send</button></div></form></section></body></html>");
+  // The bars: a long title and session, six messages, a wide fieldset.
+  const title905 = "Phone bars: a question title far too long for one row of a phone screen";
+  const label905 = "host-p:a-long-window-name@lead-manager";
+  q9("q-905", title905, "2026-12-18T09:05:00Z", { type: "custom_form", asker: label905 }, kitHead.replace("<meta charset=utf-8>",
+    "<meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\">") +
+    "<h1>Phone bars</h1><form class=ah-stack><fieldset class=ah-card><legend>Wide</legend>" +
+    "<pre id=fspre>" + "z".repeat(300) + "</pre><table><tr>" + wideCells + "</tr></table>" +
+    "<label><input type=radio name=c value=a> A</label></fieldset>" +
+    "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  writeFileSync(join(state9, "queue", "q-905", "comments.jsonl"), Array.from({ length: 6 }, (_, i) =>
+    JSON.stringify({ id: "c-905-" + i, ts: "2026-12-18T09:06:0" + i + "Z", author: "agent",
+      text: "message " + i + " about this question" })).join("\n") + "\n");
   q9("q-903", "Phone three", "2026-12-18T09:03:00Z", { type: "options", options: ["Yes", "No"] }, null, [
     { name: "f-93-other", label: "src/other.nim", text: "other line 1\n" }]);
   const a9 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state9,
@@ -1456,9 +1509,9 @@ try {
   assert.equal(L.mobile, true);                         // vacuity guard: the phone query matches
   assert.equal(L.filesOn, false, "the drawer stays shut on a phone: " + JSON.stringify(L));
   assert.ok(L.frameW >= 360, "the question has the full width: " + JSON.stringify(L));
-  assert.ok(L.chip && L.chip.text === "Files (2)" && L.chip.visible && L.chip.h >= 44 && L.chip.pressed === "false",
-    "the Files (2) chip, visible and 44px tall: " + JSON.stringify(L));
-  ok("FHA-M17: on a 390x844 phone a question with files fills the width; the drawer waits behind a 44px Files (2) chip");
+  assert.ok(L.chip && L.chip.text === "Files (2)" && L.chip.visible && L.chip.h >= 36 && L.chip.pressed === "false",
+    "the Files (2) chip, on screen in the bar: " + JSON.stringify(L));
+  ok("FHA-M17: on a 390x844 phone a question with files fills the width; the drawer waits behind a Files (2) chip");
 
   await tap(`document.getElementById('files-toggle')`);
   await waitFor(`document.getElementById('files').classList.contains('on') && document.querySelector('#file-view #L2')`,
@@ -1541,22 +1594,128 @@ try {
   await sleep(300);
   ok("FHA-M17: generated option labels (radios, checkboxes, code spans) wrap inside a 390px phone at 44px; the desktop keeps its labels");
 
+  // The bars: one row at the top, a slim comment strip, a few lines of
+  // messages; the question gets the rest. Go to and the whole session label
+  // open as strips under the bar.
+  await evaluate(`(document.getElementById('goto-id').value = 'q-905', document.getElementById('goto').requestSubmit(), true)`, tab9);
+  await waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title905)} && ${FD} &&
+    ${FD}.getElementById('fspre') && ${F}.AhFeedback && document.querySelectorAll('#thread .msg').length === 6`,
+    "phone shows the bars question", 8000, tab9);
+  await sleep(300);
+  const bars9 = () => evaluate(`(() => { const $ = (id) => document.getElementById(id), fd = ${FD};
+    const shown = (id) => { const e = $(id), r = e && e.getBoundingClientRect(); return !!r && r.width > 0 && r.height > 0; };
+    const box = (id) => { const r = $(id).getBoundingClientRect();
+      return { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom), h: Math.round(r.height) }; };
+    const t = $('title'), p = document.createElement('span');
+    p.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap'; p.textContent = t.textContent;
+    document.body.appendChild(p); const titleOne = p.getBoundingClientRect().width; p.remove();
+    const o = $('origin');
+    return { vw: innerWidth, vh: innerHeight, bar: box('bar'), foot: box('foot'), thread: box('thread'),
+      threadSH: $('thread').scrollHeight, frame: box('frame'), prev: box('prev'), pos: box('pos'), next: box('next'),
+      title: box('title'), titleOne, toggle: shown('goto-toggle') ? box('goto-toggle') : null,
+      expanded: $('goto-toggle') && $('goto-toggle').getAttribute('aria-expanded'), gotoShown: shown('goto-id'),
+      gotoId: shown('goto-id') ? box('goto-id') : null, gotoGo: shown('goto-go') ? box('goto-go') : null,
+      focus: document.activeElement && document.activeElement.id, origin: box('origin'), originText: o.innerText,
+      whole: o.classList.contains('whole'), originCut: o.scrollWidth > o.clientWidth,
+      notice: shown('notice') ? box('notice') : null, comment: box('comment'), send: box('send-message'),
+      shellSW: document.documentElement.scrollWidth, frameSW: fd.documentElement.scrollWidth,
+      frameCW: fd.documentElement.clientWidth, preSW: fd.getElementById('fspre').scrollWidth,
+      preRight: fd.getElementById('fspre').getBoundingClientRect().right }; })()`, tab9);
+  let B = await bars9();
+  const Bs = () => JSON.stringify(B);
+  assert.ok(B.threadSH > 120 && B.titleOne > B.vw && B.preSW > B.vw,
+    "vacuity guard: the messages, the title and the code line are longer than the phone gives them " + Bs());
+  assert.ok(B.bar.h <= 48 && B.foot.h <= 52 && B.bar.h + B.foot.h <= 100, "the bars are compact: " + Bs());
+  assert.ok([B.prev, B.next].every((b) => b.h >= 36 && b.h <= 40), "the bar's buttons are 36px: " + Bs());
+  for (const k of ["prev", "pos", "next", "title", "origin"]) {
+    assert.ok(B[k].t >= B.bar.t && B[k].b <= B.bar.b && B[k].l >= 0 && B[k].r <= B.vw, k + " on the bar's one row, on screen: " + Bs());
+  }
+  assert.ok(B.title.h < 30 && B.title.r - B.title.l >= 60 && B.originCut, "the title on one line, the pill cut: " + Bs());
+  assert.ok(B.thread.h <= B.vh * 0.2 && B.thread.h <= 112, "the messages take a few lines: " + Bs());
+  assert.ok(B.frame.h >= B.vh * 0.6, "the question has most of the screen: " + Bs());
+  assert.ok(B.comment.h >= 40 && B.comment.h <= 42 && B.send.h >= 40 && B.comment.b <= B.vh && B.send.r <= B.vw,
+    "the comment strip: one 40px line and its button: " + Bs());
+  assert.ok(B.shellSW <= B.vw && B.frameSW <= B.frameCW && B.preRight <= B.vw, "nothing sideways: " + Bs());
+  ok(`FHA-M17: on the phone the top bar is one ${B.bar.h}px row and the comment strip ${B.foot.h}px; ` +
+     `the messages ${B.thread.h}px, the question ${B.frame.h}px of ${B.vh}; a wide fieldset scrolls inside the page`);
+
+  assert.ok(!B.gotoShown && B.toggle && B.toggle.h >= 36 && B.expanded === "false", "Go to waits behind its toggle: " + Bs());
+  await tap(`document.getElementById('goto-toggle')`);
+  await waitFor(`document.getElementById('goto-id').getBoundingClientRect().height > 0`, "Go to opened", 4000, tab9);
+  B = await bars9();
+  assert.ok(B.expanded === "true" && B.focus === "goto-id", "Go to opened, focused: " + Bs());
+  assert.ok(B.gotoId.t >= B.bar.b - 1 && B.gotoId.l >= 0 && B.gotoGo.r <= B.vw && B.gotoId.h >= 44 && B.gotoGo.h >= 44,
+    "the Go to strip under the bar, on screen, 44px: " + Bs());
+  assert.ok(B.shellSW <= B.vw, "nothing sideways with Go to open: " + Bs());
+  await evaluate(`(document.getElementById('goto-id').value = '../secret', true)`, tab9);
+  await tap(`document.getElementById('goto-go')`);
+  await waitFor(`/Not a question id/.test(document.getElementById('notice').textContent)`, "the notice", 4000, tab9);
+  B = await bars9();
+  assert.ok(B.notice && B.gotoShown && B.notice.t >= B.gotoId.b && B.notice.l >= 0 && B.notice.r <= B.vw,
+    "the notice under the open strip: " + Bs());
+  await tap(`document.getElementById('goto-toggle')`);
+  await waitFor(`document.getElementById('goto-id').getBoundingClientRect().height === 0 &&
+    document.getElementById('goto-toggle').getAttribute('aria-expanded') === 'false'`, "Go to closed by its toggle", 4000, tab9);
+  await tap(`document.getElementById('goto-toggle')`);
+  await evaluate(`(document.getElementById('goto-id').value = 'q-903', true)`, tab9);
+  await tap(`document.getElementById('goto-go')`);
+  await shows9("Phone three");
+  assert.equal(await evaluate(`document.getElementById('goto-id').getBoundingClientRect().height === 0 &&
+    document.getElementById('goto-toggle').getAttribute('aria-expanded')`, tab9), "false");
+  ok("FHA-M17: Go to waits behind its toggle; a tap opens it under the bar (focused, 44px), a notice under it; Go closes it");
+
+  await evaluate(`(document.getElementById('goto-id').value = 'q-905', document.getElementById('goto').requestSubmit(), true)`, tab9);
+  await waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title905)} && document.getElementById('notice').textContent === ''`,
+    "back to the bars question", 8000, tab9);
+  await tap(`document.getElementById('origin')`);
+  await waitFor(`document.getElementById('origin').classList.contains('whole')`, "the whole label", 4000, tab9);
+  B = await bars9();
+  assert.ok(B.origin.t >= B.bar.b - 1 && B.origin.l === 0 && B.origin.r === B.vw && !B.originCut &&
+    B.originText.includes(label905) && B.shellSW <= B.vw, "the whole label in a strip under the bar: " + Bs());
+  await tap(`document.getElementById('origin')`);
+  await waitFor(`!document.getElementById('origin').classList.contains('whole')`, "the pill back in the row", 4000, tab9);
+  B = await bars9();
+  assert.ok(B.origin.t >= B.bar.t && B.origin.b <= B.bar.b, "the pill back in the row: " + Bs());
+  ok("FHA-M17: a tap on the session pill shows its whole label under the bar; another puts it back");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, tab9);
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false }, tab9);
+  await sleep(300);
+  await evaluate(`document.getElementById('origin').click()`, tab9);
+  const desk905 = await evaluate(`(() => { const $ = (id) => document.getElementById(id), cs = (id) => getComputedStyle($(id));
+    return { bar: [cs('bar').flexWrap, cs('bar').overflowX, cs('bar').paddingTop, cs('bar').paddingLeft],
+      goto: [cs('goto').display, cs('goto').position, $('goto-id').getBoundingClientRect().width > 0], toggle: cs('goto-toggle').display,
+      prev: $('prev').innerText, next: $('next').innerText, btn: [cs('prev').minHeight, cs('send-message').minHeight],
+      origin: [cs('origin').position, $('origin').innerText, $('origin').classList.contains('whole')],
+      notice: [cs('notice').flexBasis, cs('notice').position, cs('notice').display],
+      foot: [cs('foot').paddingTop, cs('foot').paddingLeft], comment: cs('comment').height,
+      thread: [cs('thread').maxHeight, cs('thread').paddingTop] }; })()`, tab9);
+  assert.deepEqual(desk905, { bar: ["wrap", "visible", "8px", "16px"], goto: ["flex", "relative", true], toggle: "none",
+    prev: "◀ Prev", next: "Next ▶", btn: ["auto", "auto"], origin: ["static", "From " + label905, false],
+    notice: ["100%", "static", "block"], foot: ["8px", "16px"], comment: "36px", thread: ["135px", "6px"] },
+    "the desktop keeps its bars");
+  await phone(390, 844);
+  await evaluate(`(document.getElementById('goto-id').value = 'q-902', document.getElementById('goto').requestSubmit(), true)`, tab9);
+  await shows9("Phone wide");
+  await sleep(300);
+  ok("FHA-M17: negative control: on a 1280x800 desktop the bars, Go to and the pill keep their desktop styles");
+
   // Touch targets and iOS zoom: 44px controls, 16px fields, shell and page.
   const sizes = await evaluate(`(() => { const d = ${FD}, h = (el) => el.getBoundingClientRect().height;
     const fs = (el) => parseFloat(getComputedStyle(el).fontSize);
-    const shell = ['prev', 'next', 'priority', 'goto-id', 'goto-go', 'send-message', 'comment']
-      .map((id) => [id, h(document.getElementById(id))]);
+    const shell = [['prev', 36], ['next', 36], ['priority', 36], ['goto-toggle', 36],
+      ['send-message', 40], ['comment', 40]].map(([id, min]) => [id, h(document.getElementById(id)), min]);
     const page = Array.from(d.querySelectorAll('button, select, input[type=text], label'))
       .filter((el) => el.tagName !== 'LABEL' || el.querySelector('input[type=radio], input[type=checkbox]'))
-      .map((el) => [el.outerHTML.slice(0, 40), h(el)]);
+      .map((el) => [el.outerHTML.slice(0, 40), h(el), 44]);
     const fonts = [['comment', fs(document.getElementById('comment'))], ['goto-id', fs(document.getElementById('goto-id'))],
       ['priority', fs(document.getElementById('priority'))]]
       .concat(Array.from(d.querySelectorAll('input[type=text], textarea, select')).map((el) => [el.name, fs(el)]));
     return { shell, page, fonts }; })()`, tab9);
   assert.ok(sizes.page.length >= 5 && sizes.fonts.length >= 6, "vacuity guard: " + JSON.stringify(sizes));
-  for (const [what, hh] of sizes.shell.concat(sizes.page)) assert.ok(hh >= 44, `${what} is ${hh}px tall, under 44px`);
+  for (const [what, hh, min] of sizes.shell.concat(sizes.page)) assert.ok(hh >= min, `${what} is ${hh}px tall, under ${min}px`);
   for (const [what, f] of sizes.fonts) assert.ok(f >= 16, `${what} has a ${f}px font: iOS Safari zooms on focus`);
-  ok("FHA-M17: every control is at least 44px tall and every field at least 16px, in the shell and in the page");
+  ok("FHA-M17: the bar's controls are 36px, the comment strip's 40px, the page's 44px; every field at least 16px");
 
   // The whole flow by taps: pick, Send (held 15 s), Prev back to it, Cancel
   // send, a message, Send again, written; then the Go to box.
@@ -1601,6 +1760,7 @@ try {
   assert.equal(ans9.surface, "web");
   assert.deepEqual(ans9.response.selectedOptions, ["Hold"], JSON.stringify(ans9));
   assert.equal(ans9.comment, "sent with the answer");
+  await tap(`document.getElementById('goto-toggle')`);
   await tap(`document.getElementById('goto-id')`);
   await evaluate(`(document.getElementById('goto-id').value = '\`q-903\`', true)`, tab9);
   await tap(`document.getElementById('goto-go')`);
@@ -1616,7 +1776,7 @@ try {
   L = await layout9();
   assert.equal(L.vw, 375);
   assert.equal(L.filesOn, false, JSON.stringify(L));
-  assert.ok(L.frameW >= 345 && L.chip && L.chip.h >= 44, JSON.stringify(L));
+  assert.ok(L.frameW >= 345 && L.chip && L.chip.h >= 36 && L.chip.visible, JSON.stringify(L));
   noOverflow(L, "375 wide");
   ok("FHA-M17: on a 375x812 phone too: the drawer shut, the question full width, nothing sideways");
 
@@ -1962,7 +2122,8 @@ try {
       shown: o.offsetParent !== null, next: o.nextElementSibling === t, inBar: document.getElementById('bar').contains(o),
       select: cs.userSelect || cs.webkitUserSelect, color: cs.color, border: cs.borderTopColor, bg: cs.backgroundColor,
       titleColor: ts.color, titleText: t.textContent, titleTop: tr.top, titleLeft: tr.left, titleW: tr.width,
-      barTop: b.top, barLeft: b.left, barW: b.width, clipped: o.scrollWidth > o.clientWidth,
+      barTop: b.top, barBottom: b.bottom, barLeft: b.left, barW: b.width, clipped: o.scrollWidth > o.clientWidth,
+      whole: o.classList.contains('whole'),
       vw: window.innerWidth, sw: document.documentElement.scrollWidth }; })()`, tab12);
   const showsOrigin12 = (title, label) => waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title)} &&
     document.getElementById('origin').textContent === ${JSON.stringify(label === null ? "" : "From " + label)} &&
@@ -2024,7 +2185,8 @@ try {
   assert.ok(O.sw <= O.vw, "no sideways scroll: " + JSON.stringify(O));
   ok("FHA-M20: a very long label is cut with … inside the bar, whole in its tooltip");
 
-  // The phone: on top of the bar, the whole width, wrapped, no sideways scroll.
+  // The phone: in the bar's one row (FHA-M17), and a tap shows it whole under
+  // the bar, the whole width, wrapped; no sideways scroll.
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }, tab12);
   for (const [id, title, label] of [["q-c01", "Origin one", label1], ["q-c02", longTitle12, "host-b:fix-cache@lead-mgr"],
                                     ["q-c05", "Long origin", longAsker12]]) {
@@ -2033,13 +2195,16 @@ try {
     await sleep(200);
     O = await origin12();
     assert.equal(O.vw, 390);
-    assert.ok(O.inView && O.shown, "visible on the phone: " + JSON.stringify(O));
-    assert.ok(O.top <= O.titleTop && O.top - O.barTop < 16, "the pill on top: " + JSON.stringify(O));
-    assert.ok(O.w >= O.barW - 24, "the pill on top, the whole width: " + JSON.stringify(O));
-    assert.equal(O.clipped, false);
+    assert.ok(O.inView && O.shown && O.top >= O.barTop && O.bottom <= O.barBottom, "in the bar's row on the phone: " + JSON.stringify(O));
     assert.ok(O.sw <= O.vw, "no sideways scroll on the phone: " + JSON.stringify(O));
+    await evaluate(`document.getElementById('origin').click()`, tab12);
+    O = await origin12();
+    assert.ok(O.whole && O.inView && O.top >= O.barBottom - 1 && O.w >= O.vw - 1, "a tap shows it whole, the whole width: " + JSON.stringify(O));
+    assert.equal(O.clipped, false);
+    assert.ok(O.text.endsWith(label) && O.sw <= O.vw, "the whole label, no sideways scroll: " + JSON.stringify(O));
+    await evaluate(`document.getElementById('origin').click()`, tab12);
   }
-  ok("FHA-M20: on a 390x844 phone the pill is on top of the bar, the whole width, wrapped, with no sideways scroll");
+  ok("FHA-M20: on a 390x844 phone the pill is in the bar's row; a tap shows it whole, the whole width, wrapped, with no sideways scroll");
   await stopApp(a12);
 
   // --- FHA-M21 (FHA-AREQ26): any part of an id in the Go to box ------------
@@ -2212,6 +2377,7 @@ try {
   await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, tab13);
   const tap13 = async (expr) => {
     const c = await evaluate(`(() => { const el = (${expr}); if (!el) return null;
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
       const hit = document.elementFromPoint(x, y);
       return { x, y, hit: hit === el || el.contains(hit) }; })()`, tab13);
@@ -2220,7 +2386,12 @@ try {
     await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: c.x, y: c.y }] }, tab13);
     await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, tab13);
   };
+  // Go to waits behind its toggle on the phone (FHA-M17): opened first.
   const tapType13 = async (text) => {
+    if (await evaluate(`document.getElementById('goto-id').getBoundingClientRect().height === 0`, tab13)) {
+      await tap13(`document.getElementById('goto-toggle')`);
+      await waitFor(`document.getElementById('goto-id').getBoundingClientRect().height > 0`, "Go to opened", 4000, tab13);
+    }
     await tap13(`document.getElementById('goto-id')`);
     await evaluate(`(document.getElementById('goto-id').value = '', true)`, tab13);
     await send("Input.insertText", { text }, tab13);

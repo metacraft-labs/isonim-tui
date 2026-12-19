@@ -66,8 +66,10 @@ figcaption { color: var(--ah-fg-muted); font-size: .9em; margin-top: 4px; }
 details { margin: .6em 0; }
 summary { cursor: pointer; font-weight: 600; }
 form { display: block; }
+/* min-width: 0 — a fieldset is otherwise as wide as its widest content (a
+ * long <pre>, a table), and pushes the page past a phone's width. */
 fieldset { border: 1px solid var(--ah-border); border-radius: var(--ah-radius);
-  padding: 10px 14px; margin: .6em 0; }
+  padding: 10px 14px; margin: .6em 0; min-width: 0; }
 legend { padding: 0 6px; color: var(--ah-fg-muted); }
 label { display: block; margin: .3em 0; }
 input[type=text], input[type=number], input[type=email], input[type=url], input[type=date],

@@ -149,6 +149,7 @@
   /* Go to a question by id (FHA-AREQ19): paste an id or a URL, or type any
      part of one (FHA-AREQ26): several matches open the picker below it. */
   #goto { display: flex; gap: 4px; align-items: center; margin: 0; position: relative; }
+  #goto-toggle { display: none; }
   #goto-id { width: 13em; font-size: .85em; padding: 2px 8px; font-family: var(--ah-mono); }
   #goto-id.bad { border-color: var(--ah-danger); outline: 1px solid var(--ah-danger); }
   #goto-go { font-size: .85em; padding: 2px 10px; }
@@ -195,15 +196,50 @@
      same query: the files drawer does not open by itself here, and opened
      from its chip it covers the whole screen. */
   @media (max-width: 768px) {
-    #bar { gap: 6px; padding: 6px 10px; }
-    #bar .title { flex: 1 1 100%; order: -1; min-width: 0; }
-    /* Above the title, the whole width, wrapped rather than cut. */
-    #origin { flex: 1 1 100%; order: -1; max-width: 100%; min-width: 0; white-space: normal;
-      overflow-wrap: anywhere; }
-    #right { flex-wrap: wrap; gap: 6px; min-width: 0; }
-    #prio-why { flex: 1 1 100%; max-width: 100%; white-space: normal; }
-    #goto { flex: 1 1 12em; min-width: 0; }
+    /* The top bar is one row, whatever it holds: a row wider than the phone
+       scrolls sideways inside the bar, never the page. Its title and the
+       session pill are cut with "…"; Prev and Next are their arrows (named
+       for a screen reader); the connection is its coloured dot (the banner
+       below the bar says when it is lost). */
+    #bar { gap: 6px; padding: 4px 8px; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+      overscroll-behavior-x: contain; }
+    /* Shown first: Prev, the position, Next, where the question comes from
+       and its title (these two give way), the Files chip and the counts;
+       then Go to and the priority. */
+    #bar > * { flex-shrink: 0; order: 4; }
+    #prev, #pos, #next { order: 0; }
+    #origin, #bar .title { order: 1; }
+    #right { order: 2; }
+    #goto-toggle { order: 3; }
+    #bar .title { flex: 1 1 auto; min-width: 5em; }
+    #bar .wide-only { display: none; }
+    #origin { flex-shrink: 1; min-width: 4em; max-width: 7em; cursor: pointer; }
+    #origin .from { display: none; }
+    #right { gap: 6px; }
+    #prio-why { max-width: 10em; }
+    #conn { max-width: 1em; overflow: hidden; }
+    #bar button, #bar select { min-height: 36px; padding: 4px 10px; }
+    /* Go to waits behind its toggle; opened, it is a strip under the bar.
+       A tap on the session pill shows it whole in the same place (one of the
+       two at a time), and a notice is a strip under either (the script keeps
+       --ah-bar-bottom and --ah-strip-bottom where they end). The bar keeps
+       room below it for the notice (--ah-notice-space), so a notice never
+       covers what is under the bar (the Undo Send strip). */
+    #bar { margin-bottom: var(--ah-notice-space, 0px); }
+    #goto-toggle { display: inline-block; }
+    #goto { display: none; }
+    #goto.open, #notice:not(:empty) { display: flex; position: fixed; z-index: 45; left: 0; right: 0;
+      padding: 6px 8px; background: var(--ah-surface); border-bottom: 1px solid var(--ah-border);
+      box-sizing: border-box; }
+    #goto.open { top: var(--ah-bar-bottom, 45px); }
+    #origin.whole { position: fixed; z-index: 45; left: 0; right: 0; top: var(--ah-bar-bottom, 45px);
+      min-width: 0; max-width: none; white-space: normal; overflow-wrap: anywhere; border-radius: 0;
+      padding: 8px 10px; }
+    #origin.whole .from { display: inline; }
+    #notice:not(:empty) { top: var(--ah-strip-bottom, 45px); white-space: normal; overflow-wrap: anywhere; }
+    #notice:empty { display: none; }
     #goto-id { flex: 1 1 auto; width: auto; min-width: 0; }
+    #bar #goto-id, #bar #goto-go { min-height: 44px; padding: 8px 14px; }
     /* The picker: rows a finger can hit, wrapped, never wider than the phone. */
     #goto-list .gm { min-height: 44px; flex-wrap: wrap; row-gap: 2px; box-sizing: border-box; }
     #goto-list .gm-o { max-width: 100%; }
@@ -216,9 +252,13 @@
     #held.on, #commit.on, #srv-error.on { flex-wrap: wrap; }
     #held, #commit, #srv-error { padding: 8px 10px; }
     #commit pre { flex: 1 1 100%; }
-    #foot { gap: 8px; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); align-items: stretch; }
+    /* The comment strip: one 40px line and its button. */
+    #foot { gap: 6px; padding: 4px 8px max(4px, env(safe-area-inset-bottom)); align-items: stretch; }
     #foot label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-    #foot textarea { min-height: 44px; height: 44px; min-width: 0; }
+    #foot textarea { min-height: 40px; height: 40px; min-width: 0; padding: 8px 10px; line-height: 1.3; resize: none; }
+    #foot button { min-height: 40px; padding: 4px 12px; }
+    /* Messages about the question: a few lines, never a fifth of the screen. */
+    #thread { max-height: min(7em, 20dvh); padding: 4px 8px; }
     #missing { padding: 20px 10px; }
     #answer-card { margin: 8px 10px 0; }
     #files.on { position: fixed; inset: 0; z-index: 50; width: 100%; min-width: 0; max-width: none;
@@ -232,15 +272,17 @@
 </head>
 <body>
 <div id="bar">
-  <button id="prev" title="Previous question (Alt+←)">◀ Prev</button>
+  <button id="prev" title="Previous question (Alt+←)" aria-label="Previous question">◀<span class="wide-only"> Prev</span></button>
   <span id="pos" class="muted">0/0</span>
-  <button id="next" title="Next question, highest priority first (Alt+→)">Next ▶</button>
+  <button id="next" title="Next question, highest priority first (Alt+→)" aria-label="Next question"><span class="wide-only">Next </span>▶</button>
   <select id="priority" class="p-normal" aria-label="Session priority" title="This question's session priority (keys 1–4)">
     <option value="urgent">Urgent</option><option value="high">High</option>
     <option value="normal">Normal</option><option value="low">Low</option>
     <option value="blocking" disabled hidden>Blocking</option></select>
   <span id="boost" class="chip" hidden>+boost</span>
   <span id="prio-why" class="muted" hidden></span>
+  <button id="goto-toggle" type="button" class="chip" aria-controls="goto" aria-expanded="false"
+    title="Go to a question by any part of its id">Go to</button>
   <form id="goto" autocomplete="off" role="search" title="Go to a question: any part of its id (e.g. 2230a1), the whole id, or its URL">
     <input id="goto-id" type="text" placeholder="Go to id (e.g. 2230a1)" aria-label="Go to question id"
       spellcheck="false" autocapitalize="off" autocorrect="off" role="combobox" aria-autocomplete="list"
@@ -358,6 +400,7 @@
     var text = local ? local.text : (state && state.notice) || "";
     n.textContent = text;
     n.className = local && local.error ? "error" : "muted";
+    placeStrips();
   }
   function ApiError(message, network) { this.message = message; this.network = !!network; }
   function api(path, body) {
@@ -665,6 +708,7 @@
     // in the pill survives the state pushes.
     if (el.getAttribute("data-label") === label && el.title === (o.detail || label)) return;
     el.textContent = "";
+    if (el.classList.contains("whole")) { el.classList.remove("whole"); placeStrips(); }
     var f = document.createElement("span"); f.className = "from"; f.textContent = "From ";
     var l = document.createElement("span"); l.className = "label"; l.textContent = label;
     el.appendChild(f); el.appendChild(l);
@@ -839,6 +883,7 @@
     box.classList.add("bad");
     closeGotoList();
     showNotice(text, true);
+    setGotoOpen(true);
     box.focus();
     return false;
   }
@@ -849,6 +894,7 @@
     box.classList.remove("bad");
     box.value = "";
     closeGotoList();
+    setGotoOpen(false);
     showNotice("");
     if (id === tabId && !missing) return true;
     if (tabId && tabId !== id && entryOf(tabId)) { tabHistory.push(tabId); if (tabHistory.length > 256) tabHistory.shift(); }
@@ -978,6 +1024,33 @@
     if (ev.key === "ArrowDown" && open && n) { gotoList.sel = (gotoList.sel + 1) % n; markGotoSel(); ev.preventDefault(); }
     else if (ev.key === "ArrowUp" && open && n) { gotoList.sel = gotoList.sel <= 0 ? n - 1 : gotoList.sel - 1; markGotoSel(); ev.preventDefault(); }
     else if (ev.key === "Escape" && open) { closeGotoList(); ev.preventDefault(); ev.stopPropagation(); }
+    else if (ev.key === "Escape" && $("goto").classList.contains("open")) { setGotoOpen(false); $("goto-toggle").focus(); ev.preventDefault(); }
+  }
+  /* A phone (FHA-AREQ21): Go to opens from its toggle as a strip under the
+     one-row bar, a tap on the session pill shows it whole there instead, and
+     a notice shows under either; all are placed from where the bar (and the
+     open strip) end. On a desktop the classes do nothing. */
+  function placeStrips() {
+    var root = document.documentElement.style, b = $("bar").getBoundingClientRect().bottom, end = b;
+    root.setProperty("--ah-bar-bottom", b + "px");
+    if (isMobileViewport()) ["goto", "origin"].forEach(function (id) {
+      var el = $(id);
+      if (el.classList.contains(id === "goto" ? "open" : "whole")) end = Math.max(end, el.getBoundingClientRect().bottom);
+    });
+    root.setProperty("--ah-strip-bottom", end + "px");
+    var n = $("notice");
+    root.setProperty("--ah-notice-space", (isMobileViewport() && n.textContent ? n.getBoundingClientRect().height : 0) + "px");
+  }
+  function setOriginWhole(on) {
+    $("origin").classList.toggle("whole", !!on);
+    placeStrips();
+  }
+  function setGotoOpen(open) {
+    if (open) $("origin").classList.remove("whole");
+    $("goto").classList.toggle("open", !!open);
+    $("goto-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open) closeGotoList();
+    placeStrips();
   }
   window.__ahParseQuestionId = parseQuestionId;
 
@@ -1348,6 +1421,20 @@
     if (mq.addEventListener) mq.addEventListener("change", onMq); else if (mq.addListener) mq.addListener(onMq);
   } catch (e) { /* no matchMedia: never a phone */ }
   $("blocking-chip").onclick = goToBlocking;
+  $("origin").onclick = function () {
+    if (!isMobileViewport()) return;
+    var on = !$("origin").classList.contains("whole");
+    if (on) setGotoOpen(false);
+    setOriginWhole(on);
+  };
+  $("goto-toggle").onclick = function () {
+    var open = !$("goto").classList.contains("open");
+    setGotoOpen(open);
+    if (open) $("goto-id").focus();
+  };
+  window.addEventListener("resize", placeStrips);
+  try { var ro = new ResizeObserver(placeStrips); ro.observe($("bar")); ro.observe($("notice")); } catch (e) { /* placed on resize only */ }
+  placeStrips();
   $("goto").onsubmit = function (ev) { ev.preventDefault(); goTo($("goto-id").value); };
   $("goto-id").addEventListener("input", gotoTyped);
   $("goto-id").addEventListener("keydown", gotoKey);

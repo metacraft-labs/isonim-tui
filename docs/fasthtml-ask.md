@@ -124,8 +124,9 @@ state (pending, being sent, answered, withdrawn, in triage):
 - **Browser**: a teal **From …** pill beside the title in the top bar. Its
   tooltip has every field in full (`From`, `Pane`, `Manager`, `Session`,
   `Host`); its text can be selected and copied. It stays whole beside a long
-  title (a very long session name ends in `…`), and on a phone it sits on top
-  of the bar, wrapped to the screen's width.
+  title (a very long session name ends in `…`). On a phone it shares the
+  bar's one row, cut with `…`; a tap shows the whole label in a strip under
+  the bar, and another tap hides it.
 
 The label is computed once, from `request.json`, the first of these that
 applies:
@@ -845,19 +846,26 @@ The kit is served without a token at `/api/v1/feedback-kit.css`,
 ### On a phone
 
 The page works in a phone's browser (iOS Safari, Android Chrome) at any width
-up to 768 px. The top bar wraps onto a few rows with the session the question
-comes from and its title first; nothing is wider than the screen, so there is
-no sideways scrolling,
-and wide tables and code in a question scroll inside their own box. An
-option's text, however long and with code in it, wraps beside its radio or
-checkbox. Every button, option and field is at least 44 px tall, and fields use a 16 px font,
-so iOS does not zoom in when you tap one. The comment box and its button stay
-above the browser's toolbar and the home indicator. A question with files
-shows full width with a **Files (N)** button in the top bar; tapping it opens
-the files over the whole screen, with **× Close** to go back, and moving to
-another question closes them. The Go to box's list of matches spans the
-screen's width with rows a finger can hit. On a desktop (wider than 768 px) nothing
-changes. To reach the app from a phone, serve its URL over HTTPS, for example
+up to 768 px, and the question gets most of the screen. The top bar is one
+row: ◀ and ▶ (Prev and Next) around the position, the session the question
+comes from and its title (both cut with `…`), the **Files (N)** button and the
+counts, then **Go to** and the priority; when they do not all fit, the row
+scrolls sideways inside the bar. **Go to** opens the Go to box in a strip
+under the bar, and Go or another tap on **Go to** closes it; a notice shows
+in a strip under the bar too. At the bottom, the comment box is one 40 px line
+beside its button, and the messages above it take at most a fifth of the
+screen. Nothing else is wider than the screen, so the page does not scroll
+sideways; wide tables, code and fieldsets in a question scroll inside their
+own box. An option's text, however long and with code in it, wraps beside
+its radio or checkbox. The top bar's buttons are 36 px tall, the comment
+strip's 40 px, and every other button, option and field at least 44 px;
+fields use a 16 px font, so iOS does not zoom in when you tap one. The
+comment box and its button stay above the browser's toolbar and the home
+indicator. A question with files shows full width; tapping **Files (N)**
+opens the files over the whole screen, with **× Close** to go back, and
+moving to another question closes them. The Go to box's list of matches
+spans the screen's width with rows a finger can hit. On a desktop (wider
+than 768 px) nothing changes. To reach the app from a phone, serve its URL over HTTPS, for example
 through a tunnel; the app itself only listens on the address `--host` gives.
 
 ### Restarting
