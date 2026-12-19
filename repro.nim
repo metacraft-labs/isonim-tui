@@ -330,7 +330,11 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # (Nim's ``expandSymlink`` is a no-op on Windows).
   spec("test_repo_requirements_agents_md_symlinks", mutableGitState = true,
        runtimeInputs = @[".git"]),
-  spec("test_repo_requirements_justfile_recipes"),
+  # Reads the Justfile and lists ``tests/`` when it runs: a suite file in
+  # neither the ``tests`` list nor a ``# tests-excluded:`` line fails it, so
+  # either one changing must re-run it rather than reuse a cached pass.
+  spec("test_repo_requirements_justfile_recipes",
+       runtimeInputs = @["Justfile", "tests"]),
   spec("test_repo_requirements_ci_yaml"),
   spec("test_repo_requirements_flake"),
   # Builds and runs a probe with the ``test-ubsan`` recipe's literal flags:

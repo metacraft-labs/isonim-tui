@@ -39,7 +39,11 @@ just format          # nimpretty + nixfmt
 `just build` and `just test` run the Reprobuild graph in `repro.nim`, which
 takes a RunQuota lease for each action. `repro.nim` models every suite of the
 Justfile's `tests` list and refuses to evaluate when the two disagree, so a
-new suite goes into both. The recipes that still call `nim` and the C
+new suite goes into both. A `tests/test_*.nim` file that cannot join that
+list (the native-HMR suites need `-d:isonimHmr`) goes on a
+`# tests-excluded: <path> — <recipe>; <why>` line above it instead, and the
+recipe named there must run it; `tests/test_repo_requirements_justfile_recipes.nim`
+fails on a file that is in neither. The recipes that still call `nim` and the C
 toolchain directly (`grammars`, `_matrix` and the `test-*` matrix recipes,
 `test-hmr`, `lint-nim`, the snapshot, real-terminal, sanitizer, valgrind and
 Windows recipes) put the `{{rq}}` prefix from `runquota.just` in front of each
