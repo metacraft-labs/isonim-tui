@@ -384,6 +384,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_input_kitty_protocol"),
   spec("test_input_in_band_resize"),
   spec("test_input_reissue_on_overlength"),
+  spec("test_input_grapheme_cursor"),
+  spec("test_input_password_mask"),
+  spec("test_input_selection_keybindings"),
+  spec("test_input_typing_and_cursor"),
   # ---- CSS engine ----
   spec("test_css_tokenize_real_textual_corpus"),
   spec("test_css_parse_real_textual_corpus"),
