@@ -256,7 +256,8 @@ cases=(
   "test-snapshots||4"
   "test-real-terminal||${n_real}"
   "test-cross-emulator||1"
-  "lint-nim||$((n_tests + 1))"
+  # The library, the fasthtml-ask CLI, then one check per suite.
+  "lint-nim||$((n_tests + 2))"
   "test-asan||$((2 * n_tests))"
   "test-ubsan||${n_tests}"
   "test-tsan||${n_tests}"
