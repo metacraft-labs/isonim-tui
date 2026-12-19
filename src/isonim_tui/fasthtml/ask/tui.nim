@@ -2197,10 +2197,13 @@ proc openGoto*(t: AskTui) =
   t.goto = GotoPrompt(open: true)
   t.paintedVersion = -1
 
-proc gotoJump*(t: AskTui; id: string): bool =
+proc gotoJump*(t: AskTui; id: sink string): bool =
   ## Show question `id` and close the prompt: a pending one becomes the
   ## current question (the one it replaces onto the visit history), any
   ## other is shown read-only. Nothing else moves.
+  ##
+  ## `id` is a `sink`: callers pass an id out of `t.goto.found`, which
+  ## `closeGoto` frees, so the proc must own its copy.
   t.closeGoto()
   if t.core.find(id) != nil:
     t.leavePeek()

@@ -333,6 +333,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_repo_requirements_justfile_recipes"),
   spec("test_repo_requirements_ci_yaml"),
   spec("test_repo_requirements_flake"),
+  # Builds and runs a probe with the ``test-ubsan`` recipe's literal flags:
+  # it reads the Justfile and the ignorelist and spawns ``nim`` and clang.
+  spec("test_ubsan_fatal", compilerLocality = true,
+       runtimeInputs = @["Justfile", "tests/ubsan-function.ignorelist"]),
   # ---- text / grapheme / width ----
   spec("test_grapheme_cluster_corpus"),
   spec("test_grapheme_width_emoji_zwj"),

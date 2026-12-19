@@ -1,0 +1,25 @@
+# UBSan ignorelist for `just test-ubsan` (`-fsanitize-ignorelist=`).
+#
+# It turns off one check, `function` (an indirect call through a pointer of
+# the wrong function type), and only in C that the Nim compiler generated.
+# Every other check stays on there, and the `function` check stays on in
+# hand-written C and C++ compiled into the suites (the vendored Yoga layout
+# engine), where a mismatched callback type is a real defect.
+#
+# Nim's code generator makes these calls on purpose, and makes them in every
+# module, so no narrower scope separates its output from a defect:
+#
+# - ORC keeps a type's trace and destroy procs as untyped pointers and
+#   `lib/system/orc.nim` calls them through `cast[TraceProc]` /
+#   `cast[DestructorProc]` (`void (*)(void *, void *)`), while the generated
+#   procs take typed pointers.
+# - A closure call is lowered to `env ? fn(args, env) : ((T)fn)(args)`. A
+#   closure-convention proc that captures nothing is stored with a nil
+#   environment, so it is called through the second, env-less type.
+#
+# `src:` is matched against the file clang compiles, which for Nim code is a
+# `*.nim.c` file in the nimcache. `tests/test_ubsan_fatal.nim` proves both
+# halves: the Nim patterns run clean, and a hand-written C file that makes
+# the same mismatched call aborts.
+[function]
+src:*.nim.c
