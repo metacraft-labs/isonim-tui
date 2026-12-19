@@ -156,6 +156,15 @@
 // falsifying_mutation: in feedback-kit.css drop the 44px min-height of a
 //   label holding a radio or checkbox — "every control at least 44px tall"
 //   fails on the page's checkbox label (26px).
+// Option labels as a generated question page writes them (`<label><input>
+// <strong>…</strong> - text <code>…</code></label>`, radios and checkboxes,
+// long option text and code spans): on the phone each wraps inside the
+// screen, is at least 44px tall with its box inside it; on a 1000x760
+// desktop the label keeps the desktop rule (block, no padding).
+// falsifying_mutation: in feedback-kit.css make the phone rule's option label
+//   `display: flex; align-items: center` again — "generated option labels
+//   wrap" fails (the <code> items do not wrap: the page is 548px wide).
+// vacuity_guard: one line of the first label's text is wider than the phone.
 //
 // FHA-M19 (a tenth app, a 2 s undo window, 1000x760): a blocking native
 // question ranked above an urgent one shows no banner, no comment strip, no
@@ -1386,6 +1395,19 @@ try {
     "<label for=s9>Size</label><select id=s9 name=size><option>small</option><option>large</option></select>" +
     "<label><input type=checkbox name=ok> OK</label><label><input type=radio name=r value=a> A</label>" +
     "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  // A generated question page with long option text and code spans.
+  const longOpt9 = "Rebuild the application from the latest commit, then restart it so that every open page reloads with the new stylesheet and layout";
+  const code9 = "<code>/var/tmp/example/queue/q-0001/long-directory-name/index.html</code>";
+  q9("q-904", "Phone options", "2026-12-18T09:04:00Z", { type: "custom_form" }, kitHead.replace("<meta charset=utf-8>",
+    "<meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\">") +
+    "<section class=ah-stack><h1>Phone options</h1><form><fieldset class=ah-card><legend>Pick</legend>" +
+    "<div class=ah-stack data-ah-choice>" +
+    "<label><input type=radio name=a value=one> <strong>One</strong> - " + longOpt9 + " " + code9 + "</label>" +
+    "<label><input type=radio name=a value=two> <strong>Two</strong> - " + longOpt9 + "</label></div></fieldset>" +
+    "<fieldset class=ah-card><legend>Many</legend><div class=ah-stack data-ah-choice>" +
+    "<label><input type=checkbox name=b value=x> <strong>The app</strong> - rebuild " + code9 + " and " + code9 + "</label>" +
+    "<label><input type=checkbox name=b value=y> <strong>Short</strong></label></div></fieldset>" +
+    "<div class=ah-actions><button data-ah-submit>Send</button></div></form></section></body></html>");
   q9("q-903", "Phone three", "2026-12-18T09:03:00Z", { type: "options", options: ["Yes", "No"] }, null, [
     { name: "f-93-other", label: "src/other.nim", text: "other line 1\n" }]);
   const a9 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state9,
@@ -1491,6 +1513,33 @@ try {
   assert.ok(wide.tRight <= wide.vw && wide.pRight <= wide.vw, "they scroll inside their own box " + JSON.stringify(wide));
   noOverflow(await layout9(), "Phone wide");
   ok("FHA-M17: no sideways scrolling in the shell or the question, a wide table and a 400-character code line included");
+
+  await evaluate(`(document.getElementById('goto-id').value = 'q-904', document.getElementById('goto').requestSubmit(), true)`, tab9);
+  await shows9("Phone options");
+  const optLabels = (d) => `Array.from(${d}.querySelectorAll('label')).filter((l) => l.querySelector(':scope > input'))`;
+  const opts9 = () => evaluate(`(() => { const d = ${FD}, w = d.defaultView;
+    const p = d.createElement('span'); p.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap';
+    p.textContent = ${optLabels("d")}[0].textContent; d.body.appendChild(p); const one = p.getBoundingClientRect().width; p.remove();
+    return { one, vw: d.documentElement.clientWidth, labels: ${optLabels("d")}.map((l) => {
+      const r = l.getBoundingClientRect(), b = l.querySelector('input').getBoundingClientRect(), cs = w.getComputedStyle(l);
+      return { h: r.height, right: r.right, display: cs.display, pl: cs.paddingLeft,
+        boxIn: b.left >= r.left && b.right <= r.right && b.top >= r.top && b.bottom <= r.bottom }; }) }; })()`, tab9);
+  const o9 = await opts9();
+  assert.ok(o9.one > o9.vw && o9.labels.length === 4, "vacuity guard: an option one line wide is wider than the phone " + JSON.stringify(o9));
+  noOverflow(await layout9(), "generated option labels wrap");
+  for (const l of o9.labels) {
+    assert.ok(l.right <= o9.vw && l.h >= 44 && l.boxIn, "generated option labels wrap, 44px, box inside: " + JSON.stringify(o9));
+  }
+  await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false }, tab9);
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false }, tab9);
+  await sleep(300);
+  const d9 = await opts9();
+  assert.ok(d9.labels.every((l) => l.display === "block" && l.pl === "0px"), "the desktop label rule is unchanged: " + JSON.stringify(d9));
+  await phone(390, 844);
+  await evaluate(`(document.getElementById('goto-id').value = 'q-902', document.getElementById('goto').requestSubmit(), true)`, tab9);
+  await shows9("Phone wide");
+  await sleep(300);
+  ok("FHA-M17: generated option labels (radios, checkboxes, code spans) wrap inside a 390px phone at 44px; the desktop keeps its labels");
 
   // Touch targets and iOS zoom: 44px controls, 16px fields, shell and page.
   const sizes = await evaluate(`(() => { const d = ${FD}, h = (el) => el.getBoundingClientRect().height;
