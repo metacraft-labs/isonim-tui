@@ -848,8 +848,9 @@ The page works in a phone's browser (iOS Safari, Android Chrome) at any width
 up to 768 px. The top bar wraps onto a few rows with the session the question
 comes from and its title first; nothing is wider than the screen, so there is
 no sideways scrolling,
-and wide tables and code in a question scroll inside their own box. Every
-button, option and field is at least 44 px tall, and fields use a 16 px font,
+and wide tables and code in a question scroll inside their own box. An
+option's text, however long and with code in it, wraps beside its radio or
+checkbox. Every button, option and field is at least 44 px tall, and fields use a 16 px font,
 so iOS does not zoom in when you tap one. The comment box and its button stay
 above the browser's toolbar and the home indicator. A question with files
 shows full width with a **Files (N)** button in the top bar; tapping it opens

@@ -114,8 +114,15 @@ button[data-ah-submit] { background: var(--ah-brand); color: #10151c; border-col
   input, textarea, select { font-size: max(16px, 1rem); }
   input[type=range] { width: 100%; }
   input[type=checkbox], input[type=radio] { width: 20px; height: 20px; flex: none; }
+  /* An option label stays a block that wraps (its text, <strong> and <code>
+   * are inline, so a flex row would make each one an unwrapped item, wider
+   * than the phone); the box sits in the left padding, level with the first
+   * line, and the whole label is the 44px target. */
   label:has(> input[type=checkbox]), label:has(> input[type=radio]) {
-    display: flex; align-items: center; min-height: 44px; margin: 0; }
+    display: block; position: relative; padding: 10px 0 10px 30px; min-height: 44px; margin: 0;
+    overflow-wrap: anywhere; }
+  label:has(> input[type=checkbox]) > input, label:has(> input[type=radio]) > input {
+    position: absolute; left: 0; top: 12px; margin: 0; }
   button { min-height: 44px; }
   select, input[type=text], input[type=number], input[type=email], input[type=url], input[type=date] {
     min-height: 44px; }
