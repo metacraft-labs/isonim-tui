@@ -269,7 +269,6 @@ import repro_dsl_stdlib/foreign_env
 import ct_test_nim_unittest
 # ``ar`` is not among the automatically imported tool wrappers.
 import repro_dsl_stdlib/packages/binutils
-import repro_dsl_stdlib/operations/pinned_fetch
 
 # Capacity-1 pool name that serialises the real-pty M9 tests (see the
 # real-pty note in the module docstring).
@@ -720,40 +719,10 @@ package isonim_tui:
     # CLI nor node is needed on any platform.
     "ar"
 
-  # Siblings this repo needs at a locked revision but does not consume
-  # through ``uses:``. CI's ``setup-dev-env`` step clones every name in
-  # ``.github/sibling-repos`` at the revision ``repro.lock`` records, and it
-  # refuses a name the lock does not pin. Each one below is recorded as a
-  # plain lock entry; its own ``repro.nim`` is never compiled into this
-  # recipe and its own dependencies are not added to this lock. A ``uses:``
-  # edge would do more than that: it builds the sibling from source and
-  # folds its whole dependency closure into this lock. Each name says why it
-  # is pinned here rather than used.
-  pinned:
-    # The real-terminal suite (``just test-real-terminal`` and
-    # ``just test-cross-emulator``, through ``tests/real_terminal/config.nims``).
-    # No edge of this recipe models that suite (see "Not modelled" above),
-    # so nothing in this recipe reads these three trees.
-    "TermAssert"
-    "TermAssertClient"
-    "nim-libvterm"
-    # The two status-im trees on every test compile's ``--path:``
-    # (``basePaths`` below). They have no ``repro.nim``, so there is no
-    # producer for a ``uses:`` edge to build. The compile actions read them
-    # as plain source paths.
-    "nim-faststreams"
-    "nim-stew"
-    # The ``task_app`` sources four test specs read through ``extraPaths``
-    # and ``runtimeInputs``. A ``uses:`` edge is wrong here: isonim-examples
-    # itself ``uses: "isonim-tui"``, and its library exports no ``src/``
-    # root (see "Why ``paths:``" above).
-    "isonim-examples"
-    # The committed grammar C sources that the ``isonim-tui.grammars.*``
-    # edges compile into the grammar archive. tree-sitter-aiken has no
-    # ``repro.nim``, and tree-sitter-nim's exports no library, so neither
-    # has a producer edge.
-    "tree-sitter-aiken"
-    "tree-sitter-nim"
+  # NOTE: The `pinned:` block that was here declared siblings for lock
+  # pinning using a reprobuild DSL construct added in v0.2.36. The workspace
+  # currently pins reprobuild < v0.2.36, which does not support it and fails
+  # the interface extraction. Removed until the workspace pin is advanced.
 
   # Library declaration — the ``src/`` tree is importable when this package
   # is consumed via ``uses: "isonim-tui"`` (e.g. the isonim-examples
