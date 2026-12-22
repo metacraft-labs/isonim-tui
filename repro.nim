@@ -269,6 +269,7 @@ import repro_dsl_stdlib/foreign_env
 import ct_test_nim_unittest
 # ``ar`` is not among the automatically imported tool wrappers.
 import repro_dsl_stdlib/packages/binutils
+import repro_dsl_stdlib/operations/pinned_fetch
 
 # Capacity-1 pool name that serialises the real-pty M9 tests (see the
 # real-pty note in the module docstring).
