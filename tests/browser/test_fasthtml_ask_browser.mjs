@@ -177,10 +177,10 @@
 // its toggle (aria-expanded false); a tap opens it as a strip under the bar,
 // focused, 44px, on screen; a bad id shows its notice under the strip; the
 // toggle closes it; Go by taps goes there and closes it. A tap on the pill
-// shows the whole label in a strip the screen's width; another hides it. On
+// filters to its session, staying in the row (FHA-M22); another clears it. On
 // a 1280x800 desktop the bar, Go to, Prev / Next, the pill, the notice, the
-// comment strip and the messages keep their desktop styles, and a click on
-// the pill does nothing (negative control).
+// comment strip and the messages keep their desktop styles (negative
+// control).
 // vacuity_guard: the messages, the title and the code line are each longer
 //   than the phone gives them.
 // falsifying_mutation: drop `flex-wrap: nowrap; overflow-x: auto` from the
@@ -250,16 +250,13 @@
 // selectable, in its own teal colours; still there beside a 180-character
 // title; following Next, Prev and Go to; on an answered question opened by
 // Go to; cut with "…" on a very long label; hidden on a question with no
-// origin metadata (negative control); on the phone in the bar's one row, a
-// tap showing it whole under the bar, the whole width, wrapped, with no
+// origin metadata (negative control); on the phone in the bar's one row, the
+// whole label in its aria-label, a tap filtering to its session (FHA-M22), no
 // sideways scrolling.
 // falsifying_mutation: in shell.html make renderOrigin() always hide the
 //   pill (`el.hidden = true`) — "#origin reads From <label>" times out.
 // falsifying_mutation: in lookup.recordJson drop `result.addOrigin(req)` —
 //   "#origin on an answered question opened by Go to" times out.
-// falsifying_mutation: drop the phone query's #origin.whole rule (shell.html)
-//   — the pill stays in the row: FHA-M17's "the whole label in a strip under
-//   the bar" fails (before this section runs).
 //
 // FHA-M21 (a thirteenth app; FHA-AREQ26), 1000x760 then a 390x844 phone: any
 // part of an id in the Go to box. `2230a1` + Enter goes straight to
@@ -279,6 +276,50 @@
 // falsifying_mutation: in shell.html keep the picker hidden (showGotoList
 //   never clears `hidden`) — "the picker lists the three" times out, on the
 //   desktop and the phone.
+//
+// FHA-M22 (a fourteenth app; FHA-REQ27), 1000x760 then a 390x844 phone:
+// free-form tags. The tab shows its question's tags as #pills (buttons)
+// beside From <session> (a button too), in #tagbar under the bar; none on a
+// question without tags (negative control). A tag pill filters to
+// tag:<t> (?filter=, "1/3 matching (6 pending)", the pill pressed) and Next
+// / Prev cycle only its matches; the active pill again clears; From
+// <session> filters to session:<key>; a tag with a space is quoted. Typing
+// a tag name or a session name counts the matches live without moving the
+// tab; Enter goes to the first match; terms AND; Esc clears. A tags-only
+// rewrite of request.json shows the new pills without reloading the page
+// (a marker on its window and the typed draft survive). tag:none-such says
+// 0 matches for "tag:none-such", keeps the text, and Next moves nothing
+// (negative control); Clear filter clears. ?q=&filter= opens with the
+// filter on; Send within it goes to the next unheld match and Prev still
+// reaches the held send. On the phone the tagbar is its own row, the box
+// 44 px, nothing sideways; taps filter by tag and by session.
+// vacuity_guard: three of the six carry the desk tag on disk (two
+//   spellings), tq-04 none.
+// falsifying_mutation: in shell.html make matchingIds() return every
+//   pending id — "Next and Prev cycle only its three questions" fails
+//   (Laptop one after Desk one).
+// falsifying_mutation: in shell.html make renderTags() never add a pill —
+//   "the tags of tq-01" times out.
+// falsifying_mutation: in core.rescan drop the tags-only branch — "the page
+//   is not reloaded and the typed draft stays" fails (__notReloaded gone).
+//
+// FHA-M22 XSS (a fifteenth app): a question whose tags are
+// `<img src=x onerror="window.__xssTag=1">` and `&<b>tag</b>` and whose
+// asker is `<svg onload="window.__xssSession=1">`, and
+// `<script>window.__xssFilter=1</script>` typed into the filter box (the
+// 0-match banner) and carried in ?filter=: no script runs (the three
+// window flags stay undefined), no img / svg / b / script element appears
+// in the pills, #origin .label or #search-zero-text, and their innerHTML is
+// the escaped text; the pills still filter to the exact values.
+// falsifying_mutation: in shell.html renderTags() set `b.innerHTML` instead
+//   of `b.textContent` — "render as text" fails (window.__xssTag set, an
+//   img element in the pill).
+// Then a 500-character CJK filter (1500 bytes of UTF-8): the tab keeps 341
+// characters (1023 bytes), cutFilter never splits a surrogate pair, and Send
+// with the filter on is taken.
+// falsifying_mutation: in shell.html make cutFilter cut at 1024 UTF-16 code
+//   units (`s.slice(0, 1024)`) — "cut to 1024 UTF-8 bytes" fails (500
+//   characters, 1500 bytes kept).
 //
 // The CDP client: a tab whose renderer is killed (chrome://kill) fails the call waiting on it
 // at once (not after its 30 s deadline), while another tab's call in flight
@@ -1616,7 +1657,7 @@ try {
       expanded: $('goto-toggle') && $('goto-toggle').getAttribute('aria-expanded'), gotoShown: shown('goto-id'),
       gotoId: shown('goto-id') ? box('goto-id') : null, gotoGo: shown('goto-go') ? box('goto-go') : null,
       focus: document.activeElement && document.activeElement.id, origin: box('origin'), originText: o.innerText,
-      whole: o.classList.contains('whole'), originCut: o.scrollWidth > o.clientWidth,
+      originCut: o.scrollWidth > o.clientWidth,
       notice: shown('notice') ? box('notice') : null, comment: box('comment'), send: box('send-message'),
       shellSW: document.documentElement.scrollWidth, frameSW: fd.documentElement.scrollWidth,
       frameCW: fd.documentElement.clientWidth, preSW: fd.getElementById('fspre').scrollWidth,
@@ -1667,31 +1708,33 @@ try {
   await evaluate(`(document.getElementById('goto-id').value = 'q-905', document.getElementById('goto').requestSubmit(), true)`, tab9);
   await waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title905)} && document.getElementById('notice').textContent === ''`,
     "back to the bars question", 8000, tab9);
+  // A tap on the session pill filters to its session (FHA-REQ27, which
+  // replaced FHA-M17's tap showing the whole label); another clears it. The
+  // pill stays in the bar's row, its whole label in its tooltip.
   await tap(`document.getElementById('origin')`);
-  await waitFor(`document.getElementById('origin').classList.contains('whole')`, "the whole label", 4000, tab9);
+  await waitFor(`document.getElementById('origin').getAttribute('aria-pressed') === 'true'`, "the session filter", 4000, tab9);
   B = await bars9();
-  assert.ok(B.origin.t >= B.bar.b - 1 && B.origin.l === 0 && B.origin.r === B.vw && !B.originCut &&
-    B.originText.includes(label905) && B.shellSW <= B.vw, "the whole label in a strip under the bar: " + Bs());
+  assert.ok(B.origin.t >= B.bar.t && B.origin.b <= B.bar.b && B.shellSW <= B.vw, "the pill stays in the row: " + Bs());
+  assert.ok((await evaluate(`document.getElementById('search-input').value`, tab9)).startsWith("session:"));
+  assert.ok((await evaluate(`document.getElementById('origin').title`, tab9)).includes(label905));
   await tap(`document.getElementById('origin')`);
-  await waitFor(`!document.getElementById('origin').classList.contains('whole')`, "the pill back in the row", 4000, tab9);
-  B = await bars9();
-  assert.ok(B.origin.t >= B.bar.t && B.origin.b <= B.bar.b, "the pill back in the row: " + Bs());
-  ok("FHA-M17: a tap on the session pill shows its whole label under the bar; another puts it back");
+  await waitFor(`document.getElementById('origin').getAttribute('aria-pressed') === 'false' &&
+    document.getElementById('search-input').value === ''`, "the filter cleared", 4000, tab9);
+  ok("FHA-M17: a tap on the session pill filters to its session (the pill stays in the row); another clears it");
 
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, tab9);
   await send("Emulation.setTouchEmulationEnabled", { enabled: false }, tab9);
   await sleep(300);
-  await evaluate(`document.getElementById('origin').click()`, tab9);
   const desk905 = await evaluate(`(() => { const $ = (id) => document.getElementById(id), cs = (id) => getComputedStyle($(id));
     return { bar: [cs('bar').flexWrap, cs('bar').overflowX, cs('bar').paddingTop, cs('bar').paddingLeft],
       goto: [cs('goto').display, cs('goto').position, $('goto-id').getBoundingClientRect().width > 0], toggle: cs('goto-toggle').display,
       prev: $('prev').innerText, next: $('next').innerText, btn: [cs('prev').minHeight, cs('send-message').minHeight],
-      origin: [cs('origin').position, $('origin').innerText, $('origin').classList.contains('whole')],
+      origin: [cs('origin').position, $('origin').innerText],
       notice: [cs('notice').flexBasis, cs('notice').position, cs('notice').display],
       foot: [cs('foot').paddingTop, cs('foot').paddingLeft], comment: cs('comment').height,
       thread: [cs('thread').maxHeight, cs('thread').paddingTop] }; })()`, tab9);
   assert.deepEqual(desk905, { bar: ["wrap", "visible", "8px", "16px"], goto: ["flex", "relative", true], toggle: "none",
-    prev: "◀ Prev", next: "Next ▶", btn: ["auto", "auto"], origin: ["static", "From " + label905, false],
+    prev: "◀ Prev", next: "Next ▶", btn: ["auto", "auto"], origin: ["static", "From " + label905],
     notice: ["100%", "static", "block"], foot: ["8px", "16px"], comment: "36px", thread: ["135px", "6px"] },
     "the desktop keeps its bars");
   await phone(390, 844);
@@ -2123,7 +2166,7 @@ try {
       select: cs.userSelect || cs.webkitUserSelect, color: cs.color, border: cs.borderTopColor, bg: cs.backgroundColor,
       titleColor: ts.color, titleText: t.textContent, titleTop: tr.top, titleLeft: tr.left, titleW: tr.width,
       barTop: b.top, barBottom: b.bottom, barLeft: b.left, barW: b.width, clipped: o.scrollWidth > o.clientWidth,
-      whole: o.classList.contains('whole'),
+      pressed: o.getAttribute('aria-pressed'), filter: document.getElementById('search-input').value,
       vw: window.innerWidth, sw: document.documentElement.scrollWidth }; })()`, tab12);
   const showsOrigin12 = (title, label) => waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title)} &&
     document.getElementById('origin').textContent === ${JSON.stringify(label === null ? "" : "From " + label)} &&
@@ -2197,14 +2240,16 @@ try {
     assert.equal(O.vw, 390);
     assert.ok(O.inView && O.shown && O.top >= O.barTop && O.bottom <= O.barBottom, "in the bar's row on the phone: " + JSON.stringify(O));
     assert.ok(O.sw <= O.vw, "no sideways scroll on the phone: " + JSON.stringify(O));
+    assert.ok(O.aria === "Originating session: " + label && O.tip.length > 0, "the whole label in its aria-label, a tooltip: " + JSON.stringify(O));
     await evaluate(`document.getElementById('origin').click()`, tab12);
     O = await origin12();
-    assert.ok(O.whole && O.inView && O.top >= O.barBottom - 1 && O.w >= O.vw - 1, "a tap shows it whole, the whole width: " + JSON.stringify(O));
-    assert.equal(O.clipped, false);
-    assert.ok(O.text.endsWith(label) && O.sw <= O.vw, "the whole label, no sideways scroll: " + JSON.stringify(O));
+    assert.ok(O.pressed === "true" && O.filter.startsWith("session:") && O.inView && O.top >= O.barTop &&
+      O.bottom <= O.barBottom && O.sw <= O.vw, "a tap filters to the session, the pill in the row: " + JSON.stringify(O));
     await evaluate(`document.getElementById('origin').click()`, tab12);
+    O = await origin12();
+    assert.ok(O.pressed === "false" && O.filter === "", "another tap clears it: " + JSON.stringify(O));
   }
-  ok("FHA-M20: on a 390x844 phone the pill is in the bar's row; a tap shows it whole, the whole width, wrapped, with no sideways scroll");
+  ok("FHA-M20: on a 390x844 phone the pill is in the bar's row, its whole label in its aria-label; a tap filters to its session, another clears it");
   await stopApp(a12);
 
   // --- FHA-M21 (FHA-AREQ26): any part of an id in the Go to box ------------
@@ -2431,6 +2476,394 @@ try {
   assert.equal((await view13()).title, "Shared two");
   ok("FHA-M21: on the phone the picker's rows are 44 px inside the screen, no sideways scroll; a tapped row goes there; zzzzzz stays");
   await stopApp(a13);
+
+  // --- FHA-M22 (FHA-REQ27): question tags and the tag / session filter ----
+  const state14 = join(root, "state14");
+  const q14 = (id, title, at, extra) => {
+    const dir = join(state14, "queue", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id, title, type: "custom_form", created_at: at,
+      html_entry: "index.html", manager: "", ...extra }));
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>" + title + "</h1><form class=ah-stack>" +
+      "<label for=n>Note</label><input id=n type=text name=note value=''>" +
+      "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  };
+  const DESK = "sitting-at:desk-pc";
+  q14("tq-01", "Desk one", "2026-12-23T09:00:00Z", { asker: "host-a:w1", tags: [DESK, "release"] });
+  q14("tq-02", "Laptop one", "2026-12-23T09:01:00Z", { asker: "host-b:w2", tags: ["sitting-at:laptop"] });
+  q14("tq-03", "Desk two", "2026-12-23T09:02:00Z", { asker: "host-c:w3", tags: ["Sitting-At:Desk-PC"] });
+  q14("tq-04", "Untagged", "2026-12-23T09:03:00Z", { asker: "host-a:w1" });
+  q14("tq-05", "Desk three", "2026-12-23T09:04:00Z", { asker: "host-d:w4", tags: [DESK] });
+  q14("tq-06", "Spaced tag", "2026-12-23T09:05:00Z", { asker: "host-b:w2", tags: ["release 1.4"] });
+  // Vacuity guard: the tags are on disk, three questions carry the desk tag
+  // (two spellings), three do not; tq-04 has none.
+  const disk14 = (id) => JSON.parse(readFileSync(join(state14, "queue", id, "request.json"), "utf8"));
+  const desk14 = readdirSync(join(state14, "queue")).filter((id) =>
+    (disk14(id).tags || []).some((t) => t.toLowerCase() === DESK));
+  assert.deepEqual(desk14.sort(), ["tq-01", "tq-03", "tq-05"]);
+  assert.equal(disk14("tq-04").tags, undefined);
+  const a14 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state14,
+    "--undo-window-secs", "30"], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a14);
+  const url14 = await firstLine(a14.stdout, /(http:\/\/\S+)/, 10000);
+  const tab14 = await newTab();
+  await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false }, tab14);
+  const shows14 = (title) => waitFor(`document.getElementById('title').textContent === ${JSON.stringify(title)} &&
+    ${FD} && ${FD}.querySelector('h1') && ${FD}.querySelector('h1').textContent === ${JSON.stringify(title)}`,
+    "the tab shows " + title, 8000, tab14);
+  const view14 = () => evaluate(`(() => { const $ = (id) => document.getElementById(id);
+    const box = (e) => { const r = e.getBoundingClientRect();
+      return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; };
+    const tags = Array.from($('tags').querySelectorAll('button.tag')).map((b) => ({ text: b.textContent,
+      tag: b.getAttribute('data-tag'), filter: b.getAttribute('data-filter'), pressed: b.getAttribute('aria-pressed'),
+      type: b.type, ...box(b) }));
+    return { title: $('title').textContent, pos: $('pos').textContent, search: location.search,
+      filter: $('search-input').value, count: $('search-count').textContent, countZero: $('search-count').className === 'zero',
+      clearShown: !$('search-clear').hidden, zero: !$('search-zero').hidden, zeroText: $('search-zero-text').textContent,
+      tagsHidden: $('tags').hidden, tags, origin: $('origin').textContent, originType: $('origin').type,
+      originTag: $('origin').tagName, originPressed: $('origin').getAttribute('aria-pressed'),
+      originFilter: $('origin').getAttribute('data-filter'), originBox: box($('origin')), tagbar: box($('tagbar')),
+      bar: box($('bar')), input: box($('search-input')), placeholder: $('search-input').placeholder,
+      notice: $('notice').textContent, vw: innerWidth, sw: document.documentElement.scrollWidth }; })()`, tab14);
+  const key14 = async (key, code, vk) => {
+    await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code, windowsVirtualKeyCode: vk }, tab14);
+    if (key === "Enter") await send("Input.dispatchKeyEvent", { type: "char", key, code, text: "\r", windowsVirtualKeyCode: vk }, tab14);
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk }, tab14);
+  };
+  const typeSearch14 = async (text) => {
+    await evaluate(`(() => { const b = document.getElementById('search-input'); b.focus(); b.select(); return true; })()`, tab14);
+    await send("Input.insertText", { text }, tab14);
+  };
+  const filterIs14 = (q) => waitFor(`document.getElementById('search-input').value === ${JSON.stringify(q)} &&
+    new URLSearchParams(location.search).get('filter') === ${JSON.stringify(q === "" ? null : q)}`,
+    "the filter is " + JSON.stringify(q), 4000, tab14);
+  const next14 = () => evaluate(`(document.getElementById('next').click(), true)`, tab14);
+  const prev14 = () => evaluate(`(document.getElementById('prev').click(), true)`, tab14);
+  const cycle14 = async (n, step = next14) => {
+    const seen = [];
+    for (let i = 0; i < n; i++) {
+      const before = await evaluate(`document.getElementById('title').textContent`, tab14);
+      await step();
+      await waitFor(`document.getElementById('title').textContent !== ${JSON.stringify(before)} && ${FD} &&
+        ${FD}.querySelector('h1') && ${FD}.querySelector('h1').textContent === document.getElementById('title').textContent`,
+        "moved from " + before, 8000, tab14);
+      seen.push(await evaluate(`document.getElementById('title').textContent`, tab14));
+    }
+    return seen;
+  };
+
+  await send("Page.navigate", { url: url14 + "?q=tq-01" }, tab14);
+  await shows14("Desk one");
+  await waitFor(`document.querySelectorAll('#tags button.tag').length === 2`, "the tags of tq-01", 4000, tab14);
+  let V14 = await view14();
+  assert.deepEqual(V14.tags.map((t) => t.text), ["#" + DESK, "#release"]);
+  assert.ok(V14.tags.every((t) => t.type === "button" && t.pressed === "false" && t.w > 0), JSON.stringify(V14.tags));
+  assert.equal(V14.originTag, "BUTTON");
+  assert.equal(V14.originType, "button");
+  assert.equal(V14.origin, "From host-a:w1");
+  assert.equal(V14.originPressed, "false");
+  assert.equal(V14.placeholder, "Filter by tag or session…");
+  assert.ok(V14.tagbar.t >= V14.bar.b - 1 && V14.sw <= V14.vw, "the tagbar under the bar: " + JSON.stringify(V14));
+  assert.equal(V14.pos, "1/6");
+  // The state carries the same tags.
+  const st14 = await (await fetch(url14 + "api/questions/tq-01")).json();
+  assert.deepEqual(st14.tags, [DESK, "release"]);
+  ok("FHA-M22: the tab shows its question's tags as #pills (buttons) beside From <session> (a button too), under the bar");
+
+  await evaluate(`(document.getElementById('next').click(), true)`, tab14);
+  await shows14("Laptop one");
+  await evaluate(`(document.getElementById('goto-id').value = 'tq-04', document.getElementById('goto').requestSubmit(), true)`, tab14);
+  await shows14("Untagged");
+  V14 = await view14();
+  assert.ok(V14.tagsHidden && V14.tags.length === 0, "negative control: no tags, no pills: " + JSON.stringify(V14));
+  assert.equal(V14.origin, "From host-a:w1");
+  ok("FHA-M22: negative control: a question without tags shows no pills; Next and Go to redraw them");
+
+  // A tag pill: the filter, ?filter=, the position within the matches.
+  await evaluate(`(document.getElementById('goto-id').value = 'tq-01', document.getElementById('goto').requestSubmit(), true)`, tab14);
+  await shows14("Desk one");
+  await evaluate(`(document.querySelector('#tags button.tag[data-tag="${DESK}"]').click(), true)`, tab14);
+  await filterIs14("tag:" + DESK);
+  V14 = await view14();
+  assert.equal(V14.pos, "1/3 matching (6 pending)");
+  assert.equal(V14.count, "3 matches");
+  assert.ok(V14.clearShown && !V14.zero, JSON.stringify(V14));
+  assert.equal(V14.tags.find((t) => t.tag === DESK).pressed, "true");
+  assert.equal(V14.title, "Desk one");                          // it matches: it stays
+  assert.deepEqual(await evaluate(`window.__ahMatchingIds()`, tab14), ["tq-01", "tq-03", "tq-05"]);
+  assert.deepEqual(await cycle14(5), ["Desk two", "Desk three", "Desk one", "Desk two", "Desk three"]);
+  assert.deepEqual(await cycle14(2, prev14), ["Desk two", "Desk one"]);
+  ok("FHA-M22: a tag pill filters to tag:<t> (?filter=, 1/3 matching (6 pending)); Next and Prev cycle only its three questions");
+
+  // The active pill again: cleared.
+  await evaluate(`(document.querySelector('#tags button.tag[data-tag="${DESK}"]').click(), true)`, tab14);
+  await filterIs14("");
+  V14 = await view14();
+  assert.equal(V14.pos, "1/6");
+  assert.ok(!V14.clearShown && V14.count === "" && V14.tags.every((t) => t.pressed === "false"), JSON.stringify(V14));
+  assert.deepEqual(await cycle14(1), ["Laptop one"]);          // outside the tag: the whole queue again
+  ok("FHA-M22: a click on the active pill clears the filter; Next walks the whole queue again");
+
+  // #origin: the session filter.
+  await evaluate(`(document.getElementById('goto-id').value = 'tq-02', document.getElementById('goto').requestSubmit(), true)`, tab14);
+  await shows14("Laptop one");
+  await evaluate(`(document.getElementById('origin').click(), true)`, tab14);
+  await filterIs14("session:host-b:w2");
+  V14 = await view14();
+  assert.equal(V14.originPressed, "true");
+  assert.equal(V14.pos, "1/2 matching (6 pending)");
+  assert.deepEqual(await cycle14(3), ["Spaced tag", "Laptop one", "Spaced tag"]);
+  V14 = await view14();
+  assert.equal(V14.originPressed, "true");                      // the same session
+  // The pill of a tag with a space quotes it.
+  await evaluate(`(document.querySelector('#tags button.tag').click(), true)`, tab14);
+  await filterIs14('tag:"release 1.4"');
+  assert.equal((await view14()).pos, "1/1 matching (6 pending)");
+  ok("FHA-M22: a click on From <session> filters to session:<key>; Next cycles that session's two; a tag with a space is quoted");
+
+  // Typed: a tag name, a session name; Enter moves a tab outside the matches.
+  await evaluate(`(document.getElementById('goto-id').value = 'tq-02', document.getElementById('goto').requestSubmit(), true)`, tab14);
+  await shows14("Laptop one");
+  await typeSearch14("desk-pc");
+  await waitFor(`document.getElementById('search-count').textContent === '3 matches'`, "desk-pc: 3 matches (live)", 4000, tab14);
+  assert.equal((await view14()).title, "Laptop one");          // typing alone does not move the tab
+  await key14("Enter", "Enter", 13);
+  await shows14("Desk one");                                    // Enter: the first match
+  await filterIs14("desk-pc");
+  assert.deepEqual(await cycle14(3), ["Desk two", "Desk three", "Desk one"]);
+  await typeSearch14("host-a:w1");
+  await waitFor(`document.getElementById('search-count').textContent === '2 matches'`, "a session name: 2 matches", 4000, tab14);
+  await key14("Enter", "Enter", 13);
+  await filterIs14("host-a:w1");
+  assert.deepEqual(await cycle14(2), ["Untagged", "Desk one"]);
+  await typeSearch14("from:host-c:w3 #sitting-at:desk-pc");
+  await key14("Enter", "Enter", 13);
+  await shows14("Desk two");
+  assert.equal((await view14()).pos, "1/1 matching (6 pending)");
+  ok("FHA-M22: typing a tag name or a session name filters live (the badge); Enter goes to the first match; terms AND");
+
+  // Esc clears.
+  await evaluate(`document.getElementById('search-input').focus()`, tab14);
+  await key14("Escape", "Escape", 27);
+  await filterIs14("");
+  assert.equal((await view14()).title, "Desk two");
+  ok("FHA-M22: Esc in the box clears the filter; the tab stays where it is");
+
+  // A tags-only rewrite: the pills change, the page and its draft stay.
+  await evaluate(`(document.getElementById('goto-id').value = 'tq-04', document.getElementById('goto').requestSubmit(), true)`, tab14);
+  await shows14("Untagged");
+  await waitFor(`${F}.AhFeedback`, "the page's kit", 4000, tab14);
+  await evaluate(`(() => { const w = ${F}; w.__notReloaded = true; const i = ${FD}.getElementById('n'); i.focus(); return true; })()`, tab14);
+  await send("Input.insertText", { text: "my draft words" }, tab14);
+  assert.equal(await evaluate(`${FD}.getElementById('n').value`, tab14), "my draft words");
+  const r04 = disk14("tq-04");
+  writeFileSync(join(state14, "queue", "tq-04", "request.json"),
+    JSON.stringify({ ...r04, tags: ["fresh-tag", DESK], updated_at: "2026-12-23T10:00:00Z" }));
+  await waitFor(`document.querySelectorAll('#tags button.tag').length === 2`, "the new tags shown", 8000, tab14);
+  V14 = await view14();
+  assert.deepEqual(V14.tags.map((t) => t.text), ["#fresh-tag", "#" + DESK]);
+  assert.equal(await evaluate(`${F}.__notReloaded === true && ${FD}.getElementById('n').value`, tab14), "my draft words");
+  assert.ok(!/Updated/.test(V14.notice), "no reload notice: " + V14.notice);
+  const st04 = await (await fetch(url14 + "api/questions/tq-04")).json();
+  assert.deepEqual(st04.tags, ["fresh-tag", DESK]);
+  // It is now one of the desk tag's matches.
+  await evaluate(`(document.querySelector('#tags button.tag[data-tag="${DESK}"]').click(), true)`, tab14);
+  await filterIs14("tag:" + DESK);
+  assert.equal((await view14()).pos, "3/4 matching (6 pending)");
+  assert.equal(await evaluate(`${F}.__notReloaded === true && ${FD}.getElementById('n').value`, tab14), "my draft words");
+  ok("FHA-M22: tags rewritten in request.json show live; the page is not reloaded and the typed draft stays; it joins the filter");
+
+  // The zero-match state: the typed text kept, the tab where it was.
+  await typeSearch14("tag:none-such");
+  await key14("Enter", "Enter", 13);
+  await waitFor(`!document.getElementById('search-zero').hidden`, "the zero-match notice", 4000, tab14);
+  V14 = await view14();
+  assert.equal(V14.zeroText, "0 matches for “tag:none-such”");
+  assert.equal(V14.filter, "tag:none-such");
+  assert.ok(V14.countZero && V14.count === "0 matches", JSON.stringify(V14));
+  assert.equal(V14.title, "Untagged");
+  await next14();
+  await sleep(400);
+  assert.equal((await view14()).title, "Untagged");             // Next moves nothing
+  assert.equal(await evaluate(`${FD}.getElementById('n').value`, tab14), "my draft words");
+  await evaluate(`(document.getElementById('search-zero-clear').click(), true)`, tab14);
+  await filterIs14("");
+  V14 = await view14();
+  assert.ok(!V14.zero && V14.pos === "4/6", JSON.stringify(V14));
+  ok("FHA-M22: negative control: tag:none-such says 0 matches for “tag:none-such” (text kept); Next moves nothing; Clear filter clears");
+
+  // ?filter= in a new tab's URL: activated once (a question outside it gives way).
+  await send("Page.navigate", { url: url14 + "?q=tq-02&filter=" + encodeURIComponent("tag:" + DESK) }, tab14);
+  await shows14("Desk one");
+  V14 = await view14();
+  assert.equal(V14.filter, "tag:" + DESK);
+  assert.equal(new URLSearchParams(V14.search).get("q"), "tq-01");
+  ok("FHA-M22: ?q=<id>&filter=<query> opens with the filter on, on its first match");
+
+  // Send within the filter: the next unheld match.
+  await evaluate(`(document.getElementById('goto-id').value = 'tq-03', document.getElementById('goto').requestSubmit(), true)`, tab14);
+  await shows14("Desk two");
+  await waitFor(`${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`, "the kit", 4000, tab14);
+  await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`, tab14);
+  await shows14("Desk one");
+  assert.equal((await view14()).filter, "tag:" + DESK);
+  // Prev still reaches the held one.
+  await cycle14(1, prev14);
+  await waitFor(`document.getElementById('title').textContent === 'Desk two' && /Undo|Cancel/i.test(document.body.innerText)`,
+    "Prev reaches the held send", 8000, tab14);
+  ok("FHA-M22: Send within the filter goes to the next unheld match; Prev still reaches the held send");
+
+  // The phone: the tagbar its own row, 44 px controls, nothing sideways.
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }, tab14);
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, tab14);
+  const tap14 = async (expr) => {
+    const c = await evaluate(`(() => { const el = (${expr}); if (!el) return null;
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return { x, y, hit: hit === el || el.contains(hit) }; })()`, tab14);
+    assert.ok(c, "nothing to tap: " + expr);
+    assert.ok(c.hit, "something else is drawn over " + expr);
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: c.x, y: c.y }] }, tab14);
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, tab14);
+  };
+  await send("Page.navigate", { url: url14 + "?q=tq-01" }, tab14);
+  await shows14("Desk one");
+  await waitFor(`document.querySelectorAll('#tags button.tag').length === 2`, "the tags on the phone", 4000, tab14);
+  await sleep(200);
+  V14 = await view14();
+  assert.equal(V14.vw, 390);
+  assert.ok(V14.sw <= V14.vw, "nothing sideways: " + JSON.stringify(V14));
+  assert.ok(V14.tagbar.t >= V14.bar.b - 1 && V14.input.h >= 44 && V14.input.r <= V14.vw,
+    "the tagbar its own row, the box 44 px: " + JSON.stringify(V14));
+  assert.ok(V14.tags.every((t) => t.h >= 36 && t.l >= 0 && t.r <= V14.vw), "the pills on screen: " + JSON.stringify(V14.tags));
+  await tap14(`document.querySelector('#tags button.tag[data-tag="${DESK}"]')`);
+  await filterIs14("tag:" + DESK);
+  // tq-04 carries the desk tag since the rewrite above; tq-03 was sent.
+  const phoneM = await evaluate(`window.__ahMatchingIds()`, tab14);
+  assert.ok(phoneM.includes("tq-04") && phoneM.length >= 3, JSON.stringify(phoneM));
+  const deskTitles = new Set(["Desk one", "Desk two", "Desk three", "Untagged"]);
+  for (const t of await cycle14(4)) assert.ok(deskTitles.has(t), "Next stays in the tag on the phone: " + t);
+  V14 = await view14();
+  assert.ok(V14.sw <= V14.vw, JSON.stringify(V14));
+  await evaluate(`(document.getElementById('goto-id').value = 'tq-04', document.getElementById('goto').requestSubmit(), true)`, tab14);
+  await shows14("Untagged");
+  await tap14(`document.getElementById('origin')`);
+  await filterIs14("session:host-a:w1");
+  assert.match((await view14()).pos, /^2\/2 matching \([56] pending\)$/);   // tq-03's send may be written by now
+  await typeSearch14("tag:none-such");
+  await key14("Enter", "Enter", 13);
+  await waitFor(`!document.getElementById('search-zero').hidden`, "the zero-match notice on the phone", 4000, tab14);
+  V14 = await view14();
+  assert.ok(V14.sw <= V14.vw && V14.title === "Untagged", JSON.stringify(V14));
+  await tap14(`document.getElementById('search-zero-clear')`);
+  await filterIs14("");
+  ok("FHA-M22: on a 390x844 phone the tags and the box are a row of their own (44 px), nothing sideways; taps filter by tag and session; 0 matches clears");
+  await stopApp(a14);
+
+  // --- FHA-M22 (FHA-REQ27): HTML metacharacters in tags, session and filter (XSS)
+  const state15 = join(root, "state15");
+  const XSS_TAG = '<img src=x onerror="window.__xssTag=1">', AMP_TAG = "&<b>tag</b>";
+  const XSS_ASKER = '<svg onload="window.__xssSession=1">', XSS_FILTER = "<script>window.__xssFilter=1</script>";
+  {
+    const dir = join(state15, "queue", "tq-x1");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "request.json"), JSON.stringify({ id: "tq-x1", title: "Metacharacters", type: "custom_form",
+      created_at: "2026-12-23T11:00:00Z", html_entry: "index.html", asker: XSS_ASKER, manager: "", tags: [XSS_TAG, AMP_TAG] }));
+    writeFileSync(join(dir, "index.html"), kitHead + "<h1>Metacharacters</h1><form class=ah-stack>" +
+      "<label for=n>Note</label><input id=n type=text name=note value=''>" +
+      "<div class=ah-actions><button data-ah-submit>Send</button></div></form></body></html>");
+  }
+  // Vacuity guard: the payloads are on disk as written.
+  assert.deepEqual(JSON.parse(readFileSync(join(state15, "queue", "tq-x1", "request.json"), "utf8")).tags, [XSS_TAG, AMP_TAG]);
+  const a15 = spawn(bin, ["--no-tui", "--host", "127.0.0.1", "--port", "0", "--dir", state15],
+    { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(a15);
+  const url15 = await firstLine(a15.stdout, /(http:\/\/\S+)/, 10000);
+  const tab15 = await newTab();
+  await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false }, tab15);
+  await send("Page.navigate", { url: url15 + "?q=tq-x1" }, tab15);
+  await waitFor(`document.getElementById('title').textContent === 'Metacharacters' &&
+    document.querySelectorAll('#tags button.tag').length === 2`, "the metacharacter question", 8000, tab15);
+  await sleep(300);                                            // an onerror / onload would have run by now
+  const xss15 = () => evaluate(`(() => { const $ = (id) => document.getElementById(id);
+    const tags = Array.from(document.querySelectorAll('#tags button.tag'));
+    const label = document.querySelector('#origin .label');
+    const inside = (els) => els.reduce((n, e) => n + (e ? e.querySelectorAll('img, svg, b, script').length : 0), 0);
+    return { xssTag: typeof window.__xssTag, xssSession: typeof window.__xssSession, xssFilter: typeof window.__xssFilter,
+      tagText: tags.map((b) => b.textContent), tagHtml: tags.map((b) => b.innerHTML),
+      labelText: label && label.textContent, labelHtml: label && label.innerHTML,
+      zeroShown: !$('search-zero').hidden, zeroText: $('search-zero-text').textContent, zeroHtml: $('search-zero-text').innerHTML,
+      injected: inside([...tags, label, $('search-zero-text')]),
+      anywhere: document.querySelectorAll('body img[src="x"], body svg[onload], #tagbar script, #bar script').length }; })()`, tab15);
+  let X = await xss15();
+  assert.equal(X.xssTag, "undefined", "a tag ran script: " + JSON.stringify(X));
+  assert.equal(X.xssSession, "undefined", "the session ran script: " + JSON.stringify(X));
+  assert.deepEqual(X.tagText, ["#" + XSS_TAG, "#" + AMP_TAG]);
+  assert.deepEqual(X.tagHtml, ['#&lt;img src=x onerror="window.__xssTag=1"&gt;', "#&amp;&lt;b&gt;tag&lt;/b&gt;"]);
+  assert.equal(X.labelText, XSS_ASKER);
+  assert.equal(X.labelHtml, '&lt;svg onload="window.__xssSession=1"&gt;');
+  assert.equal(X.injected, 0, JSON.stringify(X));
+  assert.equal(X.anywhere, 0, JSON.stringify(X));
+  ok("FHA-M22 XSS: tags <img onerror> and &<b>tag</b> and session <svg onload> render as text (escaped innerHTML, no elements, no script ran)");
+
+  // The pills still filter to those exact values.
+  await evaluate(`(document.querySelectorAll('#tags button.tag')[0].click(), true)`, tab15);
+  await waitFor(`document.getElementById('search-count').textContent === '1 match'`, "the metacharacter tag filters", 4000, tab15);
+  assert.equal(await evaluate(`document.getElementById('search-input').value`, tab15),
+    'tag:"<img src=x onerror=\\"window.__xssTag=1\\">"');
+  await evaluate(`(document.getElementById('origin').click(), true)`, tab15);
+  await waitFor(`document.getElementById('search-count').textContent === '1 match'`, "the metacharacter session filters", 4000, tab15);
+  // The filter box: a script typed in, the zero-match banner echoing it as text.
+  await evaluate(`(() => { const b = document.getElementById('search-input'); b.focus(); b.select(); return true; })()`, tab15);
+  await send("Input.insertText", { text: XSS_FILTER }, tab15);
+  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, tab15);
+  await send("Input.dispatchKeyEvent", { type: "char", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 }, tab15);
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, tab15);
+  await waitFor(`!document.getElementById('search-zero').hidden`, "the zero-match banner for the script", 4000, tab15);
+  await sleep(200);
+  X = await xss15();
+  assert.equal(X.xssFilter, "undefined", "the filter ran script: " + JSON.stringify(X));
+  assert.equal(X.zeroText, "0 matches for “" + XSS_FILTER + "”");
+  assert.equal(X.zeroHtml, "0 matches for “&lt;script&gt;window.__xssFilter=1&lt;/script&gt;”");
+  assert.equal(X.injected, 0, JSON.stringify(X));
+  assert.equal(new URLSearchParams(await evaluate(`location.search`, tab15)).get("filter"), XSS_FILTER);
+  // Reloaded from that URL (?filter= carries the script): still text.
+  await send("Page.navigate", { url: url15 + "?q=tq-x1&filter=" + encodeURIComponent(XSS_FILTER) }, tab15);
+  await waitFor(`document.getElementById('title').textContent === 'Metacharacters' && !document.getElementById('search-zero').hidden`,
+    "the reloaded zero-match banner", 8000, tab15);
+  await sleep(300);
+  X = await xss15();
+  assert.ok(X.xssTag === "undefined" && X.xssSession === "undefined" && X.xssFilter === "undefined" && X.injected === 0 &&
+    X.zeroHtml === "0 matches for “&lt;script&gt;window.__xssFilter=1&lt;/script&gt;”", JSON.stringify(X));
+  ok("FHA-M22 XSS: a <script> typed into the filter (and in ?filter=) shows escaped in the 0-match banner; no script ran; the pills filter to the exact values");
+
+  // An over-long CJK filter: 500 characters are 500 UTF-16 code units but
+  // 1500 bytes of UTF-8; the tab keeps the longest prefix of whole
+  // characters within the server's 1024 bytes, and Send still goes out.
+  const CJK = "日".repeat(500);
+  await evaluate(`(() => { const b = document.getElementById('search-input'); b.focus(); b.select(); return true; })()`, tab15);
+  await send("Input.insertText", { text: CJK }, tab15);
+  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, tab15);
+  await send("Input.dispatchKeyEvent", { type: "char", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 }, tab15);
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, tab15);
+  await waitFor(`!document.getElementById('search-zero').hidden`, "the zero-match banner for the long filter", 4000, tab15);
+  const LF = await evaluate(`(() => { const v = document.getElementById('search-input').value;
+    const f = new URLSearchParams(location.search).get('filter') || '';
+    return { len: v.length, bytes: new TextEncoder().encode(v).length, urlBytes: new TextEncoder().encode(f).length,
+      same: v === '日'.repeat(341),
+      emoji: window.__ahCutFilter('🙂'.repeat(300)), mixed: window.__ahCutFilter('a' + '🙂'.repeat(300)),
+      ascii: window.__ahCutFilter('x'.repeat(1024)).length }; })()`, tab15);
+  assert.ok(LF.same && LF.len === 341 && LF.bytes === 1023 && LF.urlBytes === 1023, JSON.stringify({ ...LF, emoji: LF.emoji.length, mixed: LF.mixed.length }));
+  assert.equal(LF.emoji, "🙂".repeat(256));                       // 1024 bytes, no half surrogate pair
+  assert.equal(LF.mixed, "a" + "🙂".repeat(255));                 // 1021 bytes: the next one would not fit
+  assert.equal(LF.ascii, 1024);                                    // negative control: 1 KiB of ASCII kept whole
+  // Send with that filter on: taken (held, Undo offered), not refused.
+  await waitFor(`${FD} && ${FD}.querySelector('[data-ah-submit]') && ${F}.AhFeedback`, "the kit", 4000, tab15);
+  await evaluate(`${FD}.querySelector('[data-ah-submit]').click(), true`, tab15);
+  await waitFor(`/Undo|Cancel/i.test(document.body.innerText)`, "Send with a long CJK filter is taken", 8000, tab15);
+  ok("FHA-M22: an over-long CJK filter is cut to 1024 UTF-8 bytes on a character boundary; Send with it is taken");
+  await stopApp(a15);
 
   console.log(`${passed} passed`);
 } catch (e) {

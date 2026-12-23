@@ -23,7 +23,7 @@ import std/[asyncdispatch, asynchttpserver, asyncnet, json, os, strutils, uri,
             mimetypes, sysrand, options, nativesockets, tables, posix, sets]
 
 import ../portable
-import ./core, ./question, ./lookup
+import ./core, ./question, ./lookup, ./tags
 from ./store import containedFile, isValidId
 
 const
@@ -401,8 +401,16 @@ proc strList(body: JsonNode; key: string; limit: int; ok: var bool): seq[string]
   if result.len > limit: result = result[result.len - limit .. ^1]
 
 proc tabNav(body: JsonNode; ok: var bool): NavState =
-  ## A tab's `{"current", "seen", "history"}`.
+  ## A tab's `{"current", "seen", "history", "filter"?}` (FHA-REQ27: the
+  ## filter scopes its Prev / Next / Send). A filter over 1 KiB is cut to
+  ## its longest prefix of whole characters within that, never refused: a
+  ## filter never blocks an answer.
   ok = true
+  if body.hasKey("filter"):
+    case body["filter"].kind
+    of JString: result.filter = parseFilter(cutUtf8(body["filter"].str, MaxFilterBytes))
+    of JNull: discard
+    else: ok = false
   if body.hasKey("current"):
     case body["current"].kind
     of JString: result.current = body["current"].str
@@ -413,11 +421,15 @@ proc tabNav(body: JsonNode; ok: var bool): NavState =
 
 proc tabNavJson(s: AskServer; n: NavState): JsonNode =
   ## The tab's state as it goes back: `seen` in rank order, pending ones
-  ## only (a question that left the queue can no longer be picked).
+  ## only (a question that left the queue can no longer be picked), and
+  ## how many pending questions its filter matches (`filter_count`).
   var seen = newJArray()
   for q in s.core.questions:
     if q.id in n.swept: seen.add %q.id
-  %*{"seen": seen, "history": n.history}
+  %*{"seen": seen, "history": n.history, "filter_count": s.core.filterIds(n.filter).len}
+
+const BadTabBody = "seen and history must be lists of question ids; filter a string of at most 1 KiB"
+
 
 proc surfaceOf(body: JsonNode): Surface =
   ## `"surface": "tui"` from a terminal client (`fasthtml-ask client`);
@@ -441,7 +453,7 @@ proc answer(s: AskServer; req: Request; id: string) {.async.} =
     var ok = true
     n = tabNav(body, ok)
     if not ok:
-      await req.sendJson(Http400, %*{"error": "seen and history must be lists of question ids"})
+      await req.sendJson(Http400, %*{"error": BadTabBody})
       return
   let comment = if body.hasKey("comment") and body["comment"].kind == JString: body["comment"].str else: ""
   let r = s.core.submit(id, body["response"], comment, surfaceOf(body),
@@ -551,6 +563,17 @@ proc resolveRoute(s: AskServer; req: Request; text: string) {.async.} =
     return
   await req.sendJson(Http200, r.resolveJson)
 
+proc filterRoute(s: AskServer; req: Request; query: string) {.async.} =
+  ## `GET /api/questions/filter?filter=<query>` (FHA-REQ27): the pending
+  ## questions the filter matches, in queue order. Moves nothing.
+  if query.len > MaxFilterBytes:
+    await req.sendJson(Http400, %*{"error": "the filter is longer than 1 KiB"})
+    return
+  let f = parseFilter(query)
+  let ids = s.core.filterIds(f)
+  await req.sendJson(Http200, %*{"filter": query, "terms": f.termsJson, "ids": ids,
+                                 "count": ids.len, "pending": s.core.questions.len})
+
 proc recordRoute(s: AskServer; req: Request; rest: string) {.async.} =
   ## `GET /api/question/<id>`: the question in whatever state it is in
   ## (`lookup.recordJson`): 200 for pending, answered, withdrawn and
@@ -590,7 +613,7 @@ proc navRoute(s: AskServer; req: Request; forward: bool) {.async.} =
   var ok = true
   var n = tabNav(body, ok)
   if not ok:
-    await req.sendJson(Http400, %*{"error": "seen and history must be lists of question ids"})
+    await req.sendJson(Http400, %*{"error": BadTabBody})
     return
   discard (if forward: s.core.navNext(n) else: s.core.navPrev(n))
   if s.core.find(n.current) == nil and s.core.questions.len > 0:
@@ -620,17 +643,25 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
     # `?q=<id>` survives the bootstrap redirects (spec §5.1 Question URLs).
     var qParam = ""
     var hasQ = false
+    var filterParam = ""
+    var hasFilter = false
     if req.url.query.len > 0:
       for (k, v) in decodeQuery(req.url.query):
         if k == "q" and not hasQ:
           hasQ = true
           qParam = v
+        elif k == "filter" and not hasFilter:
+          hasFilter = true
+          filterParam = v
     # `api/questions/resolve?q=` takes any part of an id, or a pasted URL
     # (FHA-AREQ26): its own route checks it.
     if hasQ and not isValidId(qParam) and not path.endsWith("/api/questions/resolve"):
       await req.sendText(Http404, "not a question id")
       return
-    let qSuffix = if hasQ: "?q=" & encodeUrl(qParam, usePlus = false) else: ""
+    var qSuffix = if hasQ: "?q=" & encodeUrl(qParam, usePlus = false) else: ""
+    # A tab's filter (`?filter=`, FHA-REQ27) survives them too.
+    if hasFilter and filterParam.len <= MaxFilterBytes:
+      qSuffix.add (if hasQ: "&" else: "?") & "filter=" & encodeUrl(filterParam, usePlus = false)
     if s.token.len > 0:
       if path == "/" and req.url.query.len > 0:
         for (k, v) in decodeQuery(req.url.query):
@@ -710,6 +741,8 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
       await s.navRoute(req, forward = path == "/api/next")
     elif path == "/api/questions/resolve" and meth == HttpGet:
       await s.resolveRoute(req, qParam)
+    elif path == "/api/questions/filter" and meth == HttpGet:
+      await s.filterRoute(req, filterParam)
     elif path.startsWith("/api/questions/") and meth == HttpGet and
          '/' notin path["/api/questions/".len .. ^1]:
       await s.questionRoute(req, path["/api/questions/".len .. ^1])

@@ -25,6 +25,7 @@
 
 import std/[json, os, posix, strutils, times, algorithm, options, tables]
 from std/unicode import runes, `$`
+import ./tags
 
 const
   IdChars = {'A'..'Z', 'a'..'z', '0'..'9', '.', '_', '-'}
@@ -86,6 +87,7 @@ type
     nativeHost*: string         ## `native_question.host` (any native question, blocking or not)
     nativeWindow*: string       ## `native_question.window`
     nativePaneId*: string       ## `native_question.pane_id`
+    tags*: seq[string]          ## `tags`, normalized (`tags.normalizeTags`, FHA-REQ27)
     raw*: JsonNode
 
   QuestionDir* = object
@@ -320,12 +322,12 @@ const
   ShortSessionIdLen* = 8
 
 proc originField*(s: string): string =
-  ## A metadata value as a surface may show it: control characters (which
-  ## could drive a terminal) become spaces, then the ends are trimmed.
-  result = newStringOfCap(s.len)
-  for c in s:
-    result.add(if c < ' ' or c == '\x7f': ' ' else: c)
-  result = result.strip
+  ## A metadata value as a surface may show it: control characters (C0,
+  ## DEL and the C1 controls, which could drive a terminal; U+2028 and
+  ## U+2029) become spaces, format characters (bidi overrides, zero-width
+  ## characters) are dropped, bytes that are not UTF-8 become `?`, then the
+  ## ends are trimmed (`tags.safeText`).
+  safeText(s).strip
 
 proc fieldText(j: JsonNode; key: string): string =
   ## A string (or an integer, as some tools write pane ids) field; "" else.
@@ -436,11 +438,33 @@ proc originJson*(r: Request): JsonNode =
 
 proc addOrigin*(j: JsonNode; r: Request) =
   ## `asker`, `manager`, `ah_session_id` and `origin` on a question's JSON:
-  ## the same four fields wherever a surface reads a question (FHA-AREQ25).
+  ## the same four fields wherever a surface reads a question (FHA-AREQ25),
+  ## and its `tags` (FHA-REQ27).
   j["asker"] = %r.asker
   j["manager"] = %r.manager
   j["ah_session_id"] = %r.ahSessionId
   j["origin"] = r.originJson
+  j["tags"] = %r.tags
+
+proc sessionFields*(r: Request): seq[string] =
+  ## What a `session:` filter term looks in (FHA-REQ27, `tags.matches`):
+  ## `origin.label`, `asker`, `manager`, `ah_session_id`, `origin.host`,
+  ## `origin.window`.
+  @[r.originLabel, originField(r.asker), originField(r.manager), originField(r.ahSessionId),
+    originField(r.nativeHost), originField(r.nativeWindow)]
+
+proc filterMatches*(f: QuestionFilter; r: Request): bool =
+  ## Whether the question of `r` matches `f` (no terms: every question).
+  not f.active or f.matches(r.tags, r.sessionFields)
+
+proc sessionKey*(r: Request): string =
+  ## The session a session pill filters on: `asker`, else `ah_session_id`,
+  ## else `origin.label`.
+  let a = originField(r.asker)
+  if a.len > 0: return a
+  let sid = originField(r.ahSessionId)
+  if sid.len > 0: return sid
+  r.originLabel
 
 proc parseRequest*(text, dirName: string): Request =
   ## Parse and check a `request.json`. Raises `StoreError` naming the
@@ -474,6 +498,7 @@ proc parseRequest*(text, dirName: string): Request =
   result.manager = j.str("manager")
   result.ahSessionId = j.str("ah_session_id")
   parseOriginFields(j, result)
+  result.tags = normalizeTags(j.getOrDefault("tags"))
   result.revision = 1
   if j.hasKey("revision") and j["revision"].kind == JInt: result.revision = int(j["revision"].num)
   result.updatedAt = j.str("updated_at")

@@ -80,7 +80,7 @@ import ../../text/width
 from ../../css/properties import bsRound
 import ../forms, ../layout, ../portable, ../graphics, ../capabilities
 from ../rich_html/png import encodePng
-import ./core, ./question, ./store, ./lookup, ./record_card
+import ./core, ./question, ./store, ./lookup, ./record_card, ./tags
 
 type
   FieldKind* = enum
@@ -184,12 +184,18 @@ type
     sub*: int
 
   HitAction = enum haPrev, haNext, haCancelSend, haDismissError, haFiles, haFilePrev, haFileNext,
-                   haFileClose, haBlocking, haGotoMatch
+                   haFileClose, haBlocking, haGotoMatch,
+                   haFilterTag, haFilterSession, haClearFilter
 
   Hit = object
     row, col0, col1: int
     action: HitAction
-    arg: int                     ## haGotoMatch: the match's index
+    arg: int                     ## haGotoMatch: the match's index; haFilterTag: the tag's
+
+  FilterPrompt* = object
+    ## The `Ctrl+T` tag / session filter prompt (FHA-REQ27).
+    open*: bool
+    text*: string                ## what was typed
 
   GotoPrompt* = object
     ## The `Ctrl+K` / `/` Go to prompt (FHA-AREQ26).
@@ -250,6 +256,7 @@ type
     playing*: ActivePlayback     ## the one player running for this terminal
     mediaNote: string            ## the last media action's outcome (the status row)
     goto*: GotoPrompt            ## the Go to prompt (FHA-AREQ26)
+    filterPrompt*: FilterPrompt  ## the filter prompt (FHA-REQ27)
     peek*: string                ## a question that is not pending shown read-only by Go to; "" = none
     peekQ: Question              ## its content (nil when it cannot be read)
     peekLock: ClientLock         ## its banner, recorded answer and refusal
@@ -1117,6 +1124,15 @@ proc virtualRows(v: QuestionView): seq[VRow] =
 
 proc fmtSecs(s: float): string = $int(s + 0.999)
 
+proc clip(s: string; cells: int): string =
+  ## `s` cut to `cells` display cells, with `…` when cut.
+  if displayWidth(s) <= cells: return s
+  if cells <= 0: return ""
+  for ch in s.runes:
+    if displayWidth(result & $ch) > cells - 1: break
+    result.add $ch
+  result.add "…"
+
 proc clientHeaderLine(t: AskTui): Line =
   ## Row 0 of a client pane: which question it is locked to and how it is
   ## connected; no Prev / Next (the pane never moves).
@@ -1155,12 +1171,25 @@ proc headerLine(t: AskTui): Line =
   let p0 = col
   add("◀ Prev", TextStyle(bg: HeaderBg, fg: "bright_white", bold: true))
   t.hits.add Hit(row: 0, col0: p0, col1: col, action: haPrev)
-  add("  " & (if t.peek.len > 0: "—" else: $c.position) & "/" & $c.questions.len & "  ")
+  if c.filter.active:
+    # Within the filter's matches (FHA-REQ27): `<i>/<N> matching`.
+    let ids = c.filterIds(c.filter)
+    let i = if t.peek.len > 0: -1 else: ids.find(c.current)
+    add("  " & (if i >= 0: $(i + 1) else: "—") & "/" & $ids.len & " matching  ",
+        TextStyle(bg: HeaderBg, fg: (if ids.len == 0: "bright_red" else: "bright_magenta"), bold: true))
+  else:
+    add("  " & (if t.peek.len > 0: "—" else: $c.position) & "/" & $c.questions.len & "  ")
   let n0 = col
   add("Next ▶", TextStyle(bg: HeaderBg, fg: "bright_white", bold: true))
   t.hits.add Hit(row: 0, col0: n0, col1: col, action: haNext)
   add("   " & $c.pendingCount & " pending", TextStyle(bg: HeaderBg, fg: "bright_yellow"))
   if c.held.len > 0: add(" · " & $c.held.len & " sending", TextStyle(bg: HeaderBg, fg: "yellow"))
+  if c.filter.active:
+    add("   ")
+    let x0 = col
+    add("[ ⧩ " & clip(c.filter.query.strip, 32) & " × ^T ]",
+        TextStyle(bg: HeaderBg, fg: "bright_magenta", bold: true))
+    t.hits.add Hit(row: 0, col0: x0, col1: col, action: haClearFilter)
   let q = t.shownQuestion
   if q != nil and q.files.len > 0:
     add("   ")
@@ -1174,15 +1203,6 @@ proc headerLine(t: AskTui): Line =
     t.hits.add Hit(row: 0, col0: f0, col1: col, action: haFiles)
   add(spaces(max(0, t.h.cols - col)))
   l
-
-proc clip(s: string; cells: int): string =
-  ## `s` cut to `cells` display cells, with `…` when cut.
-  if displayWidth(s) <= cells: return s
-  if cells <= 0: return ""
-  for ch in s.runes:
-    if displayWidth(result & $ch) > cells - 1: break
-    result.add $ch
-  result.add "…"
 
 proc priorityStyle(p: PriorityInfo): TextStyle =
   case p.effective
@@ -1215,40 +1235,85 @@ proc errorLine(t: AskTui; row: int): Line =
     Seg(text: DismissButton, style: TextStyle(bg: ErrorBg, fg: "bright_yellow", bold: true, underline: true)),
     Seg(text: " ", style: st)]
 
-proc originLine*(t: AskTui): Line =
+proc hasOriginRow(q: Question): bool =
+  ## Row 2 is drawn: something names the question's session, or it has tags.
+  q != nil and (q.request.originLabel.len > 0 or q.request.tags.len > 0)
+
+proc originLine*(t: AskTui; row = 2): Line =
   ## Row 2, the originating session (FHA-AREQ25): ` From ` then the
-  ## canonical `originLabel` in bold bright cyan, the short `ah_session_id`
-  ## when the label does not already hold it, and `<type> · <id>` muted at
-  ## the right. Narrow, the short id goes first, then `type · id`; the label
-  ## itself is cut only when it alone is wider than the row. Empty (no row at
-  ## all) when there is no question or nothing names its origin.
+  ## canonical `originLabel` in bold bright cyan, the question's tags
+  ## (FHA-REQ27) as ` · #<tag> …` in bold bright magenta, the short
+  ## `ah_session_id` when the label does not already hold it, and
+  ## `<type> · <id>` muted at the right. Narrow, the short id goes first,
+  ## then `type · id`, then the tags are cut with `…`; the label itself is
+  ## cut only when it alone is wider than the row. Without a label but with
+  ## tags the row reads ` Tags #<tag> …`. Empty (no row at all) when there
+  ## is no question or neither a label nor a tag. On the app's terminal
+  ## the label and each tag are filter buttons (`row` is where they are).
   let q = t.shownQuestion
-  if q == nil: return @[]
+  if not q.hasOriginRow: return @[]
   let label = q.request.originLabel
-  if label.len == 0: return @[]
+  let tags = q.request.tags
   let w = t.h.cols
-  const lead = " From "
+  let lead = if label.len > 0: " From " else: " Tags "
   let sid = shortSessionId(originField(q.request.ahSessionId))
-  let short = if sid.len > 0 and sid notin label: " · " & sid else: ""
+  let short = if label.len > 0 and sid.len > 0 and sid notin label: " · " & sid else: ""
   let right = " " & q.qtype & " · " & q.id & " "
+  var tagText = ""
+  for i, tg in tags:
+    if i > 0: tagText.add " "
+    tagText.add "#" & tg
+  let tagSep = if label.len > 0 and tags.len > 0: " · " else: ""
   let leadW = displayWidth(lead)
   let labelW = displayWidth(label)
+  let tagsW = displayWidth(tagSep) + displayWidth(tagText)
   var shown = label
   var extra, tail = ""
-  # The first of these that fits whole: label + short + type·id, label +
-  # type·id, label + short, the label alone (cut to the row).
+  var tagsShown = tagText
+  # The first of these that fits whole: everything, without the short id,
+  # without `type · id`, the label and the tags alone; else the tags cut.
+  var fits = false
   for (e, r) in [(short, right), ("", right), (short, ""), ("", "")]:
-    if leadW + labelW + displayWidth(e) + displayWidth(r) <= w:
+    if leadW + labelW + tagsW + displayWidth(e) + displayWidth(r) <= w:
       extra = e
       tail = r
+      fits = true
       break
+  if not fits:
+    let room = w - leadW - labelW - displayWidth(tagSep)
+    tagsShown = if room >= 2: clip(tagText, room) else: ""
   if leadW + labelW > w: shown = clip(label, max(1, w - leadW))
-  let used = leadW + displayWidth(shown) + displayWidth(extra)
   result = @[Seg(text: lead, style: TextStyle(fg: Muted)),
              Seg(text: shown, style: TextStyle(fg: "bright_cyan", bold: true))]
-  if extra.len > 0: result.add Seg(text: extra, style: TextStyle(fg: "cyan"))
+  var col = leadW + displayWidth(shown)
+  let clickable = t.lock == nil
+  if clickable and shown.len > 0:
+    t.hits.add Hit(row: row, col0: leadW, col1: col, action: haFilterSession)
+  if tagsShown.len > 0:
+    if tagSep.len > 0:
+      result.add Seg(text: tagSep, style: TextStyle(fg: Muted))
+      col += displayWidth(tagSep)
+    # One segment per tag, so a click maps to the tag drawn there.
+    var rest = tagsShown
+    for i, tg in tags:
+      if rest.len == 0: break
+      let full = "#" & tg
+      let piece = if rest.startsWith(full): full else: rest   # the cut one is the last
+      let active = t.core.filter.active and t.core.filter.query.strip == tagFilter(tg)
+      result.add Seg(text: piece, style: TextStyle(fg: "bright_magenta", bold: true, reverse: active))
+      let pw = displayWidth(piece)
+      if clickable: t.hits.add Hit(row: row, col0: col, col1: col + pw, action: haFilterTag, arg: i)
+      col += pw
+      rest = rest[piece.len .. ^1]
+      if rest.startsWith(" "):
+        result.add Seg(text: " ")
+        col += 1
+        rest = rest[1 .. ^1]
+  if extra.len > 0:
+    result.add Seg(text: extra, style: TextStyle(fg: "cyan"))
+    col += displayWidth(extra)
   if tail.len > 0:
-    result.add Seg(text: spaces(max(0, w - used - displayWidth(tail))))
+    result.add Seg(text: spaces(max(0, w - col - displayWidth(tail))))
     result.add Seg(text: tail, style: TextStyle(fg: Muted))
 
 proc titleLine(t: AskTui): Line =
@@ -1259,7 +1324,7 @@ proc titleLine(t: AskTui): Line =
   let p = t.core.priorityOf(q)
   let tag = p.tag
   # `type · id` moves to the origin row when there is one (FHA-AREQ25).
-  let right = if q.request.originLabel.len > 0: ""
+  let right = if q.hasOriginRow: ""
               else: " " & q.qtype & " · " & q.id & " "
   let tagW = if tag.len > 0: displayWidth(tag) + 1 else: 0
   let room = max(4, w - displayWidth(right) - 6 - tagW)
@@ -1333,6 +1398,9 @@ proc goToBlocking*(t: AskTui) =
 
 proc helpLine(t: AskTui): Line =
   ## The key help, always on the last row.
+  if t.filterPrompt.open:
+    return keyHelp([("type", "a tag or session"), ("Enter", "filter"), ("Esc", "clear"),
+                    ("^U", "erase"), ("^Q", "quit")])
   if t.goto.open:
     return keyHelp([("type", "any part of an id"), ("↑↓", "pick"), ("Enter", "go"), ("Esc", "cancel"),
                     ("^Q", "quit")])
@@ -1376,6 +1444,7 @@ proc helpLine(t: AskTui): Line =
   if v == nil or not v.blocking: pairs.add ("^O", "msg")
   pairs.add ("^Q", (if t.lock != nil: "close" else: "quit"))
   if t.lock == nil: pairs.add ("^K", "Go to")
+  if t.lock == nil: pairs.add ("^T", "filter")
   if q != nil and q.files.len > 0: pairs.add ("^F", "files")
   if t.lock == nil: pairs.add ("^P/^N", "prev/next")
   pairs.add ("PgUp/PgDn", "scroll")
@@ -1724,6 +1793,22 @@ proc gotoLine(t: AskTui): Line =
   elif t.goto.text.len > 0 and idQuery(t.goto.text).query.len < GotoLiveChars:
     result.add Seg(text: "  (Enter to look it up)", style: TextStyle(fg: Muted))
 
+proc filterLine(t: AskTui): Line =
+  ## The status row while the filter prompt is open (FHA-REQ27):
+  ## `Filter tag/session: <text>` and a caret, then how many pending
+  ## questions it matches as typed (`0 matching` in red).
+  let st = TextStyle(fg: "bright_magenta", bold: true)
+  result = @[Seg(text: " Filter tag/session: ", style: st),
+             Seg(text: t.filterPrompt.text, style: TextStyle(fg: "bright_white", bold: true)),
+             Seg(text: " ", style: TextStyle(reverse: true))]
+  let f = parseFilter(t.filterPrompt.text)
+  if f.active:
+    let n = t.core.filterIds(f).len
+    result.add Seg(text: "  " & $n & " matching",
+                   style: TextStyle(fg: (if n == 0: "bright_red" else: Muted), bold: n == 0))
+  else:
+    result.add Seg(text: "  (empty: all questions)", style: TextStyle(fg: Muted))
+
 proc gotoRows(t: AskTui; room: int): seq[(Line, int)] =
   ## The match rows above the prompt, each with its match's index (-1: the
   ## "… more" row): `▶` and a highlight on the picked one, its id, status,
@@ -1769,8 +1854,9 @@ proc paint*(t: AskTui) =
   r.appendChild(root, rowNode(r, t.headerLine, w))
   r.appendChild(root, rowNode(r, t.titleLine, w))
   var top = 2
-  # The originating session (FHA-AREQ25) on row 2 when anything names it.
-  let origin = t.originLine
+  # The originating session (FHA-AREQ25) and the tags (FHA-REQ27) on row 2
+  # when the question has either.
+  let origin = t.originLine(top)
   if origin.len > 0:
     r.appendChild(root, rowNode(r, origin, w))
     inc top
@@ -1878,7 +1964,8 @@ proc paint*(t: AskTui) =
   for i, (l, m) in gotoList:
     if m >= 0: t.hits.add Hit(row: top + used + i, col0: 0, col1: w, action: haGotoMatch, arg: m)
     r.appendChild(root, rowNode(r, l, w))
-  r.appendChild(root, rowNode(r, (if t.goto.open: t.gotoLine else: t.statusLine), w))
+  r.appendChild(root, rowNode(r, (if t.filterPrompt.open: t.filterLine
+                                  elif t.goto.open: t.gotoLine else: t.statusLine), w))
   r.appendChild(root, rowNode(r, t.helpLine, w))
   # Pixel tiers draw over blank cells: when what is on screen moved, the
   # cells are all written again (erasing the old pictures) and the visible
@@ -2277,9 +2364,63 @@ proc gotoKey(t: AskTui; ev: TerminalEvent) =
     t.goto.text = ""
     t.gotoTyped()
   elif ev.kind == ekKey and ev.key.modifiers * {modCtrl, modAlt} == {} and
-       ev.key.rune >= 0x20 and ev.key.rune != 0x7f and t.goto.text.len < MaxGotoText:
+       not int(ev.key.rune).isForbidden and t.goto.text.len < MaxGotoText:
     t.goto.text.add $Rune(int32(ev.key.rune))
     t.gotoTyped()
+
+proc applyFilter*(t: AskTui; query: string) =
+  ## Set (and activate) the terminal's filter, or clear it when `query` has
+  ## no terms (FHA-REQ27, spec §6 Filter). A question shown read-only by Go
+  ## to gives way first: the filter scopes the pending ones.
+  t.filterPrompt = FilterPrompt()
+  t.paintedVersion = -1
+  # Whatever set it (a click, the prompt, a caller), the filter the terminal
+  # keeps, shows in its chip and repeats in "0 matches" holds no control or
+  # format character.
+  let query = safeText(query, control = "")
+  let f = parseFilter(query)
+  if not f.active:
+    let had = t.core.filter.active
+    discard t.core.setFilter("")
+    if had: t.message = "Filter cleared: Prev / Next walk every question."
+    return
+  t.leavePeek()
+  let n = t.core.setFilter(query)
+  if n == 0:
+    t.message = "0 matches for “" & query.strip & "” — ^T then Esc clears the filter."
+
+proc toggleFilter(t: AskTui; query: string) =
+  ## A click on a tag or the session label: its filter, or none when it is
+  ## the filter already.
+  if t.core.filter.active and t.core.filter.query.strip == query: t.applyFilter("")
+  else: t.applyFilter(query)
+
+proc openFilter*(t: AskTui) =
+  ## `Ctrl+T`: the prompt, holding the filter set now (to edit).
+  t.filterPrompt = FilterPrompt(open: true, text: t.core.filter.query.strip)
+  t.paintedVersion = -1
+
+proc filterKey(t: AskTui; ev: TerminalEvent) =
+  ## A key while the filter prompt is open: it takes every key but Ctrl+Q /
+  ## Ctrl+C.
+  t.paintedVersion = -1
+  if ev.isKey("escape"):
+    t.applyFilter("")
+  elif ev.isEnter:
+    t.applyFilter(t.filterPrompt.text)
+  elif ev.isKey("t", {modCtrl}):
+    t.filterPrompt = FilterPrompt()          # closed, the filter as it was
+  elif ev.isKey("backspace"):
+    var s = t.filterPrompt.text
+    while s.len > 0 and (ord(s[^1]) and 0xC0) == 0x80: s.setLen(s.len - 1)
+    if s.len > 0: s.setLen(s.len - 1)
+    t.filterPrompt.text = s
+  elif ev.isKey("u", {modCtrl}):
+    t.filterPrompt.text = ""
+  elif ev.kind == ekKey and ev.key.modifiers * {modCtrl, modAlt} == {} and
+       not int(ev.key.rune).isForbidden and
+       t.filterPrompt.text.len + ($Rune(int32(ev.key.rune))).len <= MaxFilterBytes:
+    t.filterPrompt.text.add $Rune(int32(ev.key.rune))
 
 proc doHit(t: AskTui; a: HitAction; arg = 0) =
   case a
@@ -2296,6 +2437,13 @@ proc doHit(t: AskTui; a: HitAction; arg = 0) =
   of haFilePrev: t.stepFile(-1)
   of haFileNext: t.stepFile(1)
   of haFileClose: t.closeFiles()
+  of haFilterTag:
+    let q = t.shownQuestion
+    if q != nil and arg >= 0 and arg < q.request.tags.len: t.toggleFilter(tagFilter(q.request.tags[arg]))
+  of haFilterSession:
+    let q = t.shownQuestion
+    if q != nil: t.toggleFilter(sessionFilter(q.request.sessionKey))
+  of haClearFilter: t.applyFilter("")
   of haBlocking:
     t.leavePeek()
     t.goToBlocking()
@@ -2726,8 +2874,14 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
     let digitLevel = ev.priorityLevel({})
     if ev.isKey("q", {modCtrl}) or ev.isKey("c", {modCtrl}):
       t.quitRequested = true
+    elif t.filterPrompt.open:
+      t.filterKey(ev)
     elif t.goto.open:
       t.gotoKey(ev)
+    elif ev.isKey("t", {modCtrl}) and t.lock != nil:
+      t.message = "This pane shows " & t.lock.id & " only; the filter is in the questions app."
+    elif ev.isKey("t", {modCtrl}):
+      t.openFilter()
     elif ev.isKey("k", {modCtrl}) and t.lock != nil:
       t.message = "This pane shows " & t.lock.id & " only; Go to is in the questions app."
     elif t.lock == nil and (ev.isKey("k", {modCtrl}) or ev.isKey("/") and not t.textFocused):
@@ -2829,9 +2983,17 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
     t.pendingOutput.add t.resizeTo(ev.resize.cols, ev.resize.rows)
     if t.peek.len > 0: discard t.showPeek(t.peek)   # the banner and card to the new width
   of ekPaste:
-    if t.goto.open:
-      for ch in ev.paste.text.runes:
-        if ord(ch) >= 0x20 and ord(ch) != 0x7f and t.goto.text.len < MaxGotoText: t.goto.text.add $ch
+    if t.filterPrompt.open:
+      # Pasted text the way it would be typed: no control or format
+      # character (a pasted session key must not carry CSI or a bidi
+      # override to the terminal), at most MaxFilterBytes.
+      for ch in safeText(ev.paste.text, control = "").runes:
+        if t.filterPrompt.text.len + ($ch).len > MaxFilterBytes: break
+        t.filterPrompt.text.add $ch
+      t.paintedVersion = -1
+    elif t.goto.open:
+      for ch in safeText(ev.paste.text, control = "").runes:
+        if t.goto.text.len < MaxGotoText: t.goto.text.add $ch
       t.gotoTyped()
   else: discard
 

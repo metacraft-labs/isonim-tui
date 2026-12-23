@@ -34,7 +34,7 @@
 
 import std/[json, tables, times, options, algorithm, os, monotimes, strutils, sets]
 import ../forms
-import ./store, ./question, ./notify, ./priority
+import ./store, ./question, ./notify, ./priority, ./tags
 
 export priority
 
@@ -115,6 +115,7 @@ type
     overridesStamp: string             ## its `statStamp` when read ("" = never)
     history*: seq[string]              ## questions visited before `current` (Prev pops)
     swept*: HashSet[string]            ## seen in the current Next sweep
+    filter*: QuestionFilter            ## the terminal's tag / session filter (FHA-REQ27)
     nextOrder: int
     lastScan: float
 
@@ -125,6 +126,7 @@ type
     current*: string
     history*: seq[string]
     swept*: HashSet[string]
+    filter*: QuestionFilter   ## scopes Next / Prev / after Send (FHA-REQ27, spec §8 Filter)
 
 const MaxHistory* = 256
 
@@ -224,13 +226,28 @@ proc navMove*(c: AskCore; n: var NavState; id: string; remember: bool): bool =
 
 proc nav*(c: AskCore): NavState =
   ## The terminal's own `NavState`.
-  NavState(current: c.current, history: c.history, swept: c.swept)
+  NavState(current: c.current, history: c.history, swept: c.swept, filter: c.filter)
 
 proc setNav(c: AskCore; n: NavState) =
   c.current = n.current
   c.history = n.history
   c.swept = n.swept
   c.changed()
+
+proc inScope*(n: NavState; q: Question): bool =
+  ## `q` is one of the questions `n`'s filter matches (all without one).
+  n.filter.filterMatches(q.request)
+
+proc filterIds*(c: AskCore; f: QuestionFilter): seq[string] =
+  ## The pending questions `f` matches, in queue order (all without terms).
+  for q in c.questions:
+    if f.filterMatches(q.request): result.add q.id
+
+proc topUnheldIn(c: AskCore; n: NavState; exclude = ""): string =
+  ## `topUnheld` within `n`'s filter.
+  for q in c.questions:
+    if q.id != exclude and not c.held.hasKey(q.id) and n.inScope(q): return q.id
+  ""
 
 proc moveTo(c: AskCore; id: string; remember: bool) =
   var n = c.nav
@@ -277,6 +294,24 @@ proc warnPriority(c: AskCore; q: Question) =
 # The queue
 # ----------------------------------------------------------------------------
 
+proc stampRest(stamp: string): string =
+  ## A page stamp without its `request.json` part: the entry's and the
+  ## referenced files' stamps.
+  let i = stamp.find(" e:")
+  if i < 0: stamp else: stamp[i .. ^1]
+
+proc withoutTags(raw: JsonNode): JsonNode =
+  result = if raw == nil: newJObject() else: raw.copy
+  if result.kind == JObject:
+    if result.hasKey("tags"): result.delete("tags")
+    if result.hasKey("updated_at"): result.delete("updated_at")
+
+proc tagsOnlyChange(q: Question; fresh: QuestionDir): bool =
+  ## `fresh` differs from what `q` was loaded from in `tags` and
+  ## `updated_at` at most, with the same entry and referenced files.
+  stampRest(pageStampOf(fresh.dir, fresh.request, fresh.requestStamp)) == stampRest(q.pageStamp) and
+    withoutTags(fresh.request.raw) == withoutTags(q.request.raw)
+
 proc rescan*(c: AskCore) =
   ## Bring the list in line with the state directory: load new questions,
   ## drop answered and withdrawn ones. A held send whose question left the
@@ -296,7 +331,16 @@ proc rescan*(c: AskCore) =
       # when one of its files changed.
       if pageStampOf(q.qd.dir, q.request) != q.pageStamp:
         let fresh = try: some(c.store.loadQuestion(q.id)) except StoreError, OSError: none(QuestionDir)
-        if fresh.isSome:
+        if fresh.isSome and tagsOnlyChange(q, fresh.get):
+          # Only `tags` (and `updated_at`) changed (FHA-REQ27, spec §3.4):
+          # the question keeps its page, `page_key` and the operator's draft.
+          q.qd.request = fresh.get.request
+          q.qd.requestStamp = fresh.get.requestStamp
+          q.pageStamp = pageStampOf(q.qd.dir, q.request, fresh.get.requestStamp)
+          if commentsStampOf(q.qd.dir) != q.commentsStamp: q.loadComments()
+          kept.add q
+          c.changed()
+        elif fresh.isSome:
           let nq = loadPage(fresh.get)
           nq.reloads = q.reloads + 1
           if nq.request.createdAt != q.request.createdAt: resort = true
@@ -366,41 +410,90 @@ proc step(c: AskCore; current: string; delta: int): string =
   let j = if i < 0: 0 else: (i + delta + n) mod n
   c.questions[j].id
 
+proc stepIn(c: AskCore; n: NavState; delta: int): string =
+  ## `step` within `n`'s filter: the matching question `delta` (±1) places
+  ## from `n.current` in queue order, wrapping; from a question that does
+  ## not match, the nearest matching one that way. "" when none matches.
+  if not n.filter.active: return c.step(n.current, delta)
+  var members: seq[int] = @[]
+  for i, q in c.questions:
+    if n.inScope(q): members.add i
+  if members.len == 0: return ""
+  let i = c.indexOf(n.current)
+  let k = members.find(i)
+  if k >= 0: return c.questions[members[(k + delta + members.len) mod members.len]].id
+  if delta > 0:
+    for m in members:
+      if m > i: return c.questions[m].id
+    return c.questions[members[0]].id
+  for j in countdown(members.high, 0):
+    if i >= 0 and members[j] < i: return c.questions[members[j]].id
+  c.questions[members[^1]].id
+
 proc navNext*(c: AskCore; n: var NavState): bool =
   ## The highest-ranked question that is not held and not yet seen in this
   ## sweep. When every one has been seen, a new sweep starts from the top.
   ## From a held question with none unseen, and when every other question
   ## is held, Next steps through the ranked list (so it cycles through the
   ## held ones instead of bouncing back to the one it came from).
+  ## With a filter, all of this happens within the questions it matches.
   if c.questions.len == 0: return false
   var pick = ""
   for q in c.questions:
-    if q.id != n.current and not c.held.hasKey(q.id) and q.id notin n.swept:
+    if q.id != n.current and not c.held.hasKey(q.id) and q.id notin n.swept and n.inScope(q):
       pick = q.id
       break
   if pick.len == 0 and not c.held.hasKey(n.current):
-    pick = c.topUnheld(exclude = n.current)
+    pick = c.topUnheldIn(n, exclude = n.current)
     if pick.len > 0:
+      # A new sweep: the question on screen is not counted as seen in it, so
+      # Next comes back to it once every other one was shown — a whole cycle
+      # (`[H1, H2, N1, L1]`: H1 → H2 → N1 → L1 → H1 → … → L1 → H1).
       n.swept.clear()
-      n.swept.incl n.current
-  if pick.len == 0: pick = c.step(n.current, 1)
+  if pick.len == 0: pick = c.stepIn(n, 1)
   c.navMove(n, pick, remember = true)
 
 proc navPrev*(c: AskCore; n: var NavState): bool =
   ## Back to the question visited before this one (a held one included, so
   ## Prev after a Send reaches its Cancel send). With no history left, the
-  ## question before this one in the ranked list.
+  ## question before this one in the ranked list. With a filter, history
+  ## entries it does not match are skipped (a held one is still reached)
+  ## and the step is within the matches.
   while n.history.len > 0:
     let id = n.history.pop()
-    if id != n.current and c.find(id) != nil:
+    let q = c.find(id)
+    if id != n.current and q != nil and (n.inScope(q) or c.held.hasKey(id)):
       return c.navMove(n, id, remember = false)
-  c.navMove(n, c.step(n.current, -1), remember = false)
+  c.navMove(n, c.stepIn(n, -1), remember = false)
 
 proc navAfterSubmit*(c: AskCore; n: var NavState): bool =
   ## The move after a Send from `n.current`: the highest-ranked question
   ## still waiting for an answer; the held one goes onto the history, so
-  ## Prev comes back to it.
-  c.navMove(n, c.topUnheld(), remember = true)
+  ## Prev comes back to it. With a filter, the highest-ranked unheld
+  ## question it matches; none: `n` stays on the held one.
+  c.navMove(n, c.topUnheldIn(n), remember = true)
+
+proc activateFilter*(c: AskCore; n: var NavState): bool =
+  ## A filter just set (Enter, a pill, spec §8 Filter): a viewer whose
+  ## question it does not match goes to the highest-ranked unheld question
+  ## it matches, else the first it matches; true when it moved.
+  if not n.filter.active: return false
+  let q = c.find(n.current)
+  if q != nil and n.inScope(q): return false
+  var pick = c.topUnheldIn(n)
+  if pick.len == 0:
+    let ids = c.filterIds(n.filter)
+    if ids.len > 0: pick = ids[0]
+  c.navMove(n, pick, remember = true)
+
+proc setFilter*(c: AskCore; query: string; activate = true): int =
+  ## The terminal's filter (FHA-REQ27): set (and activated) or, with no
+  ## terms, cleared. The number of pending questions it matches.
+  c.filter = parseFilter(query)
+  var n = c.nav
+  if activate and c.activateFilter(n): c.setNav(n)
+  c.changed()
+  c.filterIds(c.filter).len
 
 proc next*(c: AskCore) =
   var n = c.nav

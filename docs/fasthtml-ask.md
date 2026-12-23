@@ -125,8 +125,8 @@ state (pending, being sent, answered, withdrawn, in triage):
   tooltip has every field in full (`From`, `Pane`, `Manager`, `Session`,
   `Host`); its text can be selected and copied. It stays whole beside a long
   title (a very long session name ends in `…`). On a phone it shares the
-  bar's one row, cut with `…`; a tap shows the whole label in a strip under
-  the bar, and another tap hides it.
+  bar's one row, cut with `…`. The pill is a button: a click or a tap filters
+  the tab to that session ([Tags and the filter](#tags-and-the-filter)).
 
 The label is computed once, from `request.json`, the first of these that
 applies:
@@ -139,6 +139,66 @@ applies:
 4. `manager`; 5. `submitted_from`.
 
 A question that names none of these shows no pill and no row.
+
+### Tags and the filter
+
+A question can carry free-form tags (`"tags": ["sitting-at:desk-pc",
+"release"]` in `request.json`), set by the asker and changed at any time.
+Rewriting only `tags` (and `updated_at`) changes the pills in place: the page
+is not reloaded and nothing typed into it is lost.
+
+- **Terminal and client pane**: the tags follow the session on the row under
+  the title, `From host-a:w1 · #sitting-at:desk-pc #release`, in bright
+  magenta (a `Tags #…` row when there is no session). On a narrow pane the
+  short session id goes first, then the type and id, then the tags are cut
+  with `…`.
+- **Browser**: a violet `#tag` pill per tag in the row under the top bar, next
+  to the filter box.
+
+The filter narrows Next and Prev to the pending questions it matches:
+
+- **Browser**: type in the **Filter by tag or session…** box. The number of
+  matches shows as you type; Enter moves the tab to the first match when its
+  own question does not match. A click on a `#tag` pill filters to that tag,
+  a click on the **From …** pill to that session; a click on the pill that is
+  already active, `×` or `Esc` clears it. The position reads
+  `1/4 matching (612 pending)`. With no match, `0 matches for "<query>"` shows
+  with a **Clear filter** button, the text stays, and Next and Prev move
+  nothing. The URL carries the filter as `?q=<id>&filter=<query>`, so a
+  bookmark or a reload keeps it.
+- **Terminal**: `Ctrl+T` opens a `Filter tag/session:` prompt (the number of
+  matches shows as you type); Enter applies it, `Esc` or an empty query clears
+  it. Row 0 shows `<i>/<N> matching` and `[ ⧩ <query> × ^T ]`; a click on it
+  clears the filter. A click on a tag or the session on the row under the
+  title filters to it. The prompt drops control and format characters,
+  typed or pasted (a pasted session name cannot carry an escape sequence or
+  a bidi override to the terminal), and session names are shown without
+  them. The client pane shows the tags but has no filter.
+
+The filter is one or more terms, all of which must match (case is ignored):
+
+| Term | Matches a question |
+| --- | --- |
+| `tag:<t>` or `#<t>` | with a tag equal to `<t>` |
+| `session:<s>` or `from:<s>` | whose session (`asker`, `manager`, `ah_session_id`, the origin label, host or window) contains `<s>` as a whole name, not inside a longer run of letters, digits, `-` and `_` |
+| `<word>` | with `<word>` in any tag or any of those session fields |
+
+Put a value with spaces in double quotes: `tag:"release 1.4"`.
+A filter is at most 1024 bytes of UTF-8: a longer one is cut to its longest
+prefix of whole characters within that, so a long filter in any script
+never stops Prev, Next or Send.
+
+Tags are tidied when read: spaces at either end are trimmed (ASCII whitespace
+and Unicode space separators); a tag is ignored when it is empty, not a
+string, not well-formed UTF-8 (an overlong form, a surrogate or a code
+point above U+10FFFF counts as malformed), holds a `#` right after a space (`a #b` would read
+as two tags), or holds an invisible or control character: a control
+character (C0, DEL, C1 including NEL), a format character (bidi marks,
+embeddings, overrides and isolates, zero-width characters, U+FEFF, the soft
+hyphen and the rest of Unicode category Cf) or a line or paragraph separator
+(U+2028, U+2029). A tag is cut to 128 bytes (on a character boundary);
+duplicates differing only in case keep the first spelling; at most 32 are
+kept.
 
 `fasthtml-ask validate [--json] PATH` checks a page or a directory against the
 portable subset. With `--json` it prints
@@ -256,6 +316,7 @@ button) sends it alone as a message.
 | `Ctrl+O` | Send the comment field as a message, without answering |
 | `Ctrl+F` | Open or close the referenced-files viewer |
 | `Ctrl+K`, or `/` outside a text field | Go to a question by any part of its id ([Going to a question](#going-to-a-question)) |
+| `Ctrl+T` | Filter Next / Prev by tag or session; `Esc` in the prompt clears the filter ([Tags and the filter](#tags-and-the-filter)) |
 | `u` | On a question whose answer is being sent: cancel that send |
 | `Tab` / `Shift+Tab` | Next / previous field (a radio group or a multi-select is one stop), the page's file links, then `[Files (N)]` |
 | `↑` / `↓` | Previous / next field; inside a radio group, a multi-select or an open select, the previous / next option |
@@ -398,6 +459,7 @@ session-priorities.json   session priorities set by you or the asking side
 relative `.html` or `.htm` path inside the question's directory), and
 optionally `prompt`, `options`, `multi_select`, `asker`, `manager`, `revision`
 (an integer, default 1), `updated_at`, `referenced_files`, `ah_session_id`,
+`tags` (a list of strings; see [Tags and the filter](#tags-and-the-filter)),
 `submitted_from` (the host it was submitted from), `native_question` (with
 `host`, `window` and `pane_id`: where a native question dialog was found),
 `session_priority` (`urgent`, `high`, `normal` or `low`; default `normal`),
@@ -803,18 +865,20 @@ closes another takes over. Open as many tabs as you like.
 | `GET /q/<id>/` and `/q/<id>/<file>` | A question's page and its files |
 | `GET /q/<id>/files/<name>` | A referenced file, as nosniff plain text |
 | `GET /api/questions/<id>` | The question as `current` carries it; 404 with `status` `answered` (and `answered_at`), `withdrawn` or `unknown` when it is not pending |
+| `GET /api/questions/filter?filter=<query>` | The pending questions a filter matches, in queue order: `{"filter", "terms": [{"kind", "value"}], "ids", "count", "pending"}`; 400 for a filter over 1 KiB. Moves nothing |
 | `GET /api/questions/resolve?q=<text>` | The questions any part of an id names, in every state: `{"query", "exact", "total_matches", "matches": [{"id", "status", "title", "origin_label", "created_at", "updated_at", "effective_priority"}]}` — a whole id (any case) is the one match with `exact: true`; otherwise pending and held first (by priority, then newest), then the rest newest first, at most 20; 400 for an empty query or characters outside `[A-Za-z0-9._-]`. Moves nothing |
 | `POST /api/comment` | `{"id", "text"}`: message the asker |
 | `POST /api/questions/<id>/answer` | Hold an answer (202), see below |
 | `POST /api/questions/<id>/undo` | Cancel that question's held answer (`{"tab": true}`: without moving the terminal) |
 | `POST /api/undo` | Cancel the most recent held answer (`tab` as above) |
 | `POST /api/select` | `{"id": "…"}`: show that question in the terminal (no browser tab follows) |
-| `POST /api/next`, `POST /api/prev` | Next / Prev as described under [Priority](#priority): `{}` moves the terminal; `{"tab": true, "current", "seen", "history"}` computes a tab's move without moving it and answers `{"id", "question", "seen", "history", "state"}` |
+| `POST /api/next`, `POST /api/prev` | Next / Prev as described under [Priority](#priority): `{}` moves the terminal; `{"tab": true, "current", "seen", "history", "filter"}` computes a tab's move without moving it and answers `{"id", "question", "seen", "history", "state", "filter_count"}`; with `filter` the move stays within its matches (400 for a filter that is not a string; one over 1 KiB is cut to 1 KiB on a character boundary) |
 | `POST /api/priority` | `{"id", "priority"}`: set the priority of that question's session |
 
 An answer's body is `{"response": {…}, "comment": "…"}`; with `"tab": true`
-(and the tab's `seen` and `history`) the 202 also carries `next_id`, the
-question the tab goes to. Sending a question other than the terminal's never
+(and the tab's `seen`, `history` and `filter`) the 202 also carries
+`next_id`, the question the tab goes to (within the filter's matches), and
+`filter_count`. Sending a question other than the terminal's never
 moves the terminal; with `"keep_current": true` (what `fasthtml-ask client`
 sends) not even when the terminal shows that question. `"surface": "tui"`
 records the answer as given in a terminal. A required field
@@ -836,8 +900,8 @@ in `current` and in `/api/questions/<id>`) carries `session_priority`,
 `{"label", "detail", "asker", "manager", "ah_session_id", "host", "window",
 "pane_id", "submitted_from"}`, where `label` is what the surfaces show and
 `detail` the tooltip text (see
-[Where a question comes from](#where-a-question-comes-from)).
-`/api/question/<id>` carries the same `origin` in every state.
+[Where a question comes from](#where-a-question-comes-from)), and `tags`.
+`/api/question/<id>` carries the same `origin` and `tags` in every state.
 
 The kit is served without a token at `/api/v1/feedback-kit.css`,
 `/api/v1/feedback-client.js`, `/api/v1/feedback-kit.md` and
@@ -900,7 +964,7 @@ terminal, terminal mouse-and-keyboard, HTTP, referenced-files,
 messages/edit, restart-handoff, priority, tabs and question URLs, Undo
 without a button, errors, author-form, empty-choice, terminal-graphics,
 client-pane (`GET /api/question/<id>` and `fasthtml-ask client`),
-event-stream tick, originating-session, go-to-by-partial-id, media / SVG
+event-stream tick, originating-session, go-to-by-partial-id, tags and filter, media / SVG
 add-on and no-add-on client suites
 (`tests/test_fasthtml_*.nim`).
 `tests/real_terminal/test_real_fasthtml_ask_client.nim` runs `fasthtml-ask

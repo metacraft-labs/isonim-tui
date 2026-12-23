@@ -624,6 +624,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # terminal's Ctrl+K prompt and `client <id-or-partial>`. Serves on a
   # loopback port.
   spec("test_fasthtml_ask_id_jump"),
+  # FHA-M22 (FHA-REQ27): question tags and the tag / session filter — the
+  # JSON, scoped Next / Prev, the terminal's Ctrl+T and a client pane.
+  # Serves on a loopback port.
+  spec("test_fasthtml_ask_tags_and_search"),
   # FHA-M18 (FHA-AREQ24): a client built without add-ons shows media and SVG
   # as cards (it reads its own binary and its nimcache listing); the add-ons
   # draw SVG with libresvg (RESVG_LIB_PATH, the dev shell's), play through a

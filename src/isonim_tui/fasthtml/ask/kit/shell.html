@@ -26,12 +26,41 @@
     :root:not([data-theme="dark"]) { --origin-fg: #0b6e7c; --origin-bg: rgba(16, 152, 173, .10); --origin-border: #1098ad; }
   }
   #origin { flex: 0 0 auto; max-width: min(42vw, 36em); overflow: hidden; text-overflow: ellipsis;
-    white-space: nowrap; padding: 2px 10px; border-radius: 999px; font-size: .9em;
-    color: var(--origin-fg); background: var(--origin-bg); border: 1px solid var(--origin-border);
-    user-select: text; -webkit-user-select: text; cursor: text; }
+    white-space: nowrap; padding: 2px 10px; border-radius: 999px; font: inherit; font-size: .9em;
+    line-height: 1.5; color: var(--origin-fg); background: var(--origin-bg); border: 1px solid var(--origin-border);
+    user-select: text; -webkit-user-select: text; cursor: pointer; text-align: left; }
   #origin .from { opacity: .8; font-weight: 400; }
   #origin .label { font-weight: 700; }
   #origin[hidden] { display: none; }
+  /* A button (FHA-REQ27): pressed, the tab is filtered to its session. */
+  #origin[aria-pressed="true"] { background: var(--origin-border); color: #071c20; }
+  #origin[aria-pressed="true"] .from { opacity: 1; }
+  /* Tags (FHA-REQ27): violet pills, apart from the session's teal and the
+     priority colours; each a button that filters the tab to its tag. */
+  :root { --tag-fg: #d0bfff; --tag-bg: rgba(151, 117, 250, .16); --tag-border: #9775fa; }
+  :root[data-theme="light"] { --tag-fg: #5f3dc4; --tag-bg: rgba(112, 72, 232, .08); --tag-border: #7048e8; }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) { --tag-fg: #5f3dc4; --tag-bg: rgba(112, 72, 232, .08); --tag-border: #7048e8; }
+  }
+  #tagbar { display: flex; align-items: center; gap: 8px; padding: 4px 16px; flex-wrap: wrap;
+    background: var(--ah-surface); border-bottom: 1px solid var(--ah-border); min-width: 0; }
+  #search { display: flex; align-items: center; gap: 6px; margin: 0; flex: 0 1 26em; min-width: 12em; }
+  #search-input { flex: 1 1 auto; min-width: 0; width: auto; font-size: .85em; padding: 2px 8px; }
+  #search-input.active { border-color: var(--tag-border); outline: 1px solid var(--tag-border); }
+  #search-count { font-size: .8em; white-space: nowrap; color: var(--ah-fg-muted); }
+  #search-count.zero { color: var(--ah-danger); font-weight: 600; }
+  #search-clear { font-size: .9em; padding: 0 9px; line-height: 1.4; }
+  #search-clear[hidden], #search-count:empty { display: none; }
+  #tags { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; align-items: center; }
+  #tags[hidden] { display: none; }
+  #tags .tag { font: inherit; font-size: .82em; line-height: 1.5; padding: 1px 9px; border-radius: 999px;
+    color: var(--tag-fg); background: var(--tag-bg); border: 1px solid var(--tag-border);
+    max-width: 24em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  #tags .tag[aria-pressed="true"] { background: var(--tag-border); color: #160b33; font-weight: 600; }
+  #search-zero { display: flex; gap: 8px; align-items: center; color: var(--ah-danger); font-size: .85em;
+    font-weight: 600; flex-wrap: wrap; overflow-wrap: anywhere; min-width: 0; }
+  #search-zero[hidden] { display: none; }
+  #search-zero button { font-size: .95em; padding: 1px 10px; }
   #right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
   .chip { font-size: .85em; padding: 2px 10px; border-radius: 999px; background: transparent;
     border: 1px solid var(--ah-border); color: var(--ah-fg-muted); font-weight: 400; }
@@ -219,10 +248,11 @@
     #prio-why { max-width: 10em; }
     #conn { max-width: 1em; overflow: hidden; }
     #bar button, #bar select { min-height: 36px; padding: 4px 10px; }
-    /* Go to waits behind its toggle; opened, it is a strip under the bar.
-       A tap on the session pill shows it whole in the same place (one of the
-       two at a time), and a notice is a strip under either (the script keeps
-       --ah-bar-bottom and --ah-strip-bottom where they end). The bar keeps
+    /* Go to waits behind its toggle; opened, it is a strip under the bar,
+       and a notice is a strip under it (the script keeps --ah-bar-bottom and
+       --ah-strip-bottom where they end). A tap on the session pill filters
+       to its session (FHA-REQ27), whose name then reads whole in the
+       filter box. The bar keeps
        room below it for the notice (--ah-notice-space), so a notice never
        covers what is under the bar (the Undo Send strip). */
     #bar { margin-bottom: var(--ah-notice-space, 0px); }
@@ -232,10 +262,6 @@
       padding: 6px 8px; background: var(--ah-surface); border-bottom: 1px solid var(--ah-border);
       box-sizing: border-box; }
     #goto.open { top: var(--ah-bar-bottom, 45px); }
-    #origin.whole { position: fixed; z-index: 45; left: 0; right: 0; top: var(--ah-bar-bottom, 45px);
-      min-width: 0; max-width: none; white-space: normal; overflow-wrap: anywhere; border-radius: 0;
-      padding: 8px 10px; }
-    #origin.whole .from { display: inline; }
     #notice:not(:empty) { top: var(--ah-strip-bottom, 45px); white-space: normal; overflow-wrap: anywhere; }
     #notice:empty { display: none; }
     #goto-id { flex: 1 1 auto; width: auto; min-width: 0; }
@@ -267,6 +293,14 @@
     #files header { padding: 6px 10px; }
     #files-close { font-weight: 600; color: var(--ah-fg); border-color: var(--ah-fg-muted); }
     .m-only { display: inline; }
+    /* Tags and the filter (FHA-REQ27): a row of their own under the bar,
+       the box first, the pills wrapping after it; 44px for a finger. */
+    #tagbar { padding: 4px 8px; gap: 6px; }
+    #search { flex: 1 1 100%; min-width: 0; }
+    #bar #origin { cursor: pointer; }
+    #search-input { min-height: 44px; padding: 8px 10px; font-size: max(16px, 1rem); }
+    #search-clear { min-width: 44px; }
+    #tags .tag { max-width: 100%; min-height: 44px; padding: 8px 14px; }
   }
 </style>
 </head>
@@ -289,7 +323,7 @@
       aria-expanded="false" aria-controls="goto-list">
     <button id="goto-go" type="submit">Go</button>
     <div id="goto-list" role="listbox" aria-label="Questions matching" hidden></div></form>
-  <span id="origin" hidden></span>
+  <button id="origin" type="button" aria-pressed="false" hidden></button>
   <span class="title" id="title">No questions</span>
   <span id="right">
     <span id="updated" hidden></span>
@@ -299,6 +333,16 @@
     <span id="conn" class="wait" role="status" aria-live="polite">● Connecting…</span>
   </span>
   <span id="notice" class="muted" role="status" aria-live="polite"></span>
+</div>
+<div id="tagbar">
+  <form id="search" role="search" autocomplete="off" title="Filter by a tag or a session: tag:<name>, session:<name>, or just the name">
+    <input id="search-input" type="text" placeholder="Filter by tag or session…" aria-label="Filter by tag or session"
+      spellcheck="false" autocapitalize="off" autocorrect="off" enterkeyhint="search">
+    <span id="search-count" role="status" aria-live="polite"></span>
+    <button id="search-clear" type="button" class="chip" title="Clear the filter (Esc)" aria-label="Clear the filter" hidden>×</button></form>
+  <span id="search-zero" role="status" hidden><span id="search-zero-text"></span>
+    <button id="search-zero-clear" type="button" class="chip">Clear filter</button></span>
+  <span id="tags" role="group" aria-label="Tags of this question" hidden></span>
 </div>
 <div id="offline" role="alert"><span id="offline-title">Disconnected from Questions server — reconnecting…</span>
   <span id="offline-hint"></span><span id="offline-detail" class="detail"></span></div>
@@ -340,12 +384,34 @@
      replaces `tabId`; it only tells the tab when to refetch its question. */
   var tabId = null, tabDetail = null, tabSeen = [], tabHistory = [], missing = null;
   var detailKey = null, inflightKey = null, fetchSeq = 0, sentByTab = {};
+  // This tab's tag / session filter (FHA-REQ27): its own, in its URL.
+  var tabFilter = "", filterTerms = [], activateOnState = false;
   (function () {
-    var q = null;
-    try { q = new URLSearchParams(location.search).get("q"); } catch (e) { q = null; }
+    var q = null, f = null;
+    try { var u = new URLSearchParams(location.search); q = u.get("q"); f = u.get("filter"); } catch (e) { q = null; }
     if (q) { tabId = q; tabSeen = [q]; }
+    if (f) { tabFilter = cutFilter(f); activateOnState = true; }
   })();
   var carry = null;              // edits kept across an in-place reload of the page
+  function cutFilter(text) {
+    // A filter is at most 1024 bytes of UTF-8, as the server counts them:
+    // the longest prefix of whole characters within that (never cut inside
+    // a surrogate pair), so a long CJK or emoji filter never makes a Prev /
+    // Next / Send the server refuses.
+    var s = String(text || ""), n = 0, i = 0;
+    while (i < s.length) {
+      var c = s.charCodeAt(i), w = 1, b;
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) {
+        var d = s.charCodeAt(i + 1);
+        if (d >= 0xDC00 && d <= 0xDFFF) w = 2;
+      }
+      b = w === 2 ? 4 : c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+      if (n + b > 1024) break;
+      n += b; i += w;
+    }
+    return i < s.length ? s.slice(0, i) : s;
+  }
+  window.__ahCutFilter = cutFilter;
   var frameLoading = false;      // the frame's page has not said ready yet
   // The drawer opens by itself, at the first file, on every question that
   // lists files (FHA-AREQ16) — once per question: closed by the operator it
@@ -443,13 +509,125 @@
   function summaryKey(e) {
     // What, in a questions[] entry, means the tab's question must be fetched again.
     return e ? JSON.stringify([e.page_key, e.comments_key, e.held, e.draft_epoch, e.revision, e.files,
-      e.session_priority, e.effective_priority, e.boosted, e.priority_explanation, e.blocking]) : null;
+      e.session_priority, e.effective_priority, e.boosted, e.priority_explanation, e.blocking, e.tags]) : null;
   }
   function addSeen(id) { if (id && tabSeen.indexOf(id) < 0) tabSeen.push(id); }
   function topUnheld() {
     if (!state) return null;
     for (var i = 0; i < state.questions.length; i++) if (!state.questions[i].held) return state.questions[i].id;
     return state.questions.length ? state.questions[0].id : null;
+  }
+  /* --- the tag / session filter (FHA-REQ27, spec §8 Filter) -------------
+     The same grammar and matching as the server's tags.nim: terms split at
+     whitespace outside double quotes; `tag:v` / `#v` a tag equal to v,
+     `session:v` / `from:v` v as a whole name in a session field, a bare v
+     anywhere in a tag or a session field; every term must match; case is
+     ignored. */
+  var FSP = /[ \t\n\r\f\v]/, WORD = /[A-Za-z0-9_-]/;
+  var PREFIXES = [["tag:", "tag"], ["#", "tag"], ["session:", "session"], ["from:", "session"]];
+  function parseFilter(query) {
+    var terms = [], i = 0, n = query.length;
+    while (i < n) {
+      while (i < n && FSP.test(query[i])) i++;
+      if (i >= n) break;
+      var text = "", firstQuote = -1;
+      while (i < n && !FSP.test(query[i])) {
+        if (query[i] === '"') {
+          if (firstQuote < 0) firstQuote = text.length;
+          i++;
+          while (i < n && query[i] !== '"') {
+            if (query[i] === "\\" && i + 1 < n && (query[i + 1] === '"' || query[i + 1] === "\\")) i++;
+            text += query[i]; i++;
+          }
+          if (i < n) i++;
+        } else { text += query[i]; i++; }
+      }
+      var lp = (firstQuote < 0 ? text : text.slice(0, firstQuote)).toLowerCase(), kind = "any", value = text;
+      for (var k = 0; k < PREFIXES.length; k++) {
+        if (lp.indexOf(PREFIXES[k][0]) === 0) { kind = PREFIXES[k][1]; value = text.slice(PREFIXES[k][0].length); break; }
+      }
+      if (value) terms.push({ kind: kind, value: value, lower: value.toLowerCase() });
+    }
+    return terms;
+  }
+  function wholeName(hay, needle) {
+    if (!needle) return false;
+    var i = hay.indexOf(needle);
+    while (i >= 0) {
+      var e = i + needle.length;
+      var lead = !WORD.test(needle[0]) || i === 0 || !WORD.test(hay[i - 1]);
+      var tail = !WORD.test(needle[needle.length - 1]) || e >= hay.length || !WORD.test(hay[e]);
+      if (lead && tail) return true;
+      i = hay.indexOf(needle, i + 1);
+    }
+    return false;
+  }
+  function sessionFieldsOf(e) {
+    var o = (e && e.origin) || {};
+    return [o.label, o.asker, o.manager, o.ah_session_id, o.host, o.window]
+      .filter(function (x) { return !!x; }).map(function (x) { return String(x).toLowerCase(); });
+  }
+  function filterMatches(terms, e) {
+    if (!terms.length) return true;
+    var lt = ((e && e.tags) || []).map(function (t) { return String(t).toLowerCase(); }), ls = sessionFieldsOf(e);
+    return terms.every(function (t) {
+      if (t.kind === "tag") return lt.indexOf(t.lower) >= 0;
+      if (t.kind === "session") return ls.some(function (x) { return wholeName(x, t.lower); });
+      return lt.some(function (x) { return x.indexOf(t.lower) >= 0; }) ||
+             ls.some(function (x) { return x.indexOf(t.lower) >= 0; });
+    });
+  }
+  function quoteValue(v) {
+    v = String(v);
+    if (v && !/[\s"\\]/.test(v)) return v;
+    return '"' + v.replace(/[\\"]/g, function (c) { return "\\" + c; }) + '"';
+  }
+  function tagQuery(tag) { return "tag:" + quoteValue(tag); }
+  function sessionKey(q) { var o = (q && q.origin) || {}; return o.asker || o.ah_session_id || o.label || ""; }
+  function sessionQuery(q) { return "session:" + quoteValue(sessionKey(q)); }
+  function filterOn() { return filterTerms.length > 0; }
+  function matchingIds() {
+    // M: the pending questions the tab's filter matches, in queue order.
+    if (!state) return [];
+    return state.questions.filter(function (e) { return filterMatches(filterTerms, e); }).map(function (e) { return e.id; });
+  }
+  function topUnheldScoped() {
+    // The top unheld question within the filter when it has one, else the queue's.
+    if (state && filterOn()) {
+      for (var i = 0; i < state.questions.length; i++) {
+        var e = state.questions[i];
+        if (!e.held && filterMatches(filterTerms, e)) return e.id;
+      }
+    }
+    return topUnheld();
+  }
+  window.__ahParseFilter = parseFilter;
+  window.__ahMatchingIds = function () { return matchingIds(); };
+  function setFilter(text, activate) {
+    // The tab's filter: `activate` (Enter, a pill) also moves a tab whose
+    // question it does not match to the first unheld question it matches.
+    tabFilter = cutFilter(text);
+    filterTerms = parseFilter(tabFilter);
+    var box = $("search-input");
+    if (box.value !== tabFilter) box.value = tabFilter;
+    if (activate && filterOn() && state) {
+      var M = matchingIds();
+      if (M.length && M.indexOf(tabId) < 0 || (M.length && missing)) {
+        var pick = null;
+        for (var i = 0; i < state.questions.length && !pick; i++) {
+          var e = state.questions[i];
+          if (!e.held && M.indexOf(e.id) >= 0) pick = e.id;
+        }
+        pick = pick || M[0];
+        if (tabId && tabId !== pick && entryOf(tabId)) { tabHistory.push(tabId); if (tabHistory.length > 256) tabHistory.shift(); }
+        if (pick !== tabId || missing) { adopt(pick, null); return; }
+      }
+    }
+    draw();
+  }
+  function toggleFilter(query) {
+    if (filterOn() && tabFilter.trim() === query) setFilter("", false);
+    else setFilter(query, true);
   }
   function adopt(id, detail) {
     // Put `id` on this tab; `detail` when already known, else fetched.
@@ -481,7 +659,7 @@
     // The tab's question is not pending. One this tab sent was written: move
     // on as after a Send. Anything else stays, saying why (FHA-AREQ13).
     if (id !== tabId) return;
-    if (sentByTab[id]) { delete sentByTab[id]; adopt(topUnheld(), null); return; }
+    if (sentByTab[id]) { delete sentByTab[id]; adopt(topUnheldScoped(), null); return; }
     missing = status || { id: id, status: "unknown" };
     tabDetail = null; detailKey = null;
     draw();
@@ -527,6 +705,7 @@
   }
   function tabBody(extra) {
     var b = { tab: true, current: tabId, seen: tabSeen, history: tabHistory };
+    if (filterOn()) b.filter = tabFilter;
     for (var k in extra) b[k] = extra[k];
     return b;
   }
@@ -535,6 +714,10 @@
     // prefers the highest-priority question not yet seen, Prev walks back
     // through the questions this tab visited (§8 Tabs). Nothing else moves.
     if (!state || !state.questions.length) return;
+    if (filterOn() && !matchingIds().length) {
+      showNotice("0 matches for “" + tabFilter.trim() + "”: nothing to go to — clear the filter to walk every question", true);
+      return;
+    }
     api(delta < 0 ? "prev" : "next", tabBody({})).then(function (j) {
       if (j._status >= 400) { showNotice(j.error || ("error " + j._status), true); return; }
       tabSeen = j.seen || []; tabHistory = j.history || [];
@@ -668,13 +851,18 @@
     // question stays and is refetched only when it changed.
     if (!applyState(s)) return;
     reconcile();
+    if (activateOnState && filterOn()) { activateOnState = false; setFilter(tabFilter, true); return; }
+    activateOnState = false;
     draw();
   }
   var MISSING = { answered: "This question was answered", withdrawn: "This question was withdrawn",
                   unknown: "This question is not in the queue" };
   function syncUrl(title) {
     // The address bar names this tab's question; no new history entry.
-    var want = tabId ? "?q=" + encodeURIComponent(tabId) : "";
+    var parts = [];
+    if (tabId) parts.push("q=" + encodeURIComponent(tabId));
+    if (filterOn()) parts.push("filter=" + encodeURIComponent(tabFilter));
+    var want = parts.length ? "?" + parts.join("&") : "";
     if (location.search !== want) {
       try { history.replaceState(null, "", want || location.pathname); } catch (e) { /* keep the URL */ }
     }
@@ -697,24 +885,59 @@
   function renderOrigin(q) {
     // "From <label>" for the tab's question, pending or not (FHA-AREQ25);
     // hidden when there is none or nothing names its session.
+    // A button (FHA-REQ27): it filters the tab to this session.
     var el = $("origin"), o = q && q.origin, label = o && o.label ? String(o.label) : "";
     el.hidden = !label;
     if (!label) {
       el.textContent = ""; el.removeAttribute("title"); el.removeAttribute("aria-label");
-      el.removeAttribute("data-label");
+      el.removeAttribute("data-label"); el.removeAttribute("data-filter");
+      el.setAttribute("aria-pressed", "false");
       return;
     }
+    var fq = sessionQuery(q);
+    el.setAttribute("data-filter", fq);
+    el.setAttribute("aria-pressed", filterOn() && tabFilter.trim() === fq ? "true" : "false");
     // Unchanged: leave the DOM alone, so a selection the operator is making
     // in the pill survives the state pushes.
-    if (el.getAttribute("data-label") === label && el.title === (o.detail || label)) return;
+    if (el.getAttribute("data-label") === label && el.title === (o.detail || label) + " — click to filter to this session") return;
     el.textContent = "";
-    if (el.classList.contains("whole")) { el.classList.remove("whole"); placeStrips(); }
     var f = document.createElement("span"); f.className = "from"; f.textContent = "From ";
     var l = document.createElement("span"); l.className = "label"; l.textContent = label;
     el.appendChild(f); el.appendChild(l);
     el.setAttribute("data-label", label);
-    el.title = o.detail || label;
+    el.title = (o.detail || label) + " — click to filter to this session";
     el.setAttribute("aria-label", "Originating session: " + label);
+  }
+  function renderTags(q) {
+    // One pill per tag of the tab's question (FHA-REQ27), pending or not;
+    // each a button filtering the tab to its tag. Redrawn only when the tags
+    // or the filter changed, so a pill being pressed is not replaced.
+    var box = $("tags"), list = (q && q.tags) || [];
+    box.hidden = !list.length;
+    var key = JSON.stringify([list, filterOn() ? tabFilter.trim() : ""]);
+    if (box.getAttribute("data-key") === key) return;
+    box.setAttribute("data-key", key);
+    box.textContent = "";
+    list.forEach(function (t) {
+      var b = document.createElement("button"), fq = tagQuery(t);
+      b.type = "button"; b.className = "tag"; b.textContent = "#" + t;
+      b.setAttribute("data-tag", t); b.setAttribute("data-filter", fq);
+      b.setAttribute("aria-pressed", filterOn() && tabFilter.trim() === fq ? "true" : "false");
+      b.title = "#" + t + " — click to filter to this tag";
+      b.addEventListener("click", function () { toggleFilter(fq); });
+      box.appendChild(b);
+    });
+  }
+  function renderSearch() {
+    // The badge, ×, the zero-match notice and the box's outline.
+    var on = filterOn(), M = on ? matchingIds() : [], cnt = $("search-count");
+    cnt.textContent = on ? M.length + (M.length === 1 ? " match" : " matches") : "";
+    cnt.className = on && !M.length ? "zero" : "";
+    $("search-clear").hidden = !tabFilter;
+    $("search-input").classList.toggle("active", on);
+    var zero = on && !M.length && !!state;
+    $("search-zero").hidden = !zero;
+    if (zero) $("search-zero-text").textContent = "0 matches for “" + tabFilter.trim() + "”";
   }
   function draw() {
     if (!state) return;
@@ -723,7 +946,12 @@
     var cur = tab();
     var idx = -1;
     for (var i = 0; i < s.questions.length; i++) if (s.questions[i].id === tabId) idx = i;
-    $("pos").textContent = (idx >= 0 ? idx + 1 : (tabId ? "—" : 0)) + "/" + s.total;
+    if (filterOn()) {
+      // Within the filter's matches (FHA-REQ27): `<i>/<N> matching (<P> pending)`.
+      var M = matchingIds(), mi = M.indexOf(tabId);
+      $("pos").textContent = (mi >= 0 && !missing ? mi + 1 : "—") + "/" + M.length + " matching (" + s.pending + " pending)";
+    } else $("pos").textContent = (idx >= 0 ? idx + 1 : (tabId ? "—" : 0)) + "/" + s.total;
+    renderSearch();
     // Held sends are counted, not offered as a button (FHA-AREQ14): the
     // control is Cancel send on the held question itself.
     var pend = $("pending");
@@ -734,6 +962,7 @@
     var mt = missing ? (missing.title || missing.id || tabId) : null;
     $("title").textContent = cur ? cur.title : (missing ? mt : (tabId ? "Loading…" : "No questions"));
     renderOrigin(cur || (missing && missing.record) || null);
+    renderTags(cur || (missing && missing.record) || null);
     syncUrl(cur ? cur.title : (missing ? mt : null));
     drawNotice();
     renderPriority(cur);
@@ -1027,26 +1256,17 @@
     else if (ev.key === "Escape" && $("goto").classList.contains("open")) { setGotoOpen(false); $("goto-toggle").focus(); ev.preventDefault(); }
   }
   /* A phone (FHA-AREQ21): Go to opens from its toggle as a strip under the
-     one-row bar, a tap on the session pill shows it whole there instead, and
-     a notice shows under either; all are placed from where the bar (and the
-     open strip) end. On a desktop the classes do nothing. */
+     one-row bar and a notice shows under it; both are placed from where the
+     bar (and the open strip) end. On a desktop the classes do nothing. */
   function placeStrips() {
     var root = document.documentElement.style, b = $("bar").getBoundingClientRect().bottom, end = b;
     root.setProperty("--ah-bar-bottom", b + "px");
-    if (isMobileViewport()) ["goto", "origin"].forEach(function (id) {
-      var el = $(id);
-      if (el.classList.contains(id === "goto" ? "open" : "whole")) end = Math.max(end, el.getBoundingClientRect().bottom);
-    });
+    if (isMobileViewport() && $("goto").classList.contains("open")) end = Math.max(end, $("goto").getBoundingClientRect().bottom);
     root.setProperty("--ah-strip-bottom", end + "px");
     var n = $("notice");
     root.setProperty("--ah-notice-space", (isMobileViewport() && n.textContent ? n.getBoundingClientRect().height : 0) + "px");
   }
-  function setOriginWhole(on) {
-    $("origin").classList.toggle("whole", !!on);
-    placeStrips();
-  }
   function setGotoOpen(open) {
-    if (open) $("origin").classList.remove("whole");
     $("goto").classList.toggle("open", !!open);
     $("goto-toggle").setAttribute("aria-expanded", open ? "true" : "false");
     if (!open) closeGotoList();
@@ -1141,7 +1361,10 @@
       // The next question comes with the answer (`next_detail`): no second
       // round trip before it is on screen.
       if (j.next_id && j.next_id !== tabId) adopt(j.next_id, j.next_detail || null);
-      else { reconcile(); draw(); }
+      else {
+        if (filterOn()) showNotice("No more questions match “" + tabFilter.trim() + "”; this one is being sent");
+        reconcile(); draw();
+      }
     }, failed("Send"));
   }
 
@@ -1398,7 +1621,7 @@
   $("next").onclick = function () { go(1); };
   $("cancel-send").onclick = function () { if (tab()) undo(tab().id); };
   $("srv-error-dismiss").onclick = function () { dismissedError = errorKey(state && state.error); drawError(); };
-  $("missing-next").onclick = function () { var top = topUnheld(); if (top) adopt(top, null); };
+  $("missing-next").onclick = function () { var top = topUnheldScoped(); if (top) adopt(top, null); };
   $("commit-send").onclick = function () { if (pendingProposal) { send(pendingProposal); pendingProposal = null; $("commit").classList.remove("on"); } };
   $("commit-discard").onclick = function () { pendingProposal = null; $("commit").classList.remove("on"); };
   $("send-message").onclick = sendMessage;
@@ -1421,12 +1644,32 @@
     if (mq.addEventListener) mq.addEventListener("change", onMq); else if (mq.addListener) mq.addListener(onMq);
   } catch (e) { /* no matchMedia: never a phone */ }
   $("blocking-chip").onclick = goToBlocking;
+  // The session pill and the filter box (FHA-REQ27). A filter from the
+  // URL is shown at once and activated by the first state.
+  if (tabFilter) { filterTerms = parseFilter(tabFilter); $("search-input").value = tabFilter; }
   $("origin").onclick = function () {
-    if (!isMobileViewport()) return;
-    var on = !$("origin").classList.contains("whole");
-    if (on) setGotoOpen(false);
-    setOriginWhole(on);
+    var fq = $("origin").getAttribute("data-filter");
+    if (fq) toggleFilter(fq);
   };
+  var searchTimer = null;
+  $("search-input").addEventListener("input", function () {
+    // What is typed is the filter a moment after the last key; Enter activates it.
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(function () { searchTimer = null; setFilter($("search-input").value, false); }, 150);
+  });
+  $("search").onsubmit = function (ev) {
+    ev.preventDefault();
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    setFilter($("search-input").value, true);
+  };
+  $("search-input").addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") {
+      if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+      setFilter("", false); ev.preventDefault(); ev.stopPropagation();
+    }
+  });
+  $("search-clear").onclick = function () { setFilter("", false); $("search-input").focus(); };
+  $("search-zero-clear").onclick = function () { setFilter("", false); showNotice(""); };
   $("goto-toggle").onclick = function () {
     var open = !$("goto").classList.contains("open");
     setGotoOpen(open);

@@ -6,6 +6,28 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` (FHA-M22, FHA-REQ27): free-form question tags and a tag /
+  session filter. `request.json` may carry `"tags"` (trimmed, at most 32 of at
+  most 128 bytes, duplicates by case dropped; a tag that is not well-formed
+  UTF-8, holds a control, format or line/paragraph-separator character, or
+  has `#` after a space, is dropped);
+  every JSON a surface reads carries them, and rewriting only the tags updates every surface without
+  reloading the page or losing a draft. The browser shows `#tag` pills under
+  the bar beside a **Filter by tag or session…** box (`tag:`, `session:` /
+  `from:` and bare terms, ANDed; a live match count; `?filter=` in the URL);
+  a click on a tag pill or on **From …** filters to it, and Next, Prev and the
+  move after Send stay within the matches (`1/4 matching (612 pending)`; with
+  none, `0 matches for "…"` and nothing moves). The terminal shows the tags on
+  the origin row and filters with `Ctrl+T` or a click; no control or format
+  character reaches the terminal from the prompt, the filter chip or a session
+  name. `fasthtml-ask client` shows the tags. `GET /api/questions/filter` lists
+  the matches, and `POST /api/next|prev` and the answer route take `"filter"`
+  (at most 1024 bytes; a longer one is cut on a character boundary, never
+  blocking Send). Two behaviour changes, with or without a filter: when Next
+  starts a new sweep, the question being left is no longer counted as seen in
+  it, so Next returns to it after a whole cycle; and a tap on the phone's
+  session pill now filters to that session instead of showing its whole
+  label.
 - `fasthtml-ask` (FHA-M21, FHA-AREQ26): go to a question by any part of its
   id, such as the last six characters (`2230a1`), in any case and in every
   state (pending, held, answered, withdrawn, triage).
