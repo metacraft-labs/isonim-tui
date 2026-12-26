@@ -541,9 +541,11 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_tabs_wrap_option"),
   spec("test_nimcache_is_worktree_local", compilerLocality = true,
        runtimeInputs = @["src", "tests", "config.nims", "isonim_tui.nimble"]),
-  # Reads the committed benchmark workflow; no repository state.
+  # Reads the committed benchmark workflow and the publication verifier; no
+  # repository state.
   spec("test_m24_benchmark_publishing_contract",
-       runtimeInputs = @[".github/workflows/benchmark.yml"]),
+       runtimeInputs = @[".github/workflows/benchmark.yml",
+                         "tools/verify-benchmark-publication.mjs"]),
   # ---- the async primitive and the loading boundary ----
   spec("test_worker_stream"),
   spec("test_loading_boundary_conformance"),

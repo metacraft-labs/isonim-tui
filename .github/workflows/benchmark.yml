@@ -1,11 +1,18 @@
 # CI Benchmark Tracking for isonim-tui (M24).
 #
-# Two jobs, split by where a number may come from:
+# Two jobs measure, split by where a number may come from, and two publish:
 #
 # - `benchmark-isolated` measures on the CPU-isolated, single-tenant
-#   benchmark runner and is the ONLY job that stores or publishes anything:
-#   the PR comparison comment, and on eligible dev source both baseline
-#   channels on gh-pages (perf/bench, perf/bench-bigger).
+#   benchmark runner. Its measurement is the ONLY one that is ever stored or
+#   published. It can only read the repository, and hands the two result
+#   files on as the artifact `benchmark-measurement`.
+# - `benchmark-compare` comments on a pull request with the comparison
+#   against the published baseline. It may write to pull requests only.
+# - `benchmark-publish` commits both baseline channels (perf/bench,
+#   perf/bench-bigger) to gh-pages for an eligible dev source. It may write
+#   to the repository's contents only.
+#   These two take their numbers from that artifact, check out no source and
+#   run no script or build of this repository.
 # - `benchmark-gate` runs the same suite on a shared runner as a pass/fail
 #   check against the absolute thresholds in benchmarks/check_thresholds.nim.
 #   It compares against no baseline and pushes nothing. A shared runner has
@@ -48,9 +55,9 @@ concurrency:
   group: benchmark-execution-${{ github.event_name }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
+# Read only. The two publishing jobs name the one write permission each needs.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   benchmark-gate:
@@ -97,9 +104,10 @@ jobs:
 
   benchmark-isolated:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # The only job that stores or publishes results. `benchmark-isolated` is
-    # carried only by the CPU-isolated, single-tenant Linux benchmark runner;
-    # the macOS benchmark runner carries `benchmark` but not this label.
+    # The only job whose results are stored or published, by the two jobs
+    # below. The label `benchmark-isolated` is carried only by the
+    # CPU-isolated, single-tenant Linux benchmark runner; the macOS benchmark
+    # runner carries `benchmark` but not this label.
     # NO `self-hosted`: that runner registers without GitHub's default
     # labels, so a selector naming `self-hosted` could never match it.
     # `linux, x64` keep the selector on Linux should another host ever carry
@@ -110,6 +118,14 @@ jobs:
     # b5e896e, 2026-11-22): 14 min -> 45.
     timeout-minutes: 45
     name: benchmark (isonim-tui, Linux)
+    permissions:
+      contents: read
+    outputs:
+      # Set as soon as the measurement is handed on, so a pull request gets its
+      # comparison even when a threshold fails afterwards.
+      measured: ${{ steps.measurement.outputs.artifact-id != '' }}
+      baseline-smaller: ${{ steps.baseline.outputs.smaller }}
+      baseline-bigger: ${{ steps.baseline.outputs.bigger }}
     steps:
       - name: Validate explicit dev-source baseline request
         if: github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline
@@ -203,7 +219,7 @@ jobs:
 
       # A PR is compared only against a baseline that exists. The baseline is
       # published by the first isolated run on dev; until then this step says
-      # so (a notice and the job summary) and both comparisons are skipped,
+      # so (a notice and the job summary) and `benchmark-compare` is skipped,
       # while the hard-threshold gate below still runs. A failure to ASK is an
       # error, not "no baseline".
       - name: Check for a published baseline (PR)
@@ -213,83 +229,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/bench-baseline-status.sh
 
-      # GIT_CONFIG_COUNT=0 on the steps whose git brings its own credential.
-      # This action authenticates its gh-pages fetch itself, and GitHub
-      # refuses a request with two Authorization headers ("Duplicate header:
-      # Authorization", HTTP 400). The setting keeps any git configuration
-      # exported to the whole job out of these steps.
-      #
-      # PRE_COMMIT_ALLOW_NO_CONFIG=1 on the two PR comparisons. Without a
-      # `gh-repository` the action switches THIS checkout to gh-pages and
-      # commits the merged data.js there (auto-push is off, so the commit
-      # stays local and `git checkout -` returns to the measured tree). The
-      # dev shell's shellHook installed the pre-commit hook into this
-      # checkout (scripts/install-git-hooks.sh), and gh-pages carries no
-      # .pre-commit-config.yaml, so the hook refused the commit, the
-      # checkout back aborted on the dirty data.js, and every later step ran
-      # on gh-pages. The variable makes the hook skip only when the config
-      # is absent; on this repo's own branches it still runs every check.
-      # The dev-baseline steps below commit in the clone the action makes
-      # for `gh-repository`, which has no hooks, so they need no override.
-      - name: Compare smaller benchmarks (PR)
-        if: github.event_name == 'pull_request' && steps.baseline.outputs.smaller == 'true'
-        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
-        env:
-          GIT_CONFIG_COUNT: "0"
-          PRE_COMMIT_ALLOW_NO_CONFIG: "1"
+      - name: Hand the measurement to the publishing jobs
+        id: measurement
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: "isonim-tui Performance (Linux)"
-          tool: customSmallerIsBetter
-          output-file-path: bench-results/benchmark-smaller.json
-          gh-pages-branch: gh-pages
-          benchmark-data-dir-path: perf/bench
-          alert-threshold: "120%"
-          comment-always: true
-          comment-on-alert: true
-          save-data-file: false
-          auto-push: false
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      # The smaller comparison leaves its local, never-pushed data.js commit
-      # on this checkout's gh-pages branch. The bigger comparison starts with
-      # `git fetch <remote> gh-pages:gh-pages`, which git refuses as a
-      # non-fast-forward because the local branch is ahead of the remote, so
-      # that step failed and its comparison and comment were lost. Drop the
-      # local branch so the next fetch recreates it from the remote and the
-      # bigger channel compares against the published gh-pages, exactly as
-      # the smaller one did. The ref exists only because the action created
-      # it in this job (actions/checkout makes none), it holds nothing but
-      # that throwaway commit, and nothing later reads it. Local only: the
-      # remote is not touched. No-op when the smaller step did not run.
-      - name: Drop the smaller comparison's local gh-pages commit (PR)
-        if: github.event_name == 'pull_request' && steps.baseline.outputs.bigger == 'true'
-        run: |
-          set -euo pipefail
-          if git show-ref --verify --quiet refs/heads/gh-pages; then
-            # Never delete the branch HEAD is on; the action returns to the
-            # measured tree with `git checkout -` before this runs.
-            test "$(git symbolic-ref -q --short HEAD || true)" != gh-pages
-            git update-ref -d refs/heads/gh-pages
-          fi
-
-      - name: Compare bigger benchmarks (PR)
-        if: github.event_name == 'pull_request' && steps.baseline.outputs.bigger == 'true'
-        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
-        env:
-          GIT_CONFIG_COUNT: "0"
-          PRE_COMMIT_ALLOW_NO_CONFIG: "1"
-        with:
-          name: "isonim-tui Performance (Linux)"
-          tool: customBiggerIsBetter
-          output-file-path: bench-results/benchmark-bigger.json
-          gh-pages-branch: gh-pages
-          benchmark-data-dir-path: perf/bench-bigger
-          alert-threshold: "120%"
-          comment-always: true
-          comment-on-alert: true
-          save-data-file: false
-          auto-push: false
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: benchmark-measurement
+          path: |
+            bench-results/benchmark-smaller.json
+            bench-results/benchmark-bigger.json
+          if-no-files-found: error
+          retention-days: 30
 
       # Hard-failure gate: stricter than the 120% warning band. The
       # absolute bounds and the reason for each are in
@@ -302,146 +251,13 @@ jobs:
           dev-exec bash scripts/check-hard-thresholds.sh --isolated \
             bench-results/benchmark_results.json
 
-      - name: Prove eligible dev measurement and fresh publication parent
+      # `benchmark-publish` runs only if this job succeeds.
+      - name: Prove the measured dev source is unchanged
         if: success() && (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline))
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          data_source="$(git rev-parse HEAD)"
-          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha)
-          test "$current" = "$data_source"
-          if [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.bootstrap-dev-baseline }}" = true ]; then
-            test "$data_source" = "$BASELINE_DATA_SOURCE_SHA"
-            jq -e '.head_commit == null and .pull_request == null' "$GITHUB_EVENT_PATH"
-          fi
+          test "$(git rev-parse HEAD)" = "${BASELINE_DATA_SOURCE_SHA:-$GITHUB_SHA}"
           test -z "$(git status --porcelain)"
-          parent=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/gh-pages" --jq .object.sha)
-          printf 'BENCH_DATA_SOURCE_SHA=%s\nBENCH_PAGES_PARENT=%s\n' "$data_source" "$parent" >> "$GITHUB_ENV"
-
-      - name: Generate measured smaller baseline commit without pushing
-        if: success() && (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline))
-        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
-        env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: commit.gpgsign
-          GIT_CONFIG_VALUE_0: "false"
-        with:
-          name: "isonim-tui Performance (Linux)"
-          tool: customSmallerIsBetter
-          output-file-path: bench-results/benchmark-smaller.json
-          gh-pages-branch: gh-pages
-          benchmark-data-dir-path: perf/bench
-          alert-threshold: "120%"
-          comment-on-alert: true
-          fail-on-alert: false
-          auto-push: false
-          ref: ${{ env.BENCH_DATA_SOURCE_SHA }}
-          gh-repository: github.com/${{ github.repository }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Preserve owned smaller generated baseline clone
-        if: success() && (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline))
-        run: |
-          set -euo pipefail
-          test "$(git -C benchmark-data-repository rev-parse HEAD^)" = "$BENCH_PAGES_PARENT"
-          test -z "$(git -C benchmark-data-repository status --porcelain)"
-          mv benchmark-data-repository "benchmark-data-smaller"
-
-      - name: Generate measured bigger baseline commit without pushing
-        if: success() && (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline))
-        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
-        env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: commit.gpgsign
-          GIT_CONFIG_VALUE_0: "false"
-        with:
-          name: "isonim-tui Performance (Linux)"
-          tool: customBiggerIsBetter
-          output-file-path: bench-results/benchmark-bigger.json
-          gh-pages-branch: gh-pages
-          benchmark-data-dir-path: perf/bench-bigger
-          alert-threshold: "120%"
-          comment-on-alert: true
-          fail-on-alert: false
-          auto-push: false
-          ref: ${{ env.BENCH_DATA_SOURCE_SHA }}
-          gh-repository: github.com/${{ github.repository }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Preserve owned bigger generated baseline clone
-        if: success() && (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline))
-        run: |
-          set -euo pipefail
-          test "$(git -C benchmark-data-repository rev-parse HEAD^)" = "$BENCH_PAGES_PARENT"
-          test -z "$(git -C benchmark-data-repository status --porcelain)"
-          mv benchmark-data-repository "benchmark-data-bigger"
-
-      - name: Combine both genuine channels and publish once without retries
-        if: success() && (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline))
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # The clones' origin carries the action's own credential; see the
-          # note above the PR comparison.
-          GIT_CONFIG_COUNT: "0"
-        run: |
-          set -euo pipefail
-          smaller=benchmark-data-smaller
-          bigger=benchmark-data-bigger
-          small_commit=$(git -C "$smaller" rev-parse HEAD)
-          big_commit=$(git -C "$bigger" rev-parse HEAD)
-          test "$(git -C "$smaller" rev-parse HEAD^)" = "$BENCH_PAGES_PARENT"
-          test "$(git -C "$bigger" rev-parse HEAD^)" = "$BENCH_PAGES_PARENT"
-          test "$(git -C "$smaller" branch --show-current)" = gh-pages
-          test "$(git -C "$bigger" branch --show-current)" = gh-pages
-          test -z "$(git -C "$smaller" status --porcelain)"
-          test -z "$(git -C "$bigger" status --porcelain)"
-          git -C "$smaller" fetch "../$bigger" gh-pages
-          git -C "$smaller" -c user.name=github-action-benchmark \
-            -c user.email=github@users.noreply.github.com -c commit.gpgsign=false \
-            merge --no-ff --no-edit "$big_commit"
-          git -C "$smaller" merge-base --is-ancestor "$BENCH_PAGES_PARENT" HEAD
-          git -C "$smaller" merge-base --is-ancestor "$small_commit" HEAD
-          git -C "$smaller" merge-base --is-ancestor "$big_commit" HEAD
-          test -z "$(git -C "$smaller" status --porcelain)"
-          # Both genuine generated commits retain ancestry; both disjoint
-          # channel trees must exactly match their generated source commits.
-          test "$(git -C "$smaller" rev-parse HEAD:perf/bench-bigger)" = "$(git -C "$bigger" rev-parse HEAD:perf/bench-bigger)"
-          test "$(git -C "$smaller" rev-parse HEAD:perf/bench)" = "$(git -C "$smaller" rev-parse "$small_commit:perf/bench")"
-          dev-exec node "$BENCH_DESCRIPTOR_DIR/verify-benchmark-publication.mjs" \
-            "$smaller" "$BENCH_DATA_SOURCE_SHA" "$BENCH_PAGES_PARENT" \
-            bench-results/benchmark-smaller.json bench-results/benchmark-bigger.json
-          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha)
-          test "$current" = "$BENCH_DATA_SOURCE_SHA"
-          remote=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/gh-pages" --jq .object.sha)
-          test "$remote" = "$BENCH_PAGES_PARENT"
-          test "$(git rev-parse HEAD)" = "$BENCH_DATA_SOURCE_SHA"
-          git -C "$smaller" push origin gh-pages:gh-pages
-
-      - name: Remove all owned baseline-clone credentials
-        if: always()
-        run: |
-          set -euo pipefail
-          cleanup_status=0
-          for generated in benchmark-data-repository benchmark-data-smaller benchmark-data-bigger; do
-            if [ -d "$generated/.git" ]; then
-              if ! git -C "$generated" remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"; then
-                cleanup_status=1
-              fi
-              if ! test "$(git -C "$generated" remote get-url origin)" = "https://github.com/$GITHUB_REPOSITORY.git"; then
-                cleanup_status=1
-              fi
-            fi
-            # Always remove all owned clones, even if URL redaction failed.
-            # Their configs and reflogs must never enter uploaded evidence.
-            if ! rm -rf -- "$generated"; then
-              cleanup_status=1
-            fi
-            if [ -e "$generated" ] || [ -L "$generated" ]; then
-              cleanup_status=1
-            fi
-          done
-          exit "$cleanup_status"
 
       # No `|| true`. These two calls previously swallowed their exit codes, so
       # a profiler that never ran -- or crashed -- looked exactly like one that
@@ -475,3 +291,325 @@ jobs:
         if: always()
         run: |
           rm -rf bench-results/_bin
+
+  benchmark-compare:
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.benchmark-isolated.outputs.measured == 'true' &&
+      (needs.benchmark-isolated.outputs.baseline-smaller == 'true' ||
+      needs.benchmark-isolated.outputs.baseline-bigger == 'true')
+    needs: benchmark-isolated
+    # Measures nothing, so it does not hold the single benchmark runner.
+    runs-on: [self-hosted, linux, x64, ephemeral]
+    timeout-minutes: 15
+    name: benchmark comparison (isonim-tui, pull request)
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Take the measurement
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: benchmark-measurement
+          path: bench-results
+
+      - name: Check that it is the two result files
+        run: |
+          set -euo pipefail
+          test "$(ls -A bench-results | LC_ALL=C sort | tr '\n' ' ')" = \
+            'benchmark-bigger.json benchmark-smaller.json '
+          for f in bench-results/benchmark-smaller.json bench-results/benchmark-bigger.json; do
+            test -f "$f"
+            test ! -L "$f"
+          done
+
+      # With `gh-repository` the action works in a clone of gh-pages that it
+      # makes itself, ./benchmark-data-repository. auto-push is off, so its
+      # commit stays there. The clone's configuration holds the job's token.
+      - name: Compare smaller benchmarks (PR)
+        if: needs.benchmark-isolated.outputs.baseline-smaller == 'true'
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: commit.gpgsign
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          name: "isonim-tui Performance (Linux)"
+          tool: customSmallerIsBetter
+          output-file-path: bench-results/benchmark-smaller.json
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: perf/bench
+          alert-threshold: "120%"
+          comment-always: true
+          comment-on-alert: true
+          auto-push: false
+          gh-repository: github.com/${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The action refuses to clone into a directory that exists.
+      - name: Remove the smaller comparison's clone
+        if: always()
+        run: rm -rf -- benchmark-data-repository
+
+      - name: Compare bigger benchmarks (PR)
+        if: needs.benchmark-isolated.outputs.baseline-bigger == 'true'
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: commit.gpgsign
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          name: "isonim-tui Performance (Linux)"
+          tool: customBiggerIsBetter
+          output-file-path: bench-results/benchmark-bigger.json
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: perf/bench-bigger
+          alert-threshold: "120%"
+          comment-always: true
+          comment-on-alert: true
+          auto-push: false
+          gh-repository: github.com/${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove the bigger comparison's clone
+        if: always()
+        run: rm -rf -- benchmark-data-repository
+
+  benchmark-publish:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline))
+    # Only after a run of it that passed every step, the thresholds included.
+    needs: benchmark-isolated
+    # Measures nothing, so it does not hold the single benchmark runner.
+    runs-on: [self-hosted, linux, x64, ephemeral]
+    timeout-minutes: 15
+    name: benchmark baseline (isonim-tui, dev)
+    permissions:
+      contents: write
+    steps:
+      - name: Prove a current dev source and a fresh publication parent
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          DATA_SOURCE_SHA: ${{ inputs.bootstrap-dev-baseline && inputs.baseline-source-sha || github.sha }}
+        with:
+          script: |
+            const source = process.env.DATA_SOURCE_SHA;
+            const head = async (branch) =>
+              (await github.rest.git.getRef({ ...context.repo, ref: `heads/${branch}` })).data.object.sha;
+            if (!/^[0-9a-f]{40}$/.test(source)) throw new Error('a full commit id is required');
+            if ((await head('dev')) !== source) throw new Error(`dev is no longer at ${source}`);
+            core.exportVariable('BENCH_DATA_SOURCE_SHA', source);
+            core.exportVariable('BENCH_PAGES_PARENT', await head('gh-pages'));
+
+      - name: Take the measurement
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: benchmark-measurement
+          path: bench-results
+
+      - name: Check that it is the two result files
+        run: |
+          set -euo pipefail
+          test "$(ls -A bench-results | LC_ALL=C sort | tr '\n' ' ')" = \
+            'benchmark-bigger.json benchmark-smaller.json '
+          for f in bench-results/benchmark-smaller.json bench-results/benchmark-bigger.json; do
+            test -f "$f"
+            test ! -L "$f"
+          done
+
+      - name: Generate measured smaller baseline commit without pushing
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: commit.gpgsign
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          name: "isonim-tui Performance (Linux)"
+          tool: customSmallerIsBetter
+          output-file-path: bench-results/benchmark-smaller.json
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: perf/bench
+          alert-threshold: "120%"
+          comment-on-alert: true
+          fail-on-alert: false
+          auto-push: false
+          ref: ${{ env.BENCH_DATA_SOURCE_SHA }}
+          gh-repository: github.com/${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Preserve owned smaller generated baseline clone
+        run: |
+          set -euo pipefail
+          test "$(git -C benchmark-data-repository rev-parse HEAD^)" = "$BENCH_PAGES_PARENT"
+          test -z "$(git -C benchmark-data-repository status --porcelain)"
+          mv benchmark-data-repository "benchmark-data-smaller"
+
+      - name: Generate measured bigger baseline commit without pushing
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: commit.gpgsign
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          name: "isonim-tui Performance (Linux)"
+          tool: customBiggerIsBetter
+          output-file-path: bench-results/benchmark-bigger.json
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: perf/bench-bigger
+          alert-threshold: "120%"
+          comment-on-alert: true
+          fail-on-alert: false
+          auto-push: false
+          ref: ${{ env.BENCH_DATA_SOURCE_SHA }}
+          gh-repository: github.com/${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Preserve owned bigger generated baseline clone
+        run: |
+          set -euo pipefail
+          test "$(git -C benchmark-data-repository rev-parse HEAD^)" = "$BENCH_PAGES_PARENT"
+          test -z "$(git -C benchmark-data-repository status --porcelain)"
+          mv benchmark-data-repository "benchmark-data-bigger"
+
+      - name: Combine both genuine channels without pushing
+        env:
+          GIT_CONFIG_COUNT: "0"
+        run: |
+          set -euo pipefail
+          smaller=benchmark-data-smaller
+          bigger=benchmark-data-bigger
+          small_commit=$(git -C "$smaller" rev-parse HEAD)
+          big_commit=$(git -C "$bigger" rev-parse HEAD)
+          test "$(git -C "$smaller" rev-parse HEAD^)" = "$BENCH_PAGES_PARENT"
+          test "$(git -C "$bigger" rev-parse HEAD^)" = "$BENCH_PAGES_PARENT"
+          test "$(git -C "$smaller" branch --show-current)" = gh-pages
+          test "$(git -C "$bigger" branch --show-current)" = gh-pages
+          test -z "$(git -C "$smaller" status --porcelain)"
+          test -z "$(git -C "$bigger" status --porcelain)"
+          git -C "$smaller" fetch "../$bigger" gh-pages
+          git -C "$smaller" -c user.name=github-action-benchmark \
+            -c user.email=github@users.noreply.github.com -c commit.gpgsign=false \
+            merge --no-ff --no-edit "$big_commit"
+          git -C "$smaller" merge-base --is-ancestor "$BENCH_PAGES_PARENT" HEAD
+          git -C "$smaller" merge-base --is-ancestor "$small_commit" HEAD
+          git -C "$smaller" merge-base --is-ancestor "$big_commit" HEAD
+          test -z "$(git -C "$smaller" status --porcelain)"
+          # Both genuine generated commits retain ancestry; both disjoint
+          # channel trees must exactly match their generated source commits.
+          test "$(git -C "$smaller" rev-parse HEAD:perf/bench-bigger)" = "$(git -C "$bigger" rev-parse HEAD:perf/bench-bigger)"
+          test "$(git -C "$smaller" rev-parse HEAD:perf/bench)" = "$(git -C "$smaller" rev-parse "$small_commit:perf/bench")"
+
+      # The function is the text of tools/verify-benchmark-publication.mjs,
+      # whose own tests run in `benchmark-isolated`. It is written out here so
+      # that this job runs no file of the repository;
+      # tests/test_m24_benchmark_publishing_contract.nim keeps the two equal.
+      - name: Verify the combined publication
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const assert = require('node:assert/strict');
+            const { execFileSync } = require('node:child_process');
+            function verifyPublication(root, source, parent, smallFile, bigFile) {
+            assert(root && /^[0-9a-f]{40}$/.test(source) && /^[0-9a-f]{40}$/.test(parent) && smallFile && bigFile);
+            const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+            const prefix = 'window.BENCHMARK_DATA = ';
+            function data(text) {
+              assert(text.startsWith(prefix), 'actual action data prefix required');
+              return JSON.parse(text.slice(prefix.length));
+            }
+            const changed = git('diff', '--name-only', '-z', parent, 'HEAD').split('\0').filter(Boolean);
+            assert(changed.length > 0);
+            assert(changed.every(name => /^(perf\/bench|perf\/bench-bigger)\/(data\.js|index\.html)$/.test(name)), 'non-channel modification refused');
+            assert.equal(git('status', '--porcelain').trim(), '');
+            const suite = 'isonim-tui Performance (Linux)';
+            for (const [channel, tool, count, measuredFile] of [
+              ['perf/bench', 'customSmallerIsBetter', 17, smallFile],
+              ['perf/bench-bigger', 'customBiggerIsBetter', 4, bigFile],
+            ]) {
+              const actual = data(fs.readFileSync(path.join(root, channel, 'data.js'), 'utf8'));
+              const records = actual.entries[suite];
+              assert(Array.isArray(records) && records.length > 0);
+              const latest = records.at(-1);
+              assert.equal(latest.commit.id, source);
+              assert.equal(latest.tool, tool);
+              const measured = JSON.parse(fs.readFileSync(measuredFile, 'utf8'));
+              assert.equal(measured.length, count);
+              assert.equal(latest.benches.length, count);
+              // The action's original comparison normalization may add comparison metadata;
+              // measured names, units, values and producer extra remain unchanged.
+              for (const entry of measured) {
+                const matches = latest.benches.filter(item => item.name === entry.name);
+                assert.equal(matches.length, 1);
+                for (const key of ['name', 'unit', 'value', 'extra']) assert.deepEqual(matches[0][key], entry[key]);
+              }
+              const oldPath = `${parent}:${channel}/data.js`;
+              const exists = execFileSync('git', ['-C', root, 'ls-tree', parent, '--', `${channel}/data.js`], { encoding: 'utf8' }).trim();
+              if (exists) {
+                const old = data(git('show', oldPath));
+                assert.deepEqual(Object.keys(actual.entries).sort(), [...new Set([...Object.keys(old.entries), suite])].sort(), 'unexpected suite refused');
+                for (const [name, entries] of Object.entries(old.entries)) {
+                  const retained = actual.entries[name];
+                  assert(Array.isArray(retained));
+                  assert.deepEqual(retained.slice(0, entries.length), entries, 'published history must remain');
+                  assert.equal(retained.length, entries.length + (name === suite ? 1 : 0));
+                }
+              } else {
+                assert.deepEqual(Object.keys(actual.entries), [suite], 'unexpected suite refused');
+              }
+            }
+            return { source, parent, counts: [17, 4], changed, clean: true };
+            }
+            console.log(JSON.stringify(verifyPublication(
+              'benchmark-data-smaller', process.env.BENCH_DATA_SOURCE_SHA, process.env.BENCH_PAGES_PARENT,
+              'bench-results/benchmark-smaller.json', 'bench-results/benchmark-bigger.json')));
+
+      - name: Prove that dev and gh-pages have not moved
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            for (const [branch, expected] of [
+              ['dev', process.env.BENCH_DATA_SOURCE_SHA],
+              ['gh-pages', process.env.BENCH_PAGES_PARENT],
+            ]) {
+              const { data } = await github.rest.git.getRef({ ...context.repo, ref: `heads/${branch}` });
+              if (data.object.sha !== expected) throw new Error(`${branch} is no longer at ${expected}`);
+            }
+
+      - name: Publish once without retries
+        env:
+          # The clone's origin carries the action's own credential.
+          GIT_CONFIG_COUNT: "0"
+        run: |
+          set -euo pipefail
+          smaller=benchmark-data-smaller
+          test -z "$(git -C "$smaller" status --porcelain)"
+          git -C "$smaller" push origin gh-pages:gh-pages
+
+      - name: Remove all owned baseline-clone credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          cleanup_status=0
+          for generated in benchmark-data-repository benchmark-data-smaller benchmark-data-bigger; do
+            if [ -d "$generated/.git" ]; then
+              if ! git -C "$generated" remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"; then
+                cleanup_status=1
+              fi
+              if ! test "$(git -C "$generated" remote get-url origin)" = "https://github.com/$GITHUB_REPOSITORY.git"; then
+                cleanup_status=1
+              fi
+            fi
+            # Always remove all owned clones, even if URL redaction failed.
+            # Their configs and reflogs must never enter uploaded evidence.
+            if ! rm -rf -- "$generated"; then
+              cleanup_status=1
+            fi
+            if [ -e "$generated" ] || [ -L "$generated" ]; then
+              cleanup_status=1
+            fi
+          done
+          exit "$cleanup_status"

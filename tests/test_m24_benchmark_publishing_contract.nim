@@ -7,12 +7,23 @@
 ## `perf/bench` and `perf/bench-bigger`) only from the CPU-isolated,
 ## single-tenant benchmark runner, selected by
 ## `[linux, x64, benchmark-isolated]`. Shared runners may run the suite as a
-## pass/fail threshold gate and nothing more. This test reads
+## pass/fail threshold gate and nothing more. The jobs that publish measure
+## nothing and run nothing of the repository. This test reads
 ## `.github/workflows/benchmark.yml` and checks that contract:
 ##
+##   * one job measures on exactly `[linux, x64, benchmark-isolated]` and
+##     hands its two result files on as the artifact
+##     `benchmark-measurement`; no other job uploads that artifact;
 ##   * every job that touches gh-pages, runs github-action-benchmark or
-##     pushes runs on exactly `[linux, x64, benchmark-isolated]`;
-##   * that job publishes both channels to gh-pages;
+##     pushes needs that job and takes that artifact and no other;
+##   * such a job checks out no source, sets up no dev shell and runs no
+##     command of the repository; the verifier it runs is written out in the
+##     workflow and equals tools/verify-benchmark-publication.mjs;
+##   * write permission is held by those jobs only: contents for the job that
+##     pushes, pull requests for the other; and every job runs for a pull
+##     request only from a branch of this repository;
+##   * one job publishes both channels to gh-pages, for the dev branch or an
+##     explicit baseline request, and only if the measuring job passed;
 ##   * no job creates gh-pages (an orphan branch made on a shared runner is
 ##     how an unmeasured baseline would start);
 ##   * every other job that runs the suite gates on the hard thresholds and
@@ -42,7 +53,11 @@ let repoRoot = getCurrentDir()
 doAssert fileExists(repoRoot / "isonim_tui.nimble"),
   "run from the isonim-tui checkout root"
 let workflowPath = repoRoot / ".github" / "workflows" / "benchmark.yml"
+let verifierPath = repoRoot / "tools" / "verify-benchmark-publication.mjs"
 const isolatedRunsOn = "[linux, x64, benchmark-isolated]"
+const measurement = "name: benchmark-measurement\n"
+const sameRepository =
+  "github.event.pull_request.head.repo.full_name == github.repository"
 
 type Job = object
   name: string
@@ -80,7 +95,75 @@ proc publishes(job: Job): bool =
                  " push origin", "auto-push: true", "comment-always"]:
     if marker in job.body: return true
 
-let jobs = parseJobs(readFile(workflowPath))
+proc condition(job: Job): string =
+  ## The job's own `if:` on one line; the steps' conditions come later.
+  let start = job.body.find("if: ")
+  let stop = job.body.find("\nruns-on: ")
+  if start < 0 or stop < start: return ""
+  for line in job.body[start + "if: ".len .. stop].splitLines():
+    if line.startsWith("needs: "): break
+    if line != ">-" and line.len > 0:
+      result.add (if result.len > 0: " " else: "") & line
+
+proc withoutBlankLines(text: string): string =
+  for line in text.splitLines():
+    if line.strip().len > 0: result.add line.strip() & "\n"
+
+proc publishProblems(jobs: OrderedTable[string, Job]): seq[string] =
+  ## What is wrong with the way results get from the measuring job to the
+  ## jobs that publish them. Empty when the contract holds.
+  var measuring: seq[string] = @[]
+  var publishers = 0
+  for job in jobs.values:
+    if job.runsOn == isolatedRunsOn: measuring.add job.name
+    let uploads = "uses: actions/upload-artifact@" in job.body and
+      measurement in job.body
+    if uploads != (job.runsOn == isolatedRunsOn):
+      result.add job.name & ": only the isolated job hands on a measurement"
+  if measuring.len != 1:
+    return result & @["not exactly one job on the isolated runner"]
+  for job in jobs.values:
+    # The condition must be there as a conjunct of its own, not merely named.
+    const notAPullRequest =
+      "github.event_name != 'pull_request' || " & sameRepository
+    let cond = job.condition
+    if cond != notAPullRequest and
+        not cond.startsWith("(" & notAPullRequest & ") && ") and
+        not cond.startsWith("!cancelled() && github.event_name == " &
+          "'pull_request' && " & sameRepository & " && "):
+      result.add job.name & ": no same-repository condition: " & cond
+    if not job.publishes:
+      if ": write\n" in job.body:
+        result.add job.name & ": measures and may write"
+      if "permissions:\ncontents: read\n" notin job.body:
+        result.add job.name & ": does not limit itself to reading"
+      continue
+    inc publishers
+    if "needs: " & measuring[0] & "\n" notin job.body:
+      result.add job.name & ": publishes without the isolated job"
+    if job.body.count("uses: actions/download-artifact@") != 1 or
+        job.body.count(measurement) != 1:
+      result.add job.name & ": takes its numbers from elsewhere"
+    let pushes = "push origin" in job.body
+    let grant = if pushes: "\ncontents: write\n" else: "\npull-requests: write\n"
+    if job.body.count(": write\n") != 1 or grant notin job.body:
+      result.add job.name & ": not exactly the one write permission it needs"
+    if pushes:
+      # Without a status function GitHub requires the needed job's success.
+      for status in ["always()", "failure()", "cancelled()"]:
+        if status in job.condition:
+          result.add job.name & ": publishes whatever became of the measurement"
+      if "JSON.stringify(verifyPublication(\n" notin job.body:
+        result.add job.name & ": never calls the verifier"
+    for foreign in ["actions/checkout", "setup-dev-env", "dev-exec", "just ",
+                    "nix ", "scripts/", "git show", "git clone", "uses: ./",
+                    "node "]:
+      if foreign in job.body:
+        result.add job.name & ": runs code of the repository: " & foreign
+  if publishers == 0: result.add "no job publishes"
+
+let workflow = readFile(workflowPath)
+let jobs = parseJobs(workflow)
 
 suite "M24: benchmark publishing contract":
   test "test_jobs_were_found":
@@ -88,27 +171,71 @@ suite "M24: benchmark publishing contract":
     for job in jobs.values:
       check job.runsOn.len > 0
 
-  test "test_publishing_jobs_run_only_on_isolated_runner":
-    var publishers = 0
-    for job in jobs.values:
-      if job.publishes:
-        inc publishers
-        checkpoint job.name & " publishes but runs on " & job.runsOn
-        check job.runsOn == isolatedRunsOn
-    check publishers >= 1
+  test "test_only_the_isolated_measurement_is_published":
+    let problems = publishProblems(jobs)
+    checkpoint problems.join("; ")
+    check problems.len == 0
+    # The workflow itself grants nothing beyond reading.
+    check "\npermissions:\n  contents: read\n\njobs:\n" in workflow
 
-  test "test_isolated_job_publishes_both_channels":
-    var found = false
+  test "test_a_job_that_breaks_the_rule_is_found":
+    # Each fault alone must be reported; an edit that finds nothing to
+    # replace would prove nothing.
+    for (original, fault) in [
+      ("    needs: benchmark-isolated\n", ""),
+      ("          name: benchmark-measurement\n          path: bench-results\n",
+       "          name: benchmark-thresholds-report\n          path: bench-results\n"),
+      ("      - name: Publish once without retries\n",
+       "      - uses: actions/checkout@v5\n      - name: Publish\n"),
+      ("      - name: Publish once without retries\n",
+       "      - run: bash scripts/bench-baseline-status.sh\n      - name: P\n"),
+      ("    permissions:\n      contents: read\n    outputs:\n",
+       "    permissions:\n      contents: write\n    outputs:\n"),
+      ("      contents: read\n      pull-requests: write\n",
+       "      contents: write\n      pull-requests: write\n"),
+      ("      contents: read\n      pull-requests: write\n",
+       "      contents: write\n"),
+      ("      (github.event_name != 'pull_request' ||",
+       "      always() && (github.event_name != 'pull_request' ||"),
+      ("      (github.ref == 'refs/heads/dev' ||",
+       "      always() && (github.ref == 'refs/heads/dev' ||"),
+      ("      (github.event_name != 'pull_request' ||",
+       "      (true || github.event_name != 'pull_request' ||"),
+      ("console.log(JSON.stringify(verifyPublication(", "console.log(String(("),
+      ("    runs-on: [linux, x64, benchmark-isolated]\n",
+       "    runs-on: [self-hosted, linux, x64]\n"),
+      ("github.event.pull_request.head.repo.full_name == github.repository &&\n",
+       "true &&\n"),
+    ]:
+      checkpoint original & " -> " & fault
+      check original in workflow
+      check publishProblems(parseJobs(workflow.replace(original, fault))).len > 0
+
+  test "test_publication_verifier_is_the_tested_tool":
+    # From the function's header to its closing brace in the first column.
+    let tool = readFile(verifierPath)
+    const header = "export function verifyPublication("
+    let start = tool.find(header)
+    let stop = tool.find("\n}\n\nif (process.argv[1]")
+    check start >= 0
+    check stop > start
+    let body = withoutBlankLines(tool[start + "export ".len ..< stop + 2])
+    check body.count("\n") >= 40
+    check body in withoutBlankLines(jobs["benchmark-publish"].body)
+
+  test "test_one_job_publishes_both_channels":
+    var found = 0
     for job in jobs.values:
-      if job.runsOn != isolatedRunsOn: continue
-      if "gh-pages-branch: gh-pages" notin job.body: continue
-      found = true
+      if "push origin" notin job.body: continue
+      inc found
+      check "gh-pages-branch: gh-pages" in job.body
+      check "github.ref == 'refs/heads/dev' ||" in job.body
       check "benchmark-data-dir-path: perf/bench\n" in job.body
       check "benchmark-data-dir-path: perf/bench-bigger\n" in job.body
       check "push origin gh-pages:gh-pages" in job.body
-      # PR comparisons never push.
-      check "auto-push: true" notin job.body
-    check found
+    check found == 1
+    # The action itself never pushes, for a PR comparison or a baseline.
+    check "auto-push: true" notin workflow
 
   test "test_no_job_creates_gh_pages":
     for job in jobs.values:
