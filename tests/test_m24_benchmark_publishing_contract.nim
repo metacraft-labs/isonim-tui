@@ -28,6 +28,11 @@
 ##     no step up to the push has a condition of its own;
 ##   * the workflow starts only for a push, a pull request or by hand, and
 ##     no job or step of it may fail unnoticed;
+##   * each channel has one name of its own, the same in the comparison, the
+##     publication, the verifier and the baseline check: the action finds its
+##     comment and its history by that name;
+##   * the baseline check reports a baseline only for a channel whose
+##     published file holds that name, and fails when it cannot read it;
 ##   * no job creates gh-pages (an orphan branch made on a shared runner is
 ##     how an unmeasured baseline would start);
 ##   * every other job that runs the suite gates on the hard thresholds and
@@ -44,14 +49,16 @@
 ## no measurement until the first isolated run on `dev` publishes one, and a
 ## checkout made by CI has no local gh-pages ref either way.
 ##
-## MOCK POLICY: no mocks. The test reads the committed workflow file. It
+## MOCK POLICY: one stand-in. The baseline check runs as committed, with a
+## `gh` that answers from files, because the real one needs a token and the
+## network. Everything else reads the committed workflow file. The test
 ## matches YAML structurally (job headers at two spaces of indentation under
 ## `jobs:`) instead of parsing it, because the dev shell carries no YAML
 ## library and the workflow is written in that one shape; a job written in
 ## another shape fails `test_jobs_were_found` rather than passing unseen.
 
 import unittest
-import std/[os, strutils, tables]
+import std/[os, osproc, streams, strtabs, strutils, tables, tempfiles]
 
 # The checkout the test runs in, not the one it was compiled in: a cached
 # binary may have been built in another workspace.
@@ -409,6 +416,93 @@ suite "M24: benchmark publishing contract":
     check found == 1
     # The action itself never pushes, for a PR comparison or a baseline.
     check "auto-push: true" notin workflow
+
+  test "test_each_channel_has_its_own_name":
+    let status = readFile(repoRoot / "scripts" / "bench-baseline-status.sh")
+    let verifier = readFile(verifierPath)
+    var names: seq[string] = @[]
+    for (dir, tool) in {"perf/bench": "customSmallerIsBetter",
+                        "perf/bench-bigger": "customBiggerIsBetter"}:
+      var used: seq[string] = @[]
+      for job in jobs.values:
+        for step in job.steps:
+          if "benchmark-data-dir-path: " & dir & "\n" notin step: continue
+          check "tool: " & tool & "\n" in step
+          for line in step.splitLines():
+            if line.startsWith("name: \""): used.add line["name: \"".len ..< ^1]
+      checkpoint dir & ": " & used.join("; ")
+      check used.len == 2                 # the comparison and the publication
+      check used[0] == used[1]
+      check "['" & dir & "', '" & used[0] & "', '" & tool & "'" in verifier
+      check "\"$(probe " & dir & " '" & used[0] & "')\"" in status
+      names.add used[0]
+    check names[0] != names[1]
+
+  test "test_baseline_check_reads_the_published_files":
+    const smallName = "isonim-tui Performance (Linux)"
+    const bigName = smallName & ", bigger is better"
+    let bash = findExe("bash", followSymlinks = false)
+    require bash.len > 0
+    let dir = createTempDir("isonim-tui-baseline-", "")
+    defer: removeDir(dir)
+    createDir(dir / "bin")
+    # Answers as gh does: the file on stdout; for a failure what `<file>.err`
+    # holds on stderr and exit 1. It knows only the two files' raw form.
+    writeFile(dir / "bin" / "gh", """#!/usr/bin/env bash
+want='Accept: application/vnd.github.raw+json'
+[ "$#" = 4 ] && [ "$1 $2 $3" = "api -H $want" ] || exit 2
+case $4 in
+  'repos/o/r/contents/perf/bench/data.js?ref=gh-pages') f=small ;;
+  'repos/o/r/contents/perf/bench-bigger/data.js?ref=gh-pages') f=big ;;
+  *) exit 2 ;;
+esac
+cat "$ANSWERS/$f"
+[ ! -e "$ANSWERS/$f.err" ] || { cat "$ANSWERS/$f.err" >&2; exit 1; }
+""")
+    setFilePermissions(dir / "bin" / "gh", {fpUserRead, fpUserWrite, fpUserExec})
+    let env = newStringTable(modeCaseSensitive)
+    for k, v in envPairs(): env[k] = v
+    env["PATH"] = dir / "bin" & PathSep & getEnv("PATH")
+    env["ANSWERS"] = dir
+    env["GITHUB_REPOSITORY"] = "o/r"
+    env["GITHUB_OUTPUT"] = dir / "output"
+    env.del "GITHUB_STEP_SUMMARY"
+    proc history(names: varargs[string]): string =
+      result = "window.BENCHMARK_DATA = {\n  \"entries\": {\n"
+      for name in names:
+        result.add "    \"" & name & "\": [\n      {\"commit\": " &
+          "{\"message\": \"about HTTP 404 and " & bigName & "\"}}\n    ],\n"
+    proc outcome(small, big: string; smallErr = "", bigErr = ""): string =
+      ## The check's two outputs, or "failed" if it fails and writes none.
+      for (name, text, err) in [("small", small, smallErr), ("big", big, bigErr)]:
+        writeFile(dir / name, text)
+        removeFile(dir / name & ".err")
+        if err.len > 0: writeFile(dir / name & ".err", err & "\n")
+      writeFile(dir / "output", "")
+      # As in test_m24_bench_full: `bash` by its full path from PATH, and the
+      # script by a relative one.
+      let p = startProcess(bash, workingDir = repoRoot,
+                           args = ["scripts/bench-baseline-status.sh"],
+                           env = env, options = {poStdErrToStdOut})
+      defer: p.close()
+      checkpoint p.outputStream.readAll()
+      let code = p.waitForExit()
+      let wrote = readFile(dir / "output").splitWhitespace().join(" ")
+      if code == 0: wrote
+      elif wrote.len == 0: "failed"
+      else: "failed after writing " & wrote
+    const notFound = "gh: Not Found (HTTP 404)"
+    let small = history(smallName)
+    let big = history(smallName, bigName)
+    check outcome(small, big) == "smaller=true bigger=true"
+    # Published before the channel had its own name.
+    check outcome(small, small) == "smaller=true bigger=false"
+    check outcome("{}", big, smallErr = notFound) == "smaller=false bigger=true"
+    check outcome(small, "{}", bigErr = notFound) == "smaller=true bigger=false"
+    check outcome(small, "", bigErr = "gh: Server Error (HTTP 500)") == "failed"
+    # A download that breaks off: the part that came holds both texts.
+    check outcome(small, big, bigErr = "unexpected EOF") == "failed"
+    check outcome(small, big, smallErr = "unexpected EOF") == "failed"
 
   test "test_no_job_creates_gh_pages":
     for job in jobs.values:

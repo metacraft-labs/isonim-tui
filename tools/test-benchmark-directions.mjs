@@ -55,7 +55,9 @@ test('duplicate descriptors refused and legacy bridge is explicit', () => {
 });
 
 const suite = 'isonim-tui Performance (Linux)';
-const fixture = callback => {
+const biggerSuite = 'isonim-tui Performance (Linux), bigger is better';
+// `earlier` changes the history that is published before the new records.
+const fixture = (callback, earlier = () => {}) => {
   const owned = fs.mkdtempSync(path.join(os.tmpdir(), 'tui-benchmark-contract-'));
   const repo = path.join(owned, 'repo'); fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], {encoding:'utf8'}).trim();
@@ -71,17 +73,19 @@ const fixture = callback => {
   try {
     git('init');
     const datasets = {};
-    for (const [channel, tool, benches] of [
-      ['perf/bench','customSmallerIsBetter',channels.smaller],
-      ['perf/bench-bigger','customBiggerIsBetter',channels.bigger],
+    for (const [channel, name, tool, benches] of [
+      ['perf/bench',suite,'customSmallerIsBetter',channels.smaller],
+      ['perf/bench-bigger',biggerSuite,'customBiggerIsBetter',channels.bigger],
     ]) {
-      datasets[channel] = {entries:{[suite]:[{commit:{id:source},tool,benches:copy(benches)}]}};
+      datasets[channel] = {entries:{[name]:[{commit:{id:source},tool,benches:copy(benches)}]}};
+      earlier(datasets[channel].entries, name);
       write(channel, datasets[channel]);
     }
     fs.writeFileSync(path.join(repo, 'README.md'), 'Owned contract fixture, not a reference baseline.\n');
     commit('Fixture previous history'); const parent = git('rev-parse', 'HEAD');
-    for (const channel of Object.keys(datasets)) {
-      datasets[channel].entries[suite].push(copy(datasets[channel].entries[suite][0]));
+    for (const [channel, name] of [['perf/bench',suite],['perf/bench-bigger',biggerSuite]]) {
+      const entries = datasets[channel].entries;
+      entries[name] = [...(entries[name] ?? []), copy(Object.values(entries)[0][0])];
       write(channel, datasets[channel]);
     }
     commit('Fixture next channel records');
@@ -94,11 +98,28 @@ const fixture = callback => {
 test('publication verifier preserves complete genuine tuples and historical records', () => fixture(f => {
   assert.deepEqual(verifyPublication(f.repo, source, f.parent, f.small, f.big).counts, [17,4]);
 }));
+test('publication verifier reads a published history of several MiB', () => fixture(f => {
+  assert(fs.statSync(path.join(f.repo, 'perf/bench/data.js')).size > 3 * 1024 * 1024);
+  assert.deepEqual(verifyPublication(f.repo, source, f.parent, f.small, f.big).counts, [17,4]);
+}, (entries, name) => {
+  const one = JSON.stringify(entries[name][0]).length;
+  while (entries[name].length * one < 3.5 * 1024 * 1024) entries[name].push(copy(entries[name][0]));
+}));
+test('publication verifier keeps a history published under another name', () => fixture(f => {
+  assert.deepEqual(Object.keys(f.datasets['perf/bench-bigger'].entries), [suite, biggerSuite]);
+  assert.deepEqual(verifyPublication(f.repo, source, f.parent, f.small, f.big).counts, [17,4]);
+  f.datasets['perf/bench-bigger'].entries[suite].pop();
+  f.write('perf/bench-bigger', f.datasets['perf/bench-bigger']); f.commit('Wrong lost history');
+  assert.throws(() => verifyPublication(f.repo, source, f.parent, f.small, f.big), /history/);
+}, (entries, name) => {
+  if (name === biggerSuite) { entries[suite] = entries[name]; delete entries[name]; }
+}));
 for (const [name, mutate, diagnostic] of [
   ['wrong data source', f => {}, undefined],
   ['non-channel mutation', f => { fs.appendFileSync(path.join(f.repo,'README.md'),'unexpected\n'); f.commit('Wrong outside channel'); }, /non-channel/],
   ['measured tuple corruption', f => { f.datasets['perf/bench'].entries[suite].at(-1).benches[0].value += 1; f.write('perf/bench',f.datasets['perf/bench']); f.commit('Wrong measured tuple'); }, undefined],
   ['history loss', f => { f.datasets['perf/bench'].entries[suite].shift(); f.write('perf/bench',f.datasets['perf/bench']); f.commit('Wrong lost history'); }, /history|Expected/],
+  ['records of one channel under the name of the other', f => { const e = f.datasets['perf/bench-bigger'].entries; e[suite] = e[biggerSuite]; delete e[biggerSuite]; f.write('perf/bench-bigger',f.datasets['perf/bench-bigger']); f.commit('Wrong name'); }, undefined],
   ['unexpected suite', f => { f.datasets['perf/bench'].entries.unexpected = []; f.write('perf/bench',f.datasets['perf/bench']); f.commit('Wrong suite'); }, /unexpected suite/],
 ]) test(`publication verifier refuses ${name}`, () => fixture(f => {
   mutate(f);

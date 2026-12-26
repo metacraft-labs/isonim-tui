@@ -8,7 +8,8 @@ import { execFileSync } from 'node:child_process';
 
 export function verifyPublication(root, source, parent, smallFile, bigFile) {
 assert(root && /^[0-9a-f]{40}$/.test(source) && /^[0-9a-f]{40}$/.test(parent) && smallFile && bigFile);
-const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+// data.js grows with every publication; GitHub takes files up to 100 MiB.
+const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 101 * 1024 * 1024 });
 const prefix = 'window.BENCHMARK_DATA = ';
 function data(text) {
   assert(text.startsWith(prefix), 'actual action data prefix required');
@@ -18,10 +19,9 @@ const changed = git('diff', '--name-only', '-z', parent, 'HEAD').split('\0').fil
 assert(changed.length > 0);
 assert(changed.every(name => /^(perf\/bench|perf\/bench-bigger)\/(data\.js|index\.html)$/.test(name)), 'non-channel modification refused');
 assert.equal(git('status', '--porcelain').trim(), '');
-const suite = 'isonim-tui Performance (Linux)';
-for (const [channel, tool, count, measuredFile] of [
-  ['perf/bench', 'customSmallerIsBetter', 17, smallFile],
-  ['perf/bench-bigger', 'customBiggerIsBetter', 4, bigFile],
+for (const [channel, suite, tool, count, measuredFile] of [
+  ['perf/bench', 'isonim-tui Performance (Linux)', 'customSmallerIsBetter', 17, smallFile],
+  ['perf/bench-bigger', 'isonim-tui Performance (Linux), bigger is better', 'customBiggerIsBetter', 4, bigFile],
 ]) {
   const actual = data(fs.readFileSync(path.join(root, channel, 'data.js'), 'utf8'));
   const records = actual.entries[suite];
