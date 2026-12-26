@@ -47,7 +47,7 @@ jobs:
     # Worst pass: 16m48s (linux-x64), 7m49s (linux-arm64), 7m17s (macOS garm), 6m52s (m3) -> 60.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
@@ -56,7 +56,7 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just lint
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lint-logs-${{ join(matrix.runner, '-') }}
           path: test-logs/
@@ -87,7 +87,7 @@ jobs:
     # -> 150, macOS 64m42s (m3) -> 130.
     timeout-minutes: ${{ matrix.runner[1] == 'macos' && 130 || (matrix.runner[2] == 'arm64' && 150 || 480) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
@@ -96,7 +96,7 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just test-matrix
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-logs-${{ join(matrix.runner, '-') }}
           path: test-logs/
@@ -118,7 +118,7 @@ jobs:
     # Worst pass: 23m05s (linux-x64), 8m25s (m3), 6m14s (macOS garm), 6m31s (linux-arm64) -> 60.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
@@ -127,7 +127,7 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just test-real-terminal
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: real-terminal-logs-${{ join(matrix.runner, '-') }}
           path: test-logs/
@@ -151,7 +151,7 @@ jobs:
     # 31.7 min, 20 of them in setup, is the overloaded-host case noted on `charter-matrix`.)
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
@@ -160,7 +160,7 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just test-cross-emulator
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cross-emulator-logs-${{ join(matrix.runner, '-') }}
           path: test-logs/
@@ -193,7 +193,7 @@ jobs:
     # problem, and no budget here is sized to it.
     timeout-minutes: ${{ matrix.runner[1] == 'macos' && 120 || (matrix.runner[2] == 'arm64' && 90 || 360) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
@@ -202,7 +202,7 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just _matrix ${{ matrix.mm }} ${{ matrix.mode }} ${{ matrix.threads }}
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: charter-${{ matrix.mm }}-${{ matrix.mode }}-${{ matrix.threads }}-${{ join(matrix.runner, '-') }}-logs
           path: test-logs/
@@ -258,7 +258,7 @@ jobs:
       matrix:
         kind: [asan, ubsan, lsan]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
@@ -267,7 +267,7 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just test-${{ matrix.kind }}
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sanitizer-${{ matrix.kind }}-logs
           path: test-logs/
@@ -288,7 +288,7 @@ jobs:
     # (m3) -> 130.
     timeout-minutes: 130
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
@@ -297,7 +297,7 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just test-matrix
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-test-logs
           path: test-logs/
@@ -323,7 +323,7 @@ jobs:
     # Worst pass: 13m08s (linux-x64, checking every test since 51b0b0e), 8m36s (macOS) -> 30.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
@@ -332,7 +332,7 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just check-windows-cross
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: check-windows-cross-logs-${{ join(matrix.runner, '-') }}
           path: test-logs/
@@ -365,7 +365,7 @@ jobs:
       # makes `dev-exec` run a command inside the dev env that repro.nim's
       # `uses:` declares (nim and the C compiler among it). The images
       # provide `bash` (PortableGit), which the Justfile's recipes run under.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (reprobuild flavor, as ci-reprobuild.yml)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
@@ -373,14 +373,14 @@ jobs:
           sibling-strategy: repro-lock
       # `just` the way the CI workflow standard installs it on every leg,
       # pinned to the version the Linux dev shell carries.
-      - uses: extractions/setup-just@v4
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
           just-version: '1.49.0'
       - name: Run Windows test lane
         run: dev-exec just test-windows
         shell: bash
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-test-logs-${{ join(matrix.runner, '-') }}
           path: test-logs/
@@ -403,7 +403,7 @@ jobs:
     # b5e896e is the overloaded run and is not sized to.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:

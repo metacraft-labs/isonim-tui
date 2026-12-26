@@ -68,7 +68,7 @@ jobs:
     steps:
       # Same sibling provisioning as `benchmark-isolated` below; see the
       # comment there.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
@@ -89,7 +89,7 @@ jobs:
 
       - name: Upload report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: benchmark-thresholds-report
           path: bench-results/
@@ -125,7 +125,7 @@ jobs:
           printf 'BASELINE_DATA_SOURCE_SHA=%s\n' "$REQUESTED_SHA" >> "$GITHUB_ENV"
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ env.BASELINE_DATA_SOURCE_SHA || github.sha }}
 
@@ -457,7 +457,7 @@ jobs:
 
       - name: Upload flamegraphs on regression
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: benchmark-flamegraphs
           path: bench-results/flamegraph-*.svg
@@ -465,7 +465,7 @@ jobs:
 
       - name: Upload report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: benchmark-report
           path: bench-results/
