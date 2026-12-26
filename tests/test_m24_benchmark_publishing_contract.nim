@@ -23,7 +23,9 @@
 ##     pushes, pull requests for the other; and every job runs for a pull
 ##     request only from a branch of this repository;
 ##   * one job publishes both channels to gh-pages, for the dev branch or an
-##     explicit baseline request, and only if the measuring job passed;
+##     explicit baseline request, and only if the measuring job passed; it
+##     verifies the result before it pushes, and no step up to the push has a
+##     condition of its own or may fail unnoticed;
 ##   * no job creates gh-pages (an orphan branch made on a shared runner is
 ##     how an unmeasured baseline would start);
 ##   * every other job that runs the suite gates on the hard thresholds and
@@ -56,8 +58,20 @@ let workflowPath = repoRoot / ".github" / "workflows" / "benchmark.yml"
 let verifierPath = repoRoot / "tools" / "verify-benchmark-publication.mjs"
 const isolatedRunsOn = "[linux, x64, benchmark-isolated]"
 const measurement = "name: benchmark-measurement\n"
-const sameRepository =
-  "github.event.pull_request.head.repo.full_name == github.repository"
+const
+  sameRepository =
+    "github.event.pull_request.head.repo.full_name == github.repository"
+  # Each job's whole condition is one of these; a longer or a wider one is
+  # a fault.
+  measureWhen = "github.event_name != 'pull_request' || " & sameRepository
+  compareWhen = "!cancelled() && github.event_name == 'pull_request' && " &
+    sameRepository & " && " &
+    "needs.benchmark-isolated.outputs.measured == 'true' && " &
+    "(needs.benchmark-isolated.outputs.baseline-smaller == 'true' || " &
+    "needs.benchmark-isolated.outputs.baseline-bigger == 'true')"
+  publishWhen = "(" & measureWhen & ") && (github.ref == 'refs/heads/dev' " &
+    "|| (github.event_name == 'workflow_dispatch' && " &
+    "inputs.bootstrap-dev-baseline))"
 
 type Job = object
   name: string
@@ -105,6 +119,25 @@ proc condition(job: Job): string =
     if line != ">-" and line.len > 0:
       result.add (if result.len > 0: " " else: "") & line
 
+proc unguardedProblems(job: Job): seq[string] =
+  ## In a job that pushes, every step up to the push runs only if all steps
+  ## before it passed, and the verifier is one of them. So none of them has
+  ## a condition of its own, no step of the job may fail unnoticed, and what
+  ## follows the push is clean-up.
+  if "continue-on-error" in job.body:
+    result.add job.name & ": a step may fail unnoticed"
+  let steps = job.body.find("\nsteps:\n")
+  let verify = job.body.find("JSON.stringify(verifyPublication(\n")
+  let push = job.body.find("push origin")
+  if steps < 0 or verify < steps or push < verify:
+    result.add job.name & ": does not verify before it pushes"
+    return
+  if job.body.count("push origin") != 1:
+    result.add job.name & ": pushes more than once"
+  for line in job.body[steps ..< push].splitLines():
+    if line.startsWith("if:") or line.startsWith("- if:"):
+      result.add job.name & ": a step before the push has a condition: " & line
+
 proc withoutBlankLines(text: string): string =
   for line in text.splitLines():
     if line.strip().len > 0: result.add line.strip() & "\n"
@@ -123,15 +156,12 @@ proc publishProblems(jobs: OrderedTable[string, Job]): seq[string] =
   if measuring.len != 1:
     return result & @["not exactly one job on the isolated runner"]
   for job in jobs.values:
-    # The condition must be there as a conjunct of its own, not merely named.
-    const notAPullRequest =
-      "github.event_name != 'pull_request' || " & sameRepository
-    let cond = job.condition
-    if cond != notAPullRequest and
-        not cond.startsWith("(" & notAPullRequest & ") && ") and
-        not cond.startsWith("!cancelled() && github.event_name == " &
-          "'pull_request' && " & sameRepository & " && "):
-      result.add job.name & ": no same-repository condition: " & cond
+    let wanted =
+      if not job.publishes: measureWhen
+      elif "push origin" in job.body: publishWhen
+      else: compareWhen
+    if job.condition != wanted:
+      result.add job.name & ": runs on another condition: " & job.condition
     if not job.publishes:
       if ": write\n" in job.body:
         result.add job.name & ": measures and may write"
@@ -149,12 +179,9 @@ proc publishProblems(jobs: OrderedTable[string, Job]): seq[string] =
     if job.body.count(": write\n") != 1 or grant notin job.body:
       result.add job.name & ": not exactly the one write permission it needs"
     if pushes:
-      # Without a status function GitHub requires the needed job's success.
-      for status in ["always()", "failure()", "cancelled()"]:
-        if status in job.condition:
-          result.add job.name & ": publishes whatever became of the measurement"
-      if "JSON.stringify(verifyPublication(\n" notin job.body:
-        result.add job.name & ": never calls the verifier"
+      # `publishWhen` names no status function, so GitHub also requires the
+      # success of the measuring job.
+      result.add job.unguardedProblems
     for foreign in ["actions/checkout", "setup-dev-env", "dev-exec", "just ",
                     "nix ", "scripts/", "git show", "git clone", "uses: ./",
                     "node "]:
@@ -206,6 +233,24 @@ suite "M24: benchmark publishing contract":
        "    runs-on: [self-hosted, linux, x64]\n"),
       ("github.event.pull_request.head.repo.full_name == github.repository &&\n",
        "true &&\n"),
+      ("inputs.bootstrap-dev-baseline))\n    #",
+       "inputs.bootstrap-dev-baseline)) || github.event_name == 'push'\n    #"),
+      ("inputs.bootstrap-dev-baseline))\n    #",
+       "inputs.bootstrap-dev-baseline) || true)\n    #"),
+      ("baseline-bigger == 'true')\n    needs:",
+       "baseline-bigger == 'true') || github.event_name == 'push'\n    needs:"),
+      ("      - name: Verify the combined publication\n",
+       "      - name: Verify the combined publication\n        if: false\n"),
+      ("      - name: Verify the combined publication\n",
+       "      - if: github.event_name == 'push'\n        name: Verify\n"),
+      ("      - name: Verify the combined publication\n",
+       "      - name: Verify\n        continue-on-error: true\n"),
+      ("      - name: Publish once without retries\n",
+       "      - name: Publish once\n        if: always()\n"),
+      ("      - name: Publish once without retries\n",
+       "      - name: Publish once\n        if: ${{ !cancelled() }}\n"),
+      ("    name: benchmark baseline (isonim-tui, dev)\n",
+       "    name: benchmark baseline\n    continue-on-error: true\n"),
     ]:
       checkpoint original & " -> " & fault
       check original in workflow
