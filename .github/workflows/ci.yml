@@ -32,6 +32,7 @@ concurrency:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Lint (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false
@@ -84,6 +85,7 @@ jobs:
   # commands take a RunQuota lease through the Justfile's `{{rq}}` prefix
   # where the runner has RunQuota.
   test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test (orc/release+debug+danger/threads:on + HMR) (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false
@@ -129,6 +131,7 @@ jobs:
           retention-days: 30
 
   test-real-terminal:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test (real terminal — M29) (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false
@@ -173,6 +176,7 @@ jobs:
           retention-days: 30
 
   cross-emulator:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test (cross-emulator — M29 follow-up) (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false
@@ -219,6 +223,7 @@ jobs:
           retention-days: 30
 
   charter-matrix:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Charter (${{ matrix.mm }}/${{ matrix.mode }}/threads:${{ matrix.threads }}) (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false
@@ -306,6 +311,7 @@ jobs:
   #
   # Leak detection is gated by `lsan` and memory errors by `asan` below.
   sanitizers:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Sanitizer (${{ matrix.kind }})
     # Linux-only (clang sanitizers); mapped to the Linux AMD64 Nix class.
     runs-on: [self-hosted, linux, x64]
@@ -354,6 +360,7 @@ jobs:
   # The same `just test-matrix` as the `test` job, and kept for the same
   # reason: until the `CI (reprobuild)` lane passes on macOS.
   test-macos:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test (macOS)
     runs-on: [self-hosted, macos, arm64]
     # A hung job must not hold a scarce runner for GitHub's 6-hour default. Each budget is the
@@ -399,6 +406,7 @@ jobs:
   # Windows-side regressions early without waiting on the (slower)
   # Windows runner. Mirrors nim-termctl's check-windows-cross lane.
   check-windows-cross:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Check (Windows cross from Linux) (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false
@@ -443,6 +451,7 @@ jobs:
           retention-days: 30
 
   test-windows:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test (Windows) (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false
@@ -499,6 +508,7 @@ jobs:
           retention-days: 30
 
   nix-build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: nix build (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false

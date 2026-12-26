@@ -54,6 +54,7 @@ permissions:
 
 jobs:
   benchmark-gate:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # Shared runner: thresholds only. No baseline, no comparison, no push,
     # and no write permission to make one possible.
     runs-on: [self-hosted, linux, x64]
@@ -104,6 +105,7 @@ jobs:
           retention-days: 30
 
   benchmark-isolated:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # The only job that stores or publishes results. `benchmark-isolated` is
     # carried only by the CPU-isolated, single-tenant Linux benchmark runner;
     # the macOS benchmark runner carries `benchmark` but not this label.
