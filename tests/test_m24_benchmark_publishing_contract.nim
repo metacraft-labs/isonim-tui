@@ -24,12 +24,16 @@
 ##     request only from a branch of this repository;
 ##   * one job publishes both channels to gh-pages, for the dev branch or an
 ##     explicit baseline request, and only if the measuring job passed; it
-##     verifies the result before it pushes, and no step up to the push has a
-##     condition of its own or may fail unnoticed;
+##     verifies the result before it pushes, changes nothing after that, and
+##     no step up to the push has a condition of its own;
+##   * the workflow starts only for a push, a pull request or by hand, and
+##     no job or step of it may fail unnoticed;
 ##   * no job creates gh-pages (an orphan branch made on a shared runner is
 ##     how an unmeasured baseline would start);
 ##   * every other job that runs the suite gates on the hard thresholds and
 ##     holds no write permission;
+##   * the isolated job's threshold gate always runs and decides the job, so
+##     no baseline is published after a missed threshold;
 ##   * only the isolated job passes `--isolated` to the threshold gate, so
 ##     the wall-clock targets that only that runner measures faithfully
 ##     (`IsolatedThresholds` in benchmarks/check_thresholds.nim) fail only
@@ -103,40 +107,98 @@ proc parseJobs(text: string): OrderedTable[string, Job] =
     if not stripped.startsWith("#"):
       result[current].body.add stripped & "\n"
 
+proc yamlKey(line: string): string =
+  ## The key a line sets, however it is spaced or quoted; "" for none.
+  var text = line.strip()
+  if text.startsWith("-"): text = text[1 .. ^1].strip()
+  let colon = text.find(':')
+  if colon > 0: text[0 ..< colon].strip().strip(chars = {'"', '\''}) else: ""
+
+proc isKey(line: string): bool =
+  ## Does the line set a key that is one plain word?
+  let key = line.yamlKey
+  key.len > 0 and key.allCharsInSet({'a'..'z', '0'..'9', '-'})
+
+proc steps(job: Job): seq[string] =
+  ## The job's steps, each with the line of its dash first.
+  let start = job.body.find("\nsteps:\n")
+  if start < 0: return
+  for line in job.body[start + "\nsteps:\n".len .. ^1].splitLines():
+    if line.startsWith("-") and line.isKey: result.add ""
+    if result.len > 0: result[^1].add line & "\n"
+
+proc conditions(step: string): seq[string] =
+  for line in step.splitLines():
+    if line.yamlKey == "if": result.add line[line.find(':') + 1 .. ^1].strip()
+
+proc triggers(text: string): seq[string] =
+  ## The events of the workflow's `on:` block.
+  var inside = false
+  for line in text.splitLines():
+    if line.len > 0 and line[0] notin {' ', '#'}: inside = line == "on:"
+    elif inside and line.startsWith("  ") and not line.startsWith("   ") and
+        not line.strip().startsWith("#"):
+      result.add line.yamlKey
+
 proc publishes(job: Job): bool =
   ## Any of these makes a job a producer of stored or published results.
   for marker in ["gh-pages", "github-action-benchmark", "git push",
-                 " push origin", "auto-push: true", "comment-always"]:
+                 " push ", "auto-push: true", "comment-always"]:
     if marker in job.body: return true
 
 proc condition(job: Job): string =
   ## The job's own `if:` on one line; the steps' conditions come later.
-  let start = job.body.find("if: ")
-  let stop = job.body.find("\nruns-on: ")
-  if start < 0 or stop < start: return ""
-  for line in job.body[start + "if: ".len .. stop].splitLines():
-    if line.startsWith("needs: "): break
-    if line != ">-" and line.len > 0:
-      result.add (if result.len > 0: " " else: "") & line
+  let stop = job.body.find("\nsteps:\n")
+  if stop < 0: return ""
+  var inside = false
+  for line in job.body[0 ..< stop].splitLines():
+    if line.yamlKey == "if":
+      inside = true
+      let value = line[line.find(':') + 1 .. ^1].strip()
+      if value notin [">-", ">"]: result.add value
+    elif inside and line.isKey: return
+    elif inside: result.add (if result.len > 0: " " else: "") & line
 
 proc unguardedProblems(job: Job): seq[string] =
   ## In a job that pushes, every step up to the push runs only if all steps
   ## before it passed, and the verifier is one of them. So none of them has
-  ## a condition of its own, no step of the job may fail unnoticed, and what
-  ## follows the push is clean-up.
-  if "continue-on-error" in job.body:
-    result.add job.name & ": a step may fail unnoticed"
-  let steps = job.body.find("\nsteps:\n")
-  let verify = job.body.find("JSON.stringify(verifyPublication(\n")
-  let push = job.body.find("push origin")
-  if steps < 0 or verify < steps or push < verify:
+  ## a condition of its own, and what follows the push is clean-up. Nothing
+  ## between the verifier and the push changes what is pushed.
+  const
+    # Right after the end of the function, so nothing decides whether it runs.
+    call = "\n}\nconsole.log(JSON.stringify(verifyPublication(\n"
+    unchanged = """test -z "$(git -C "$smaller" status --porcelain)""" & "\""
+    pushed = "git -C \"$smaller\" push origin gh-pages:gh-pages"
+  let verify = job.body.find(call)
+  let push = job.body.find("\n" & pushed & "\n")
+  if verify < 0 or push < verify:
     result.add job.name & ": does not verify before it pushes"
     return
-  if job.body.count("push origin") != 1:
+  if job.body.count(" push ") + job.body.count(" push\n") != 1:
     result.add job.name & ": pushes more than once"
-  for line in job.body[steps ..< push].splitLines():
-    if line.startsWith("if:") or line.startsWith("- if:"):
-      result.add job.name & ": a step before the push has a condition: " & line
+  for line in job.body[verify .. push].splitLines():
+    if "git " in line and line != unchanged:
+      result.add job.name & ": works on what was verified: " & line
+  for step in job.steps:
+    for condition in step.conditions:
+      result.add job.name & ": a step up to the push has a condition: " &
+        condition
+    if pushed in step: break
+
+proc thresholdProblems(job: Job): seq[string] =
+  ## The isolated job publishes only after its thresholds: that step runs
+  ## whatever happened before, and its command is the last one of it.
+  const gate = "dev-exec bash scripts/check-hard-thresholds.sh --isolated \\\n" &
+    "bench-results/benchmark_results.json\n"
+  var gates = 0
+  for step in job.steps:
+    if "check-hard-thresholds.sh" notin step: continue
+    inc gates
+    if step.conditions != @["always()"]:
+      result.add job.name & ": the threshold gate does not always run"
+    if not step.strip().endsWith(gate.strip()) or "set -euo pipefail\n" notin step:
+      result.add job.name & ": the threshold gate does not decide the job"
+  if gates != 1: result.add job.name & ": not exactly one threshold gate"
 
 proc withoutBlankLines(text: string): string =
   for line in text.splitLines():
@@ -153,12 +215,15 @@ proc publishProblems(jobs: OrderedTable[string, Job]): seq[string] =
       measurement in job.body
     if uploads != (job.runsOn == isolatedRunsOn):
       result.add job.name & ": only the isolated job hands on a measurement"
+    if "continue-on-error" in job.body:
+      result.add job.name & ": a job or a step of it may fail unnoticed"
   if measuring.len != 1:
     return result & @["not exactly one job on the isolated runner"]
+  result.add jobs[measuring[0]].thresholdProblems
   for job in jobs.values:
     let wanted =
       if not job.publishes: measureWhen
-      elif "push origin" in job.body: publishWhen
+      elif " push " in job.body: publishWhen
       else: compareWhen
     if job.condition != wanted:
       result.add job.name & ": runs on another condition: " & job.condition
@@ -169,12 +234,13 @@ proc publishProblems(jobs: OrderedTable[string, Job]): seq[string] =
         result.add job.name & ": does not limit itself to reading"
       continue
     inc publishers
-    if "needs: " & measuring[0] & "\n" notin job.body:
+    if "\nneeds: " & measuring[0] & "\n" notin job.body and
+        "\nneeds: [" & measuring[0] & "]\n" notin job.body:
       result.add job.name & ": publishes without the isolated job"
     if job.body.count("uses: actions/download-artifact@") != 1 or
         job.body.count(measurement) != 1:
       result.add job.name & ": takes its numbers from elsewhere"
-    let pushes = "push origin" in job.body
+    let pushes = " push " in job.body
     let grant = if pushes: "\ncontents: write\n" else: "\npull-requests: write\n"
     if job.body.count(": write\n") != 1 or grant notin job.body:
       result.add job.name & ": not exactly the one write permission it needs"
@@ -202,6 +268,7 @@ suite "M24: benchmark publishing contract":
     let problems = publishProblems(jobs)
     checkpoint problems.join("; ")
     check problems.len == 0
+    check workflow.triggers == @["push", "pull_request", "workflow_dispatch"]
     # The workflow itself grants nothing beyond reading.
     check "\npermissions:\n  contents: read\n\njobs:\n" in workflow
 
@@ -251,10 +318,71 @@ suite "M24: benchmark publishing contract":
        "      - name: Publish once\n        if: ${{ !cancelled() }}\n"),
       ("    name: benchmark baseline (isonim-tui, dev)\n",
        "    name: benchmark baseline\n    continue-on-error: true\n"),
+      ("      - name: Publish once without retries\n",
+       "      - name: Publish once\n        \"if\": always()\n"),
+      ("      - name: Publish once without retries\n",
+       "      - name: Publish once\n        if : always()\n"),
+      ("      - name: Publish once without retries\n",
+       "      -  if: always()\n         name: Publish once\n"),
+      ("            console.log(JSON.stringify(verifyPublication(",
+       "            // console.log(JSON.stringify(verifyPublication("),
+      ("            console.log(JSON.stringify(verifyPublication(",
+       "            if (false)\n            console.log(JSON.stringify(verifyPublication("),
+      ("            console.log(JSON.stringify(verifyPublication(",
+       "            try { console.log(JSON.stringify(verifyPublication("),
+      ("      - name: Verify the combined publication\n",
+       "      - run: git -C benchmark-data-smaller push https://example.org/x gh-pages\n" &
+         "      - name: Verify the combined publication\n"),
+      ("          git -C \"$smaller\" push origin",
+       "          git -C \"$smaller\" commit --amend --no-edit\n" &
+         "          git -C \"$smaller\" push origin"),
+      ("      - name: Hard-threshold gate\n        if: always()\n",
+       "      - name: Hard-threshold gate\n        if: false\n"),
+      ("      - name: Hard-threshold gate\n        if: always()\n",
+       "      - name: Hard-threshold gate\n"),
+      ("      - name: Hard-threshold gate\n        if: always()\n",
+       "      - name: Hard-threshold gate\n        if: always()\n" &
+         "        continue-on-error: true\n"),
+      ("            bench-results/benchmark_results.json\n\n      # `benchmark-publish`",
+       "            bench-results/benchmark_results.json || true\n\n      # `benchmark-publish`"),
+      ("    name: benchmark (isonim-tui, Linux)\n",
+       "    name: benchmark (isonim-tui, Linux)\n    continue-on-error: true\n"),
+      ("      github.event.pull_request.head.repo.full_name == github.repository &&\n",
+       "      github.event.pull_request.head.repo.full_name == github.repository &&\n" &
+         "      startsWith(github.event.pull_request.title, 'bench: ') &&\n"),
+      ("      - name: Prove a current dev source and a fresh publication parent\n",
+       "      - timeout-minutes: 5\n        if: github.event_name == 'push'\n"),
+      ("      - name: Verify the combined publication\n",
+       "      - run: |\n          cd benchmark-data-smaller\n          git push\n" &
+         "      - name: Verify the combined publication\n"),
     ]:
       checkpoint original & " -> " & fault
       check original in workflow
       check publishProblems(parseJobs(workflow.replace(original, fault))).len > 0
+
+  test "test_a_harmless_edit_is_no_fault":
+    for (original, edit) in [
+      ("    needs: benchmark-isolated\n", "    needs: [benchmark-isolated]\n"),
+      ("    name: benchmark comparison (isonim-tui, pull request)\n", ""),
+      ("    if: >-\n      !cancelled()", "    if: >\n      !cancelled()"),
+      ("    needs: benchmark-isolated\n    # Measures nothing",
+       "    name: another\n    needs: benchmark-isolated\n    # Measures nothing"),
+      ("      - name: Publish once without retries\n", "      - name: Push\n"),
+      ("      - name: Remove all owned baseline-clone credentials\n",
+       "      - name: Say so\n        if: failure()\n        run: echo failed\n" &
+         "      - name: Remove all owned baseline-clone credentials\n"),
+    ]:
+      checkpoint original & " -> " & edit
+      check original in workflow
+      let problems = publishProblems(parseJobs(workflow.replace(original, edit)))
+      checkpoint problems.join("; ")
+      check problems.len == 0
+
+  test "test_another_trigger_is_found":
+    for trigger in ["pull_request_target:", "workflow_run:", "schedule:"]:
+      let more = workflow.replace("  workflow_dispatch:\n",
+        "  " & trigger & "\n  workflow_dispatch:\n")
+      check more.triggers.len == 4
 
   test "test_publication_verifier_is_the_tested_tool":
     # From the function's header to its closing brace in the first column.
@@ -271,7 +399,7 @@ suite "M24: benchmark publishing contract":
   test "test_one_job_publishes_both_channels":
     var found = 0
     for job in jobs.values:
-      if "push origin" notin job.body: continue
+      if " push " notin job.body: continue
       inc found
       check "gh-pages-branch: gh-pages" in job.body
       check "github.ref == 'refs/heads/dev' ||" in job.body
