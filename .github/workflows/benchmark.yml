@@ -66,23 +66,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Same token and sibling provisioning as `benchmark-isolated` below;
-      # see the comments there.
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ vars.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
+      # Same sibling provisioning as `benchmark-isolated` below; see the
+      # comment there.
       - uses: actions/checkout@v5
 
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
 
@@ -120,32 +111,10 @@ jobs:
     timeout-minutes: 45
     name: benchmark (isonim-tui, Linux)
     steps:
-      # `just bench` compiles the benchmark binaries against the same sibling
-      # repositories every other lane needs (`src-paths` in the Justfile, plus
-      # the tree-sitter grammars the M19 highlighter `{.compile.}`s). A bare
-      # `actions/checkout` put none of them on disk, so this job could only ever
-      # have measured a build that did not compile -- exactly the defect
-      # `ci.yml` was fixed for. Provision siblings the same single approved way:
-      # `setup-dev-env` resolves `.github/sibling-repos` against the per-commit
-      # workspace lock.
-      #
-      # The manifest repository holding the locks is private, so
-      # `secrets.GITHUB_TOKEN` cannot read it. Mint an installation token from
-      # the org's CI Token Provider app. The app id is an ORG VARIABLE and only
-      # the private key is a secret -- `secrets.CI_TOKEN_PROVIDER_APP_ID` does
-      # not exist and expands to the empty string.
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ vars.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       - name: Validate explicit dev-source baseline request
         if: github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REQUESTED_SHA: ${{ inputs.baseline-source-sha }}
         run: |
           set -euo pipefail
@@ -160,11 +129,18 @@ jobs:
         with:
           ref: ${{ env.BASELINE_DATA_SOURCE_SHA || github.sha }}
 
+      # `just bench` compiles the benchmark binaries against the same sibling
+      # repositories every other lane needs (`src-paths` in the Justfile, plus
+      # the tree-sitter grammars the M19 highlighter `{.compile.}`s). A bare
+      # `actions/checkout` put none of them on disk, so this job could only ever
+      # have measured a build that did not compile -- exactly the defect
+      # `ci.yml` was fixed for. Provision siblings the same single approved way:
+      # `setup-dev-env` resolves `.github/sibling-repos` against this commit's
+      # own `repro.lock`.
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
 
@@ -234,16 +210,14 @@ jobs:
         id: baseline
         if: github.event_name == 'pull_request'
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/bench-baseline-status.sh
 
       # GIT_CONFIG_COUNT=0 on the steps whose git brings its own credential.
-      # setup-dev-env exports an org-scoped Authorization header to the whole
-      # job through GIT_CONFIG_KEY_0 / GIT_CONFIG_VALUE_0 (by design: every
-      # git process in the job can reach the org's private repos). This
-      # action authenticates its gh-pages fetch itself, so git sent two
-      # Authorization headers and GitHub refused the request ("Duplicate
-      # header: Authorization", HTTP 400). These steps use only their own.
+      # This action authenticates its gh-pages fetch itself, and GitHub
+      # refuses a request with two Authorization headers ("Duplicate header:
+      # Authorization", HTTP 400). The setting keeps any git configuration
+      # exported to the whole job out of these steps.
       #
       # PRE_COMMIT_ALLOW_NO_CONFIG=1 on the two PR comparisons. Without a
       # `gh-repository` the action switches THIS checkout to gh-pages and
@@ -331,7 +305,7 @@ jobs:
       - name: Prove eligible dev measurement and fresh publication parent
         if: success() && (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline))
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           data_source="$(git rev-parse HEAD)"
@@ -406,7 +380,7 @@ jobs:
       - name: Combine both genuine channels and publish once without retries
         if: success() && (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.bootstrap-dev-baseline))
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # The clones' origin carries the action's own credential; see the
           # note above the PR comparison.
           GIT_CONFIG_COUNT: "0"
