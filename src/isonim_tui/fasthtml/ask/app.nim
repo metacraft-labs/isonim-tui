@@ -71,7 +71,7 @@ proc defaultOptions*(): AppOptions =
   let stateHome = getEnv("XDG_STATE_HOME", getHomeDir() / ".local" / "state")
   let (_, gmode) = parseGraphicsMode(getEnv("FASTHTML_ASK_GRAPHICS", "auto"))
   AppOptions(dir: getEnv("FASTHTML_ASK_DIR", stateHome / "fasthtml-ask"),
-             host: "0.0.0.0", port: 0, undoWindowSecs: 15,
+             host: "127.0.0.1", port: 0, undoWindowSecs: 15,
              onAnswerTimeoutSecs: 60, graphics: gmode)
 
 proc cellPixels(): (int, int) =
@@ -146,11 +146,27 @@ proc pollOnce(ms: int) =
     # No handle is registered (cannot happen while the server listens).
     sleep(ms)
 
+proc plainHttpWarning*(host: string): string =
+  ## What a start on `--host host` warns of; "" for a loopback address.
+  if isLoopback(host): return ""
+  "warning: listening on " & (if host.len > 0: host else: "every address") &
+    " over plain HTTP: whoever can read the network traffic sees the questions, the answers and the" &
+    " token. Without --host only this machine is served; reach it through an HTTPS or SSH tunnel."
+
+proc publicHostNote*(publicHost, host: string): string =
+  ## What a start warns of when the URL names a host that `--host` does not
+  ## serve; "" otherwise.
+  if publicHost.len == 0 or isLoopback(publicHost) or not isLoopback(host): return ""
+  "warning: the URL names " & publicHost & ", but only this machine is served (" & host &
+    "): it works through a tunnel to this port, or with --host."
+
 proc runApp*(opts: AppOptions) =
   ## Run until Ctrl+Q / a quit signal. Raises `AppError` for bad options
   ## and `OSError` when the server cannot bind.
   if opts.noToken and not isLoopback(opts.host):
     raise newException(AppError, "--no-token needs a loopback --host (127.0.0.1)")
+  let warning = plainHttpWarning(opts.host) & publicHostNote(opts.publicHost, opts.host)
+  if warning.len > 0: stderr.writeLine "fasthtml-ask: " & warning
   createDir(opts.dir)
   let store = initStore(opts.dir)
   let runner = if opts.onAnswerCmd.strip.len > 0:
@@ -216,6 +232,7 @@ proc runApp*(opts: AppOptions) =
   else:
     gfx = graphicsFor(opts.graphics)
   let view = newAskTui(h, core, url, opts.dir, gfx, opts.caps)
+  view.message = warning            # the terminal surface covers stderr
   var lastPaint = 0.0
   var dirty = true
   try:

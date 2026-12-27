@@ -6,6 +6,16 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask` listens on `127.0.0.1` by default. `--host` with any other
+  address prints a warning that the traffic is plain HTTP, and a
+  `--public-host` that the address does not serve prints one too.
+- `fasthtml-ask`: opening the printed URL sets a cookie and redirects to `/`,
+  so the token is not in the address bar or in later requests;
+  `fasthtml-ask client` sends it in a header. A question's page has a key of
+  its own that opens that question's files only, a page with its own script
+  runs in an origin of its own, and a `POST` that relies on the cookie or on
+  `--no-token` must be `application/json`. `/t/<token>/api/…` keeps working; a program that
+  fetches the printed URL itself must keep cookies.
 - `fasthtml-ask`: a question whose priority rises after it was shown counts as
   not yet seen, in the terminal and in every browser tab, so **Next** goes to
   it before any lower one.

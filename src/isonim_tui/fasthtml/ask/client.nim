@@ -156,9 +156,24 @@ proc baseUrl(u: string): string =
 # HTTP
 # ----------------------------------------------------------------------------
 
+proc splitToken*(url: string): tuple[url, token: string] =
+  ## `http://host/t/<token>/<rest>` as `http://host/<rest>` and the token,
+  ## which goes in a header; any other URL as it is, with no token.
+  result.url = url
+  let host = url.find("://")
+  if host < 0: return
+  let path = url.find('/', host + 3)
+  if path < 0 or not url.continuesWith("/t/", path): return
+  let stop = url.find('/', path + 3)
+  if stop < 0: return (url[0 .. path], url[path + 3 .. ^1])
+  (url[0 ..< path] & url[stop .. ^1], url[path + 3 ..< stop])
+
 proc sendRequest(client: AsyncHttpClient; url: string; meth: HttpMethod; body: JsonNode): Future[HttpResult] {.async.} =
-  let r = await client.request(url, httpMethod = meth, body = (if body != nil: $body else: ""),
-                               headers = newHttpHeaders({"Content-Type": "application/json"}))
+  let to = splitToken(url)
+  let headers = newHttpHeaders({"Content-Type": "application/json"})
+  if to.token.len > 0: headers["Authorization"] = "Bearer " & to.token
+  let r = await client.request(to.url, httpMethod = meth, body = (if body != nil: $body else: ""),
+                               headers = headers)
   let b = await r.body
   return HttpResult(code: r.code.int, body: b)
 
@@ -517,12 +532,14 @@ proc readSse(c: AskClient; sock: AsyncSocket) {.async.} =
   ## The app's event stream: each `event: state` (and countdown `tick`)
   ## payload is queued for `pump` (nothing is applied from inside the
   ## dispatcher).
-  let u = parseUri(c.url)
+  let to = splitToken(c.url)
+  let u = parseUri(to.url)
   let port = if u.port.len > 0: Port(parseInt(u.port)) else: Port(80)
   await sock.connect(u.hostname, port)
   let path = (if u.path.len > 0: u.path else: "/") & "api/events"
   await sock.send("GET " & path & " HTTP/1.1\r\nHost: " & u.hostname & ":" & $port.int &
-                  "\r\nAccept: text/event-stream\r\nCache-Control: no-store\r\n\r\n")
+                  "\r\nAccept: text/event-stream\r\nCache-Control: no-store\r\n" &
+                  (if to.token.len > 0: "Authorization: Bearer " & to.token & "\r\n" else: "") & "\r\n")
   let status = await sock.recvLine(maxLength = 4096)
   if " 200 " notin status & " ":
     raise newException(IOError, "event stream refused: " & status.strip)

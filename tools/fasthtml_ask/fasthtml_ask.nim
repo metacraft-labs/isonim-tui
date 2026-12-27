@@ -45,7 +45,9 @@ Usage:
 Options for serve:
   --dir DIR                 state directory (default $FASTHTML_ASK_DIR, else
                             $XDG_STATE_HOME/fasthtml-ask)
-  --host ADDR               address to bind (default 0.0.0.0)
+  --host ADDR               address to bind (default 127.0.0.1, this machine
+                            only); any other address is served over plain
+                            HTTP, with a warning
   --port N                  port (default 0: any free port)
   --public-host NAME        host name printed in the URL
   --no-token                no URL token (loopback --host only)

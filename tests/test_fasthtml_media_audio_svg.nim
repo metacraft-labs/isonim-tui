@@ -255,7 +255,8 @@ suite "FHA-AREQ24: the web surface (server.nim)":
     core.rescan()
     let srv = newAskServer(core, "127.0.0.1", 0, "tok")
     asyncCheck srv.serve()
-    let base = "http://127.0.0.1:" & $srv.port.int & "/t/tok/"
+    let origin = "http://127.0.0.1:" & $srv.port.int
+    let base = origin & "/t/tok/"
   teardown:
     srv.close()
     for _ in 0 ..< 5: (try: poll(10) except ValueError: discard)
@@ -268,7 +269,7 @@ suite "FHA-AREQ24: the web surface (server.nim)":
       check r.code == 200
       check r.headers["content-type"] == mime
       check r.headers["accept-ranges"] == "bytes"
-    let pg = call(base & "q/q-media/")
+    let pg = call(origin & srv.pageBase("q-media"))
     check pg.code == 200
     let csp = $pg.headers["content-security-policy"]
     check "media-src 'self' blob: data:;" in csp
@@ -304,8 +305,9 @@ suite "FHA-AREQ24: the web surface (server.nim)":
     check scripted != nil and plain != nil
     let pq = core.find("q-script")
     check pq.portable and pq.scripted
-    let csp = $call(base & "q/q-script/").headers["content-security-policy"]
+    let csp = $call(origin & srv.pageBase("q-script")).headers["content-security-policy"]
     check "script-src 'self' 'unsafe-inline'" in csp
+    check csp.endsWith("; sandbox allow-scripts")
     let one = parseJson(call(base & "api/questions/q-script").body)
     check one["portable"].getBool and one["scripted"].getBool
     check not parseJson(call(base & "api/questions/q-media").body)["scripted"].getBool

@@ -569,8 +569,8 @@ suite "HTTP: the tab's filter":
     let c = newAsyncHttpClient(maxRedirects = 0)
     defer: c.close()
     let r = waitFor c.request(base & "/t/tok-tags?q=" & Q1 & "&filter=tag%3Ax", httpMethod = HttpGet)
-    check r.code.int == 301
-    check r.headers.getOrDefault("location").toString == "/t/tok-tags/?q=" & Q1 & "&filter=tag%3Ax"
+    check r.code.int == 303
+    check r.headers.getOrDefault("location").toString == "/?q=" & Q1 & "&filter=tag%3Ax"
 
 # ----------------------------------------------------------------------------
 # The terminal

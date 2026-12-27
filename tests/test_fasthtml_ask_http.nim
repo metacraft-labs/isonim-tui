@@ -15,10 +15,19 @@
 ##   check fails.
 ## vacuity_guard: the held answer file is checked absent before expiry
 ##   and present after it, on the same path.
+## falsifying_mutation: answer `/t/<token>/` with the shell — "the printed
+##   URL is exchanged for a cookie" fails.
+## falsifying_mutation: compare the page key with nothing — "a page's key
+##   opens that question only" fails.
+## falsifying_mutation: drop the content-type check in `handle` — "a POST
+##   another site can send is refused" fails.
+## falsifying_mutation: redirect `/q/<name>` without the id check — "a
+##   redirect goes to a question id only" fails.
+## negative_control: the same POSTs as `application/json` are accepted.
 
 import std/[unittest, asyncdispatch, asyncnet, httpclient, json, os, strutils, net, options, sequtils]
 import isonim_tui
-import isonim_tui/fasthtml/ask/[store, core, notify, server, tui]
+import isonim_tui/fasthtml/ask/[store, core, notify, server, tui, app]
 import ./fasthtml_ask_fixtures
 
 type Fixture = object
@@ -51,12 +60,28 @@ type Resp = object
   body: string
   headers: HttpHeaders
 
-proc call(url: string; meth = HttpGet; body = ""): Resp =
+proc call(url: string; meth = HttpGet; body = ""; cookie = ""; bearer = "";
+          ctype = "application/json"; host = ""): Resp =
   let c = newAsyncHttpClient(maxRedirects = 0)
   defer: c.close()
-  let r = waitFor c.request(url, httpMethod = meth, body = body,
-                            headers = newHttpHeaders({"Content-Type": "application/json"}))
+  let headers = newHttpHeaders({"Content-Type": ctype})
+  if cookie.len > 0: headers["Cookie"] = cookie
+  if bearer.len > 0: headers["Authorization"] = "Bearer " & bearer
+  if host.len > 0: headers["Host"] = host
+  let r = waitFor c.request(url, httpMethod = meth, body = body, headers = headers)
   Resp(code: r.code.int, body: waitFor r.body, headers: r.headers)
+
+proc cookie(f: Fixture): string =
+  ## What a browser sends back after it opened the printed URL.
+  let r = call(f.server.baseUrl)
+  check r.code == 303
+  r.headers.getOrDefault("set-cookie").toString.split(';')[0]
+
+proc page(f: Fixture; id: string): Resp =
+  ## The page of question `id`, as a browser with the cookie reaches it.
+  let to = call(f.base & "/q/" & id & "/", cookie = f.cookie)
+  check to.code == 302
+  call(f.base & to.headers.getOrDefault("location").toString)
 
 proc settle(f: Fixture) =
   ## Let the core commit and the hooks finish, running the loop meanwhile.
@@ -83,8 +108,8 @@ suite "FastHTML Ask: the web surface":
     check call(f.base & "/?t=nope").code == 403
     let redirect = call(f.base & "/?t=secret-token")
     check redirect.code == 303
-    check redirect.headers["location"] == "/t/secret-token/"
-    let shell = call(f.base & "/t/secret-token/")
+    check redirect.headers["location"] == "/"
+    let shell = call(f.base & "/", cookie = f.cookie)
     check shell.code == 200
     check "FastHTML Ask" in shell.body
     check f.server.baseUrl.endsWith(":" & $f.server.port.int & "/t/secret-token/")
@@ -93,7 +118,7 @@ suite "FastHTML Ask: the web surface":
     let f = start("pages")
     defer: f.stop()
     let t = f.base & "/t/secret-token"
-    let page = call(t & "/q/q-001/")
+    let page = f.page("q-001")
     check page.code == 200
     check "Retry budget" in page.body
     let csp: string = page.headers["content-security-policy"]
@@ -206,7 +231,149 @@ suite "FastHTML Ask: the web surface":
     f.clock.advance(1)
     f.core.rescanIfDue()
     check parseJson(call(t & "/api/state").body)["total"].getInt == 3
-    check call(t & "/q/q-003/").code == 200
+    check f.page("q-003").code == 200
+
+  test "the printed URL is exchanged for a cookie, and the token is in no later URL":
+    let f = start("exchange")
+    defer: f.stop()
+    let r = call(f.server.baseUrl & "?q=q-002&filter=a%20b")
+    check r.code == 303
+    check r.headers["location"] == "/?q=q-002&filter=a%20b"
+    let set: string = r.headers["set-cookie"]
+    check "HttpOnly" in set
+    check "SameSite=Lax" in set
+    check "secret-token" notin set
+    check set.startsWith(f.server.cookieName & "=")
+    check "secret-token" notin f.server.cookieName
+    let cookie = f.cookie
+    # Several cookies of the name: one that fits is enough.
+    let name = f.server.cookieName
+    check call(f.base & "/api/state", cookie = name & "=bad; " & cookie).code == 200
+    check call(f.base & "/api/state", cookie = name & "=bad; " & name & "=worse").code == 401
+    let shell = call(f.base & "/?q=q-002", cookie = cookie)
+    check shell.code == 200
+    check shell.headers.hasKey("set-cookie")        # renewed
+    check "secret-token" notin shell.body
+    let state = call(f.base & "/api/state", cookie = "other=1; " & cookie)
+    check state.code == 200
+    check "secret-token" notin state.body
+    let link = call(f.base & "/question/q-002", cookie = cookie)
+    check link.code == 302
+    check link.headers["location"] == "/?q=q-002"
+    # Not the cookie: refused, and none is set.
+    for bad in ["", "fasthtml_ask_1=x", cookie & "0", cookie[0 .. ^2],
+                cookie.split('=')[0] & "=secret-token"]:
+      checkpoint(bad)
+      let no = call(f.base & "/api/state", cookie = bad)
+      check no.code == 401
+      check not no.headers.hasKey("set-cookie")
+    check not call(f.base & "/t/wrong/").headers.hasKey("set-cookie")
+
+  test "a program sends the token in a header":
+    let f = start("bearer")
+    defer: f.stop()
+    check call(f.base & "/api/state", bearer = "secret-token").code == 200
+    check call(f.base & "/q/q-001/", bearer = "secret-token").code == 200
+    check call(f.base & "/api/state", bearer = "secret-tokem").code == 403
+    check call(f.base & "/api/state", bearer = "secret-token", cookie = "x=y").code == 200
+    # A proxy's own `Authorization` leaves the cookie in charge.
+    let c = newAsyncHttpClient(maxRedirects = 0)
+    defer: c.close()
+    let r = waitFor c.request(f.base & "/api/state", headers = newHttpHeaders({
+      "Authorization": "Basic eDp5", "Cookie": f.cookie}))
+    check r.code.int == 200
+
+  test "a page's key opens that question only, and a scripted page is sandboxed":
+    let f = start("page-key")
+    defer: f.stop()
+    let one = f.server.pageBase("q-001")
+    let two = f.server.pageBase("q-002")
+    check "secret-token" notin one
+    check one != two
+    check call(f.base & one).code == 200
+    check call(f.base & two & "assets/chart.svg").code == 200
+    let key = one.split('/')[2]
+    check call(f.base & "/p/" & key & "/q/q-002/").code == 403
+    # The kit by the page's `../../api/v1/`.
+    check call(f.base & "/p/" & key & "/api/v1/feedback-client.js").code == 200
+    check call(f.base & "/p/" & key & "/api/v1/state").code == 404
+    check call(f.base & "/p/" & key & "/api/state").code == 404
+    check call(f.base & "/p/" & key & "/q/q-001/../../../../api/state").code in [403, 404]
+    check call(f.base & "/p/" & key & "/q/q-001/..%2fq-002%2findex.html").code == 404
+    check call(f.base & "/p//q/q-001/").code == 403
+    check call(f.base & one, HttpPost, "{}").code == 404
+    check call(f.base & "/api/state", bearer = key).code == 403
+    # The printed URL of a page goes there too.
+    let to = call(f.base & "/t/secret-token/q/q-001/")
+    check to.code == 302
+    check to.headers["location"] == one
+    let own: string = call(f.base & one).headers["content-security-policy"]
+    check "sandbox" notin own                  # portable: the shell reads its fields
+    check "sandbox allow-scripts" in questionCsp(portable = true, scripted = true)
+    check "sandbox allow-scripts" in questionCsp(portable = false)
+    check "allow-same-origin" notin questionCsp(portable = false)
+    writeFile(f.dir / "queue" / "q-001" / "more.html", "<p>more")
+    let more: string = call(f.base & one & "more.html").headers["content-security-policy"]
+    check more.endsWith("; sandbox allow-scripts")
+
+  test "a redirect goes to a question id only":
+    let f = start("redirect-id")
+    defer: f.stop()
+    let cookie = f.cookie
+    check call(f.base & "/q/q-001", cookie = cookie).headers["location"] == "q-001/"
+    for bad in ["%0d%0aX-Added:%20yes", "%5C%5Cexample.org", "..", "a%20b"]:
+      checkpoint(bad)
+      let r = call(f.base & "/q/" & bad, cookie = cookie)
+      check r.code == 404
+      check not r.headers.hasKey("location")
+      check not r.headers.hasKey("x-added")
+
+  test "a POST another site can send is refused":
+    let f = start("cross-site")
+    defer: f.stop()
+    let cookie = f.cookie
+    let body = $(%*{"id": "q-002"})
+    for ctype in ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"]:
+      checkpoint(ctype)
+      check call(f.base & "/api/select", HttpPost, body, cookie = cookie, ctype = ctype).code == 415
+    check f.core.current == "q-001"
+    check call(f.base & "/api/select", HttpPost, body, cookie = cookie,
+               ctype = "application/json; charset=utf-8").code == 200
+    check f.core.current == "q-002"
+    let g = start("cross-site-open", token = "")
+    defer: g.stop()
+    check call(g.base & "/api/select", HttpPost, body, ctype = "text/plain").code == 415
+    check g.core.current == "q-001"
+    check call(g.base & "/api/select", HttpPost, body).code == 200
+
+  test "without a token only loopback host names are served":
+    let f = start("rebinding", token = "")
+    defer: f.stop()
+    let port = ":" & $f.server.port.int
+    for host in ["localhost", "127.0.0.1", "127.1.2.3", "[::1]"]:
+      checkpoint(host)
+      check call(f.base & "/api/state", host = host & port).code == 200
+    for host in ["example.org", "127.example.org", "127.0.0.1.example.org", "localhost.example.org"]:
+      checkpoint(host)
+      check call(f.base & "/api/state", host = host & port).code == 403
+
+  test "the default address is loopback; a wider one is warned of":
+    check defaultOptions().host == "127.0.0.1"
+    let f = start("default-host")
+    defer: f.stop()
+    let s = newAskServer(f.core, token = "x")
+    check s.bindHost == "127.0.0.1"
+    s.close()
+    for host in ["127.0.0.1", "127.0.0.2", "localhost", "::1"]:
+      checkpoint(host)
+      check plainHttpWarning(host) == ""
+    for host in ["0.0.0.0", "::", "", "192.168.1.5", "myhost", "127.example.org"]:
+      checkpoint(host)
+      check "plain HTTP" in plainHttpWarning(host)
+    check "myhost" in publicHostNote("myhost", "127.0.0.1")
+    check publicHostNote("myhost", "0.0.0.0") == ""
+    check publicHostNote("", "127.0.0.1") == ""
+    check publicHostNote("localhost", "127.0.0.1") == ""
 
   test "--no-token serves at / as well":
     let f = start("notoken", token = "")
@@ -256,7 +423,7 @@ suite "FastHTML Ask: the web surface":
     let server = newAskServer(core, "127.0.0.1", 0, "tok")
     asyncCheck server.serve()
     defer: server.close()
-    let page = call("http://127.0.0.1:" & $server.port.int & "/t/tok/q/q-link/")
+    let page = call("http://127.0.0.1:" & $server.port.int & server.pageBase("q-link"))
     check page.code == 200
     check "TOP-SECRET" notin page.body
     check not core.find("q-link").portable
@@ -270,7 +437,7 @@ suite "FastHTML Ask: the web surface":
     writeFile(qdir / "pages" / "main.html", "<p>in pages</p>")
     writeFile(qdir / "pages" / "style.txt", "relative")
     f.core.rescan()
-    let t = f.base & "/t/secret-token/q/q-sub/"
+    let t = f.base & f.server.pageBase("q-sub")
     let r = call(t)
     check r.code == 302
     check r.headers["location"] == "pages/main.html"

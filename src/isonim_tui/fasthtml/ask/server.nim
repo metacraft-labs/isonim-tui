@@ -5,13 +5,27 @@
 ## `poll` and the server's handlers run inside it, so they read and change
 ## the one `AskCore` without locks.
 ##
-## Every route except the static kit is under `/t/<token>/` (the token is
-## in the path, not a cookie, so a question page's relative `assets/` URLs
-## carry it). A request without a token gets 401, a wrong one 403.
+## Every route except the static kit needs the token. The printed URL
+## `/t/<token>/` hands it over: opening it sets a cookie (HttpOnly,
+## SameSite=Lax, derived from the token) and redirects to `/`, so the
+## token stays out of the address bar and of every later request. A
+## program sends `Authorization: Bearer <token>`; `/t/<token>/api/…` works
+## too. A request without a token gets 401, a wrong one 403.
+##
+## A question's page is under `/p/<key>/q/<id>/`, where `<key>` is derived
+## from the token and opens that question's own files only: a sandboxed
+## page sends no cookie, and its relative `assets/` URLs carry the key.
+## A page that runs its own script is sandboxed by its CSP as well, so it
+## never acts with the cookie, not even when opened outside the shell.
+##
+## A POST that relies on the cookie, or on no token at all, must be
+## `application/json`: another site's page cannot send that without a CORS
+## preflight, which is never granted.
+##
 ## Live updates are Server-Sent Events
 ## (https://html.spec.whatwg.org/multipage/server-sent-events.html):
-## `GET /t/<token>/api/events` streams `event: state` whenever the core's
-## `version` changes.
+## `GET /api/events` streams `event: state` whenever the core's `version`
+## changes.
 ##
 ## **Question URLs and tabs** (spec §5.1, §5.2, §8 Tabs): `?q=<id>` names
 ## a browser tab's question and `/question/<id>` redirects to it. A tab
@@ -22,8 +36,9 @@
 import std/[asyncdispatch, asynchttpserver, asyncnet, json, os, strutils, uri,
             mimetypes, sysrand, options, nativesockets, tables, posix, sets]
 
-import ../portable
+import ../portable, ../sha256
 import ./core, ./question, ./lookup, ./tags
+from std/net import isIpAddress, parseIpAddress, IpAddressFamily
 from ./store import containedFile, isValidId
 
 const
@@ -34,6 +49,7 @@ const
   MaxBodyBytes = 1024 * 1024
   MaxServedFileBytes = 32 * 1024 * 1024
   KeepAliveSecs = 15.0
+  CookieMaxAgeSecs = 30 * 24 * 3600   ## renewed whenever the shell is opened
 
 type
   SseClient = ref object
@@ -74,7 +90,30 @@ proc constantTimeEq(a, b: string): bool =
   acc == 0
 
 proc isLoopback*(host: string): bool =
-  host in ["127.0.0.1", "::1", "localhost"] or host.startsWith("127.")
+  ## `localhost` or a loopback address; a name such as `127.example.org`
+  ## is neither.
+  if host == "localhost": return true
+  if not isIpAddress(host): return false
+  let ip = parseIpAddress(host)
+  case ip.family
+  of IpAddressFamily.IPv4: ip.address_v4[0] == 127
+  of IpAddressFamily.IPv6: host == "::1"
+
+proc derived(s: AskServer; purpose: string): string =
+  ## A value only a holder of the token can compute, and from which the
+  ## token cannot be found; the same after a restart with the same token.
+  sha256Hex(s.token & ":" & sha256Hex(s.token & ":" & purpose))
+
+proc cookieName*(s: AskServer): string =
+  ## One name per token: a browser keeps apps on several ports of a host
+  ## apart, and a restart on another port replaces the cookie.
+  "fasthtml_ask_" & s.derived("cookie name")[0 ..< 12]
+
+proc cookieValue*(s: AskServer): string = s.derived("cookie")
+
+proc pageBase*(s: AskServer; id: string): string =
+  ## Where the page of question `id` is served, with its key.
+  "/p/" & s.derived("page:" & id) & "/q/" & id & "/"
 
 proc baseUrl*(s: AskServer): string =
   ## The URL printed on the terminal's first row.
@@ -101,16 +140,20 @@ proc sendText(req: Request; code: HttpCode; text: string;
               ctype = "text/plain; charset=utf-8"): Future[void] =
   req.respond(code, text, securityHeaders({"Content-Type": ctype}))
 
+const SandboxCsp = "; sandbox allow-scripts"
+
 proc questionCsp*(portable: bool; scripted = false): string =
   ## The CSP for question content: no form submissions, no base URL, fetches
   ## from the page's own origin only; audio and video from the question's
   ## directory or `data:` / `blob:` only (FHA-AREQ24); a portable page
   ## without script of its own may run only same-origin script (the kit's
-  ## client), a scripted or non-portable one its inline script too.
+  ## client), a scripted or non-portable one its inline script too, in an
+  ## origin of its own.
   "default-src 'self' 'unsafe-inline' data: blob: https:; connect-src 'self'; " &
     "media-src 'self' blob: data:; " &
     "frame-src 'self' https:; form-action 'none'; base-uri 'none'; " &
-    (if portable and not scripted: "script-src 'self'" else: "script-src 'self' 'unsafe-inline'")
+    (if portable and not scripted: "script-src 'self'"
+     else: "script-src 'self' 'unsafe-inline'" & SandboxCsp)
 
 const
   ## Media and SVG types, explicit so playback never depends on the host's
@@ -368,7 +411,8 @@ proc serveQuestion(s: AskServer; req: Request; id, rest: string) {.async.} =
   if getFileSize(path.get) > MaxServedFileBytes:
     await req.sendText(Http413, "file too large")
     return
-  await s.serveFile(req, path.get, csp)
+  # Any other document of the question gets an origin of its own.
+  await s.serveFile(req, path.get, if csp.endsWith(SandboxCsp): csp else: csp & SandboxCsp)
 
 # ----------------------------------------------------------------------------
 # API
@@ -635,9 +679,37 @@ proc navRoute(s: AskServer; req: Request; forward: bool) {.async.} =
   for k, v in s.tabNavJson(n): res[k] = v
   await req.sendJson(Http200, res)
 
+type Access = enum
+  acOpen       ## `--no-token`
+  acUrl        ## the token in the path
+  acHeader     ## `Authorization: Bearer <token>`
+  acCookie     ## the cookie the printed URL set
+
+proc hasCookie(req: Request; name, value: string): bool =
+  ## Whether a cookie `name` of the request has `value`; a browser may send
+  ## several of one name.
+  # `HttpHeaders` splits a value at its commas: join them back.
+  let all = seq[string](req.headers.getOrDefault("cookie")).join(",")
+  for part in all.split(';'):
+    let eq = part.find('=')
+    if eq > 0 and part[0 ..< eq].strip == name and
+       constantTimeEq(part[eq + 1 .. ^1].strip, value): return true
+
+proc bearerOf(req: Request): string =
+  ## The token of `Authorization: Bearer <token>`, or "".
+  let h = req.headers.getOrDefault("authorization").toString.strip
+  if h.toLowerAscii.startsWith("bearer "): h[7 .. ^1].strip else: ""
+
+proc withCookie(s: AskServer; headers: openArray[(string, string)]): HttpHeaders =
+  ## `headers` with the cookie that carries the access from now on.
+  result = securityHeaders(headers)
+  result["Set-Cookie"] = s.cookieName & "=" & s.cookieValue & "; Path=/; Max-Age=" &
+    $CookieMaxAgeSecs & "; HttpOnly; SameSite=Lax"
+
 proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
   {.cast(gcsafe).}:
     var path = decodeUrl(req.url.path, decodePlus = false)
+    var access = acOpen
     let meth = req.reqMethod
     # Static kit: no token (it holds no data).
     if path.startsWith("/api/v1/"):
@@ -675,23 +747,46 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
         for (k, v) in decodeQuery(req.url.query):
           if k == "t":
             if constantTimeEq(v, s.token):
-              await req.respond(Http303, "", securityHeaders({"Location": "/t/" & s.token & "/" & qSuffix}))
+              await req.respond(Http303, "", s.withCookie({"Location": "/" & qSuffix}))
             else:
               await req.sendText(Http403, "wrong token")
             return
-      if not path.startsWith("/t/"):
-        await req.sendText(Http401, "this URL needs the token printed by the app")
+      if path.startsWith("/p/"):
+        # `/p/<key>/q/<id>/<file>`: that question's files, nothing else.
+        let parts = path.split('/', maxsplit = 5)     # "", p, key, q, id, file
+        if parts.len == 6 and parts[3] == "api" and parts[4] == "v1" and meth == HttpGet and
+           kitFile(parts[5]).isSome:
+          # A page's `../../api/v1/<kit file>`.
+          let kit = kitFile(parts[5]).get
+          await req.sendText(Http200, kit[0], kit[1])
+        elif parts.len < 6 or parts[3] != "q" or meth != HttpGet:
+          await req.sendText(Http404, "not found")
+        elif not isValidId(parts[4]) or
+             not constantTimeEq(path[0 ..< path.len - parts[5].len], s.pageBase(parts[4])):
+          await req.sendText(Http403, "wrong key")
+        else:
+          await s.serveQuestion(req, parts[4], parts[5])
         return
-      let rest = path[3 .. ^1]
-      let slash = rest.find('/')
-      let tok = if slash < 0: rest else: rest[0 ..< slash]
-      if not constantTimeEq(tok, s.token):
-        await req.sendText(Http403, "wrong token")
+      let bearer = req.bearerOf
+      if path.startsWith("/t/"):
+        let rest = path[3 .. ^1]
+        let slash = rest.find('/')
+        let tok = if slash < 0: rest else: rest[0 ..< slash]
+        if not constantTimeEq(tok, s.token):
+          await req.sendText(Http403, "wrong token")
+          return
+        access = acUrl
+        path = if slash < 0: "/" else: rest[slash .. ^1]
+      elif bearer.len > 0:
+        if not constantTimeEq(bearer, s.token):
+          await req.sendText(Http403, "wrong token")
+          return
+        access = acHeader
+      elif req.hasCookie(s.cookieName, s.cookieValue):
+        access = acCookie
+      else:
+        await req.sendText(Http401, "open the URL printed by the app: it carries the token")
         return
-      if slash < 0:
-        await req.respond(Http301, "", securityHeaders({"Location": "/t/" & s.token & "/" & qSuffix}))
-        return
-      path = rest[slash .. ^1]
     else:
       # Without a token the server is reachable only on loopback, and a page
       # on another site could still reach it by rebinding its own host name
@@ -701,20 +796,29 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
       var hostName = hostHeader
       if hostName.startsWith("["): hostName = hostName[0 .. max(0, hostName.find(']'))]
       elif ':' in hostName: hostName = hostName[0 ..< hostName.rfind(':')]
-      if hostName notin ["127.0.0.1", "localhost", "[::1]"] and not hostName.startsWith("127."):
+      if not isLoopback(hostName.strip(chars = {'[', ']'})):
         await req.sendText(Http403, "without a token only loopback host names are served")
         return
     if s.token.len == 0 and path.startsWith("/t/"):
       let rest = path[3 .. ^1]
       let slash = rest.find('/')
       path = if slash < 0: "/" else: rest[slash .. ^1]
-    # Routes under the token.
-    if path == "/" and meth == HttpGet:
-      await req.respond(Http200, ShellHtml, securityHeaders({
+    if meth != HttpGet and access in {acOpen, acCookie}:
+      let ctype = req.headers.getOrDefault("content-type").toString.split(';')[0]
+      if cmpIgnoreCase(ctype.strip, "application/json") != 0:
+        await req.sendText(Http415, "the body must be sent as application/json")
+        return
+    # Routes behind the token.
+    if path == "/" and meth == HttpGet and access == acUrl:
+      await req.respond(Http303, "", s.withCookie({"Location": "/" & qSuffix}))
+    elif path == "/" and meth == HttpGet:
+      let headers = {
         "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; " &
           "style-src 'self' 'unsafe-inline'; frame-src 'self'; img-src 'self' data:; " &
-          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}))
+          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}
+      await req.respond(Http200, ShellHtml,
+                        if access == acCookie: s.withCookie(headers) else: securityHeaders(headers))
     elif path.startsWith("/api/v1/"):
       let kit = kitFile(path["/api/v1/".len .. ^1])
       if kit.isSome: await req.sendText(Http200, kit.get[0], kit.get[1])
@@ -726,9 +830,8 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
       if not isValidId(id):
         await req.sendText(Http404, "not a question id")
       else:
-        let base = if s.token.len > 0: "/t/" & s.token & "/" else: "/"
-        await req.respond(Http302, "", securityHeaders({
-          "Location": base & "?q=" & encodeUrl(id, usePlus = false)}))
+        let to = {"Location": "/?q=" & encodeUrl(id, usePlus = false)}
+        await req.respond(Http302, "", if access == acUrl: s.withCookie(to) else: securityHeaders(to))
     elif path == "/api/state" and meth == HttpGet:
       await req.sendJson(Http200, s.shellState)
     elif path == "/api/events" and meth == HttpGet:
@@ -766,14 +869,22 @@ proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
     elif path.startsWith("/q/") and meth == HttpGet:
       let rest = path[3 .. ^1]
       let slash = rest.find('/')
-      if slash < 0:
+      if slash < 0 and not isValidId(rest):
+        await req.sendText(Http404, "not a question id")
+      elif slash < 0:
         await req.respond(Http301, "", securityHeaders({"Location": rest & "/"}))
       else:
-        await s.serveQuestion(req, rest[0 ..< slash], rest[slash + 1 .. ^1])
+        let id = rest[0 ..< slash]
+        let file = rest[slash + 1 .. ^1]
+        if file.len == 0 and access in {acUrl, acCookie} and s.anyQuestion(id) != nil:
+          # A browser: to the page at its own key.
+          await req.respond(Http302, "", securityHeaders({"Location": s.pageBase(id)}))
+        else:
+          await s.serveQuestion(req, id, file)
     else:
       await req.sendText(Http404, "not found")
 
-proc newAskServer*(core: AskCore; host = "0.0.0.0"; port = 0; token = "";
+proc newAskServer*(core: AskCore; host = "127.0.0.1"; port = 0; token = "";
                    publicHost = ""; bindRetrySecs = 0.0): AskServer =
   ## Bind the server (the port is known once this returns). Raises
   ## `OSError` when the address cannot be bound. With a fixed `port`, a

@@ -21,7 +21,7 @@ fasthtml-ask --dir ~/.local/state/questions --on-answer-cmd notify-asker
 ```
 
 The first terminal row shows the URL to open in a browser, for example
-`http://myhost:41733/t/9f3c…/`, with the Prev / Next controls and the number
+`http://127.0.0.1:41733/t/9f3c…/`, with the Prev / Next controls and the number
 of pending questions. The second row is the question's title; the third
 names the session it comes from (see
 [Where a question comes from](#where-a-question-comes-from)). The question is
@@ -29,11 +29,18 @@ rendered below them.
 
 - `--dir DIR`: the state directory (default `$FASTHTML_ASK_DIR`, else
   `$XDG_STATE_HOME/fasthtml-ask`).
-- `--host ADDR`: the address to bind (default `0.0.0.0`).
+- `--host ADDR`: the address to bind (default `127.0.0.1`: this machine only).
+  Any other address, such as `0.0.0.0`, is served over plain HTTP, and the start
+  warns of it: whoever can read the network traffic sees the questions, the
+  answers and the token. To reach the app from another machine, keep the
+  default and use an HTTPS tunnel or `ssh -L`.
 - `--port N`: the port (default `0`: any free port; the URL shows it).
-- `--public-host NAME`: the host name printed in the URL.
+- `--public-host NAME`: the host name printed in the URL. With the default
+  `--host` such a URL works only through a tunnel to the port, and the start
+  says so.
 - `--no-token`: serve without the URL token; only with a loopback `--host`,
-  and only to requests addressed to a loopback host name.
+  and only to requests addressed to a loopback host name. A `POST` must then be
+  sent as `application/json`.
 - `--ephemeral-token`: a fresh URL token for this launch only. By default the
   token is kept in `DIR/.web-token`, so the URL stays the same across
   restarts (see [Restarting](#restarting)).
@@ -65,7 +72,8 @@ fasthtml-ask client aaaaaa
 ```
 
 shows one question in this terminal beside the running app, locked to it. It
-finds the app through `DIR/url` (or `--url`, the printed URL with its token)
+finds the app through `DIR/url` (or `--url`, the printed URL with its token,
+which it sends in a header)
 and never moves anything else: the app's own terminal and every browser tab
 keep their question. The question can be named by its id, its URL, or any part
 of its id that only it has (`aaaaaa`, case does not matter; see
@@ -833,17 +841,31 @@ form controls are isonim-tui widgets, stacked one under the other.
 
 ## The web surface
 
-Every URL except the static kit carries the token (kept across restarts) in its path
-(`/t/<token>/…`). A request without it gets 401 and one with a wrong token
-gets 403. The page shows Prev / Next and the question in an iframe. Held
-answers are counted beside the pending count (`· 1 sending`); see
-[Undo Send](#undo-send). Every change reaches the page over Server-Sent
-Events.
+Everything except the static kit needs the token (kept across restarts). The
+printed URL, `/t/<token>/`, hands it over: opening it sets a cookie and
+redirects to `/`, so the token is not in the address bar nor in any later
+request. The cookie is `HttpOnly` and `SameSite=Lax`, is derived from the token
+and lasts 30 days from the last time the page was opened. After that, or in
+another browser, open the printed URL again. A program sends
+`Authorization: Bearer <token>`, as `fasthtml-ask client` does; the routes below
+also work under `/t/<token>/`. A request without any of these gets 401 and one
+with a wrong token gets 403. A `POST` that relies on the cookie must be sent as
+`application/json` (else 415), which a page of another site cannot do.
+
+A question's page and its files are served under `/p/<key>/q/<id>/`, where the
+key opens that question's files only (with `--no-token`, under `/q/<id>/`). A page with its own script runs in an
+origin of its own, also when it is opened outside the shell: it cannot read the
+app's state or answer for you.
+
+The shell shows Prev / Next and the question in an iframe. Held answers are
+counted beside the pending count (`· 1 sending`); see [Undo Send](#undo-send).
+Every change reaches the page over Server-Sent Events.
 
 ### Question URLs and tabs
 
 `<URL>?q=<id>` (the printed URL plus `?q=`) opens the page on that question,
 and `<URL>question/<id>` redirects there, for links that cannot carry a query.
+Once the browser has the cookie, `http://<host>:<port>/?q=<id>` does too.
 Each browser tab keeps its own question: Prev, Next, Send, Cancel send,
 messages and the priority act on the question that tab shows, and the address
 bar and the tab's title follow it (`<title> — FastHTML Ask`). Nothing done in
@@ -874,7 +896,7 @@ server (six for HTTP/1.1), so the tabs of one browser share one live event
 stream: one tab holds it and passes every update to the others; when that tab
 closes another takes over. Open as many tabs as you like.
 
-| Route (under `/t/<token>/`) | Meaning |
+| Route | Meaning |
 | --- | --- |
 | `GET /` | The page with the queue; `?q=<id>` names this tab's question |
 | `GET /question/<id>` | 302 to `?q=<id>` |
@@ -882,7 +904,8 @@ closes another takes over. Open as many tabs as you like.
 | `GET /api/events` | Server-Sent Events: `state` when anything changed, `tick` (the held answers' countdown, under 1 KB) once a second while answers are held, `ping` every 15 s otherwise |
 | `GET /api/question/<id>` | The question in any state: `status` `pending`, `answered` (with `answered_at`, `surface`, `answered_by`, `answer` and `delivery`), `withdrawn` (with `withdrawn_at`, `withdrawn_note`), `triage`; 404 with `status` `not_found` |
 | `GET /api/question/<id>/files/<name>` | A referenced file of that question, whatever its state |
-| `GET /q/<id>/` and `/q/<id>/<file>` | A question's page and its files |
+| `GET /q/<id>/` and `/q/<id>/<file>` | A question's page and its files; with the cookie or the token in the path, `/q/<id>/` redirects to `/p/<key>/q/<id>/` |
+| `GET /p/<key>/q/<id>/<file>` | The same files, for the holder of that question's key |
 | `GET /q/<id>/files/<name>` | A referenced file, as nosniff plain text |
 | `GET /api/questions/<id>` | The question as `current` carries it; 404 with `status` `answered` (and `answered_at`), `withdrawn` or `unknown` when it is not pending |
 | `GET /api/questions/filter?filter=<query>` | The pending questions a filter matches, in queue order: `{"filter", "terms": [{"kind", "value"}], "ids", "count", "pending"}`; 400 for a filter over 1 KiB. Moves nothing |

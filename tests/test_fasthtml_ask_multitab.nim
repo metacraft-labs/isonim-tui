@@ -68,11 +68,11 @@ type Resp = object
   body: string
   headers: HttpHeaders
 
-proc call(url: string; meth = HttpGet; body = ""): Resp =
+proc call(url: string; meth = HttpGet; body = ""; cookie = ""): Resp =
   let c = newAsyncHttpClient(maxRedirects = 0)
   defer: c.close()
   let r = waitFor c.request(url, httpMethod = meth, body = body,
-                            headers = newHttpHeaders({"Content-Type": "application/json"}))
+                            headers = newHttpHeaders({"Content-Type": "application/json", "Cookie": cookie}))
   Resp(code: r.code.int, body: waitFor r.body, headers: r.headers)
 
 proc json(r: Resp): JsonNode = parseJson(r.body)
@@ -89,8 +89,9 @@ suite "FastHTML Ask: question URLs":
     defer: f.stop()
     let r = call(f.t & "/question/q-n1")
     check r.code == 302
-    check r.location == "/t/tok-123/?q=q-n1"
-    let shell = call(f.t & "/?q=q-n1")
+    check r.location == "/?q=q-n1"
+    check call(f.t & "/?q=q-n1").location == "/?q=q-n1"
+    let shell = call(f.base & "/?q=q-n1", cookie = f.server.cookieName & "=" & f.server.cookieValue)
     check shell.code == 200 and "<iframe id=\"frame\"" in shell.body
     check call(f.base & "/t/wrong/question/q-n1").code == 403
     check call(f.base & "/question/q-n1").code == 401
@@ -108,13 +109,13 @@ suite "FastHTML Ask: question URLs":
     defer: f.stop()
     let a = call(f.base & "/?t=tok-123&q=q-l1")
     check a.code == 303
-    check a.location == "/t/tok-123/?q=q-l1"
+    check a.location == "/?q=q-l1"
     let b = call(f.base & "/t/tok-123?q=q-l1")
-    check b.code == 301
-    check b.location == "/t/tok-123/?q=q-l1"
+    check b.code == 303
+    check b.location == "/?q=q-l1"
     # Without q they stay as they were (negative control).
-    check call(f.base & "/?t=tok-123").location == "/t/tok-123/"
-    check call(f.base & "/t/tok-123").location == "/t/tok-123/"
+    check call(f.base & "/?t=tok-123").location == "/"
+    check call(f.base & "/t/tok-123").location == "/"
     check call(f.base & "/?t=tok-123&q=a%2Fb").code == 404
     check call(f.base & "/?t=nope&q=q-l1").code == 403
 

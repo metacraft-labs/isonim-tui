@@ -43,6 +43,9 @@
 ##   of other questions — "a Send cancelled elsewhere" fails (the pane quits).
 ## falsifying_mutation: in `server.answer`, ignore `page_key` and `revision` — "a page
 ##   replaced under the operator" fails (the answer is written).
+## falsifying_mutation: in `client.sendRequest` or `client.readSse`, request
+##   the URL as given — "the token is sent in a header, never in the request
+##   line" fails.
 ## vacuity_guard: every "stays" check first asserts the action happened
 ##   (the answer is held on the app, the file is written, the banner is
 ##   drawn), and the pane's screen is checked to show the pending form
@@ -51,7 +54,7 @@
 ##   shell's body) still moves `current` off the question it sent, so the
 ##   flag is what keeps it.
 
-import std/[unittest, asyncdispatch, httpclient, json, os, strutils, sequtils, options]
+import std/[unittest, asyncdispatch, asynchttpserver, httpclient, json, os, strutils, sequtils, options]
 import isonim_tui/fasthtml/ask/[store, core, server, question, tui, client, lookup]
 import isonim_tui/testing/harness
 import isonim_tui/events
@@ -218,7 +221,7 @@ suite "GET /api/question/<id>: every state":
     let r = call(f.t & "api/question/" & C & "/files/plan.md")
     check r.code == 200
     check "line two of the plan" in r.body
-    check call(f.t & "q/" & C & "/").body.contains("Which rollout")
+    check call("http://127.0.0.1:" & $f.server.port.int & f.server.pageBase(C)).body.contains("Which rollout")
     check call(f.t & "q/" & C & "/files/plan.md").code == 200
     # Not listed, or a traversal: refused.
     check call(f.t & "api/question/" & C & "/files/request.json").code == 404
@@ -693,3 +696,48 @@ suite "fasthtml-ask client --among: next, previous, and on after a Send":
     check "Which new rollout" in s
     check "nothing was sent" in s
     check "(•) Blue-green" in s
+
+type Recorder = ref object
+  ## Stands in for the app, because the app itself does not keep the
+  ## requests: answers every request but the event stream's with the record
+  ## the app gave for the question.
+  http: AsyncHttpServer
+  record: string
+  seen: seq[tuple[path, query, auth: string]]
+
+proc serve(r: Recorder) {.async.} =
+  proc cb(req: asynchttpserver.Request) {.async, gcsafe.} =
+    {.cast(gcsafe).}:
+      r.seen.add (req.url.path, req.url.query, req.headers.getOrDefault("authorization").toString)
+      if req.url.path == "/api/events": await req.respond(Http503, "")
+      else: await req.respond(Http200, r.record)
+  while true:
+    if r.http.shouldAcceptRequest(): await r.http.acceptRequest(cb)
+    else: await sleepAsync(5)
+
+suite "fasthtml-ask client: the token":
+  test "splitToken takes the token out of the app's URL and leaves any other URL alone":
+    check splitToken("http://h:1/t/abc/") == ("http://h:1/", "abc")
+    check splitToken("http://h:1/t/abc") == ("http://h:1/", "abc")
+    check splitToken("http://[::1]:1/t/abc/api/state?q=1") == ("http://[::1]:1/api/state?q=1", "abc")
+    for u in ["", "http://h:1", "http://h:1/", "http://h:1/api/question/t/t/x", "h/t/abc/"]:
+      checkpoint(u)
+      check splitToken(u) == (u, "")
+
+  test "the token is sent in a header, never in the request line":
+    let f = start("header-token")
+    defer: f.stop()
+    let r = Recorder(http: newAsyncHttpServer(), record: call(f.t & "api/question/" & A).body)
+    r.http.listen(Port(0), "127.0.0.1")
+    asyncCheck r.serve()
+    writeFile(f.dir / "url", "http://127.0.0.1:" & $r.http.getPort.int & "/t/tok-777/\n")
+    let c = f.pane(A)
+    check f.waitScreen(c, "Which rollout")
+    f.settle(c)
+    c.close()
+    check r.seen.anyIt(it.path == "/api/question/" & A)
+    check r.seen.anyIt(it.path == "/api/events")
+    for q in r.seen:
+      checkpoint(q.path)
+      check "tok-777" notin q.path & "?" & q.query
+      check q.auth == "Bearer tok-777"
