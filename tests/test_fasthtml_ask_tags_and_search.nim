@@ -671,7 +671,7 @@ suite "terminal: tags, clicks and Ctrl+T":
 
   test "Ctrl+T: typed, Enter activates (a question outside M gives way); Esc clears":
     let (_, core, t) = tuiOn("tui-ctrl-t", Q5, cols = 120)
-    check "^K Go to · ^T filter" in t.screenText[^1]
+    check "^K find · ^T filter" in t.screenText[^1]
     t.handleEvent(keyEvent("t", {modCtrl}))
     t.paint()
     check "Filter tag/session:" in t.screenText[^2]

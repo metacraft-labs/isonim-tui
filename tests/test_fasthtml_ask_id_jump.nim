@@ -14,13 +14,13 @@
 ##    (`effective_priority` on pending ones only); 400 for an empty query and
 ##    for `../secret`; nothing moves and nothing is written.
 ## 3. The terminal (`AskTui`, headless harness): `Ctrl+K`, and `/` outside a
-##    text field, open the `Go to id:` prompt; a unique part jumps (a pending
+##    text field, open the `Find:` prompt; a unique part jumps (a pending
 ##    question becomes the current one, the one it replaces onto the visit
 ##    history; an answered, withdrawn or triage one is shown read-only with
 ##    its banner until Esc); a shared part lists the matches, `↓` / `↑` pick
 ##    and Enter goes; a click on a listed match goes; Esc cancels; a part
 ##    nothing has says "No question matches: …" and nothing moves; the key
-##    help advertises `^K Go to`.
+##    help advertises `^K find`.
 ## 4. `fasthtml-ask client <id-or-partial>` (`resolveClientId`, through the
 ##    app and offline): a unique part opens that question; a shared part
 ##    lists the candidates (the command exits 2); the pane then shows it.
@@ -46,7 +46,7 @@
 import std/[unittest, asyncdispatch, httpclient, json, options, os, strutils, sequtils, uri]
 import isonim_tui/events
 import isonim_tui/testing/harness
-import isonim_tui/fasthtml/ask/[store, core, server, tui, client, lookup, app]
+import isonim_tui/fasthtml/ask/[store, core, server, tui, client, lookup, app, tags]
 import ./fasthtml_ask_fixtures
 
 const
@@ -343,17 +343,17 @@ proc screen(t: AskTui): string = t.screenText.join("\n")
 proc promptRow(t: AskTui): string = t.screenText[t.h.rows - 2]
 
 suite "terminal: Ctrl+K / '/' Go to prompt":
-  test "the key help advertises ^K Go to":
+  test "the key help advertises ^K find":
     let (_, _, t) = tuiOn("idjump-tui-help")
     check "Cache budget" in t.screenText[1]
-    check "^K Go to" in t.screenText[t.h.rows - 1]
+    check "^K find" in t.screenText[t.h.rows - 1]
 
   test "Ctrl+K, a unique suffix, Enter: the pending question, the old one onto the history":
     let (_, core, t) = tuiOn("idjump-tui-unique")
     check "Cache budget" in t.screenText[1]
     t.key("k", {modCtrl})
     check t.goto.open
-    check t.promptRow.startsWith(" Go to id:")
+    check t.promptRow.startsWith(" Find:")
     t.typed("2230a1")
     check P1 in t.screen                 # listed live (6 characters)
     check "1 question" in t.promptRow
@@ -363,7 +363,7 @@ suite "terminal: Ctrl+K / '/' Go to prompt":
     check core.history[^1] == P2
     check "Deploy window" in t.screenText[1]
     check t.peek == ""
-    check not t.promptRow.startsWith(" Go to id:")
+    check not t.promptRow.startsWith(" Find:")
 
   test "'/' opens it outside a text field only":
     let (_, core, t) = tuiOn("idjump-tui-slash")
@@ -460,8 +460,41 @@ suite "terminal: Ctrl+K / '/' Go to prompt":
     t.key("k", {modCtrl})
     t.typed("../x")
     t.key("enter")
-    check "Not a question id: ../x" in t.promptRow
+    check "No question matches: ../x" in t.promptRow
     check core.current == P2
+
+  test "the same box finds by tag, session and title words, and Enter keeps them as the filter":
+    let dir = freshDir("idjump-tui-find")
+    fixture(dir)
+    for (id, title, tags, asker) in [("q-20261218T140000-111111", "Ship the beta", "release", "h:mgr-a"),
+                                     ("q-20261218T140100-222222", "Notes for the beta", "release", "h:mgr-b")]:
+      discard addQuestion(dir, id, title, createdAt = "2026-12-18T14:00:00Z",
+                          extra = %*{"tags": [tags], "asker": asker})
+    let core = newCoreOn(dir, newFakeClock())
+    let t = newAskTui(newTerminalTestHarness(110, 40), core, "http://example.test/t/abc/", dir)
+    t.paint()
+    proc find(text: string) =
+      t.key("k", {modCtrl})
+      t.typed(text)
+    find("#release")
+    check "Ship the beta" in t.screen and "Notes for the beta" in t.screen
+    check "2 questions" in t.promptRow
+    check "Index rebuild" notin t.screen
+    t.key("escape")
+    check core.current == P2 and not core.filter.active      # Esc: nothing changed
+    find("mgr-b")
+    check "1 question" in t.promptRow
+    t.key("enter")
+    check core.current == "q-20261218T140100-222222"
+    check not core.filter.active                             # one question: just shown
+    find("beta")
+    t.key("down")
+    let picked = t.goto.found.matches[1].id
+    t.key("enter")
+    check core.current == picked
+    check core.filter.query == "beta"
+    core.next()
+    check core.current != picked and core.filterIds(core.filter).contains(core.current)
 
 # ----------------------------------------------------------------------------
 # fasthtml-ask client

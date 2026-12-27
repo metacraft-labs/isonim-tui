@@ -317,8 +317,8 @@
   <span id="prio-why" class="muted" hidden></span>
   <button id="goto-toggle" type="button" class="chip" aria-controls="goto" aria-expanded="false"
     title="Go to a question by any part of its id">Go to</button>
-  <form id="goto" autocomplete="off" role="search" title="Go to a question: any part of its id (e.g. 2230a1), the whole id, or its URL">
-    <input id="goto-id" type="text" placeholder="Go to id (e.g. 2230a1)" aria-label="Go to question id"
+  <form id="goto" autocomplete="off" role="search" title="Find questions: part of an id (e.g. 2230a1) or a URL, a #tag, a session, or words of the title">
+    <input id="goto-id" type="text" placeholder="Find: id, #tag, session…" aria-label="Find a question by id, tag, session or title"
       spellcheck="false" autocapitalize="off" autocorrect="off" role="combobox" aria-autocomplete="list"
       aria-expanded="false" aria-controls="goto-list">
     <button id="goto-go" type="submit">Go</button>
@@ -521,7 +521,7 @@
      The same grammar and matching as the server's tags.nim: terms split at
      whitespace outside double quotes; `tag:v` / `#v` a tag equal to v,
      `session:v` / `from:v` v as a whole name in a session field, a bare v
-     anywhere in a tag or a session field; every term must match; case is
+     anywhere in a tag, a session field or the title; every term must match; case is
      ignored. */
   var FSP = /[ \t\n\r\f\v]/, WORD = /[A-Za-z0-9_-]/;
   var PREFIXES = [["tag:", "tag"], ["#", "tag"], ["session:", "session"], ["from:", "session"]];
@@ -574,7 +574,8 @@
       if (t.kind === "tag") return lt.indexOf(t.lower) >= 0;
       if (t.kind === "session") return ls.some(function (x) { return wholeName(x, t.lower); });
       return lt.some(function (x) { return x.indexOf(t.lower) >= 0; }) ||
-             ls.some(function (x) { return x.indexOf(t.lower) >= 0; });
+             ls.some(function (x) { return x.indexOf(t.lower) >= 0; }) ||
+             String((e && e.title) || "").toLowerCase().indexOf(t.lower) >= 0;
     });
   }
   function quoteValue(v) {
@@ -1182,13 +1183,13 @@
       part("gm-t", m.title || "");
       row.title = m.id + " — " + (m.title || "");
       row.addEventListener("mousedown", function (ev) { ev.preventDefault(); });
-      row.addEventListener("click", function () { gotoId(m.id); });
+      row.addEventListener("click", function () { gotoPick(m, $("goto-id").value); });
       list.appendChild(row);
     });
     if (gotoList.total > gotoList.matches.length) {
       var more = document.createElement("div");
       more.className = "gm-more";
-      more.textContent = "… " + (gotoList.total - gotoList.matches.length) + " more — type more of the id";
+      more.textContent = "… " + (gotoList.total - gotoList.matches.length) + " more — type more";
       list.appendChild(more);
     }
     list.hidden = false;
@@ -1196,27 +1197,64 @@
     placeGotoList();
     markGotoSel();
   }
+  function filterFound(text) {
+    // FHA-REQ28: the pending questions the text finds by tag, session or
+    // title, in the shape of `api/questions/resolve`'s matches.
+    var terms = parseFilter(cutFilter(String(text || "")));
+    if (!terms.length || !state) return [];
+    return state.questions.filter(function (e) { return filterMatches(terms, e); }).map(function (e) {
+      return { id: e.id, status: e.held ? "held" : "pending", title: e.title,
+               origin_label: (e.origin || {}).label, byFilter: true };
+    });
+  }
+  function onlyFilter(text) {
+    // `#x`, `tag:x`, `session:x`: a filter whatever ids hold it.
+    return parseFilter(String(text || "")).some(function (t) { return t.kind !== "any"; });
+  }
+  function withFiltered(j, text) {
+    // The id's matches, then the filter's that are not among them.
+    var ms = (j && j.matches) || [], total = (j && j.total_matches) || ms.length, have = {};
+    if (j && j.exact) return j;
+    ms.forEach(function (m) { have[m.id] = true; });
+    var more = filterFound(text).filter(function (m) { return !have[m.id]; });
+    return { matches: ms.concat(more).slice(0, Math.max(20, ms.length)), total_matches: total + more.length,
+             query: String(text || "").trim(), ids: ms.length };
+  }
+  function gotoPick(m, text) {
+    // A question found by tag, session or title: the text becomes the tab's
+    // filter too, so Prev / Next then walk what it found.
+    if (m.byFilter && filterFound(text).length > 1) { gotoId(m.id); setFilter(String(text).trim(), false); return true; }
+    return gotoId(m.id);
+  }
+  function goToFiltered(text) {
+    var ms = filterFound(text);
+    if (!ms.length) return gotoBad("No question matches: " + String(text || "").trim().slice(0, 80));
+    return gotoPick(ms[0], text);
+  }
   function goTo(text) {
     // The box's Enter / Go: a match picked in the list; a pending id as typed;
     // else what `api/questions/resolve` finds — one question (or the whole
     // id) is shown at once, several open the picker, none is refused.
     if (!$("goto-list").hidden && gotoList.sel >= 0 && gotoList.matches[gotoList.sel])
-      return gotoId(gotoList.matches[gotoList.sel].id);
+      return gotoPick(gotoList.matches[gotoList.sel], text);
     var p = parseGoto(text);
-    if (!p) return gotoBad("Not a question id: " + String(text || "").trim().slice(0, 80));
+    if (!p || (!p.whole && onlyFilter(text))) return goToFiltered(text);
     if (entryOf(p.id)) return gotoId(p.id);
     var my = ++gotoList.seq;
     if (gotoList.timer) { clearTimeout(gotoList.timer); gotoList.timer = null; }
     resolveIds(text).then(function (j) {
       if (my !== gotoList.seq) return;
-      if (j._status === 400) { gotoBad(j.error || "Not a question id: " + p.id); return; }
+      if (j._status === 400) { goToFiltered(text); return; }
       if (j._status !== 200) {
         if (p.whole) gotoId(p.id);
         else showNotice("Go to failed: " + (j.error || ("error " + j._status)), true);
         return;
       }
+      var ids = (j.matches || []).length;
+      if (!p.whole) j = withFiltered(j, text);
       var ms = j.matches || [];
-      if (ms.length && (j.exact || j.total_matches === 1)) gotoId(ms[0].id);
+      if (!ids && ms.length) goToFiltered(text);
+      else if (ms.length && (j.exact || j.total_matches === 1)) gotoId(ms[0].id);
       else if (!ms.length) {
         // A whole id nothing has: its "not found" view, as before.
         if (p.whole) gotoId(p.id);
@@ -1238,13 +1276,19 @@
     box.classList.remove("bad");
     if (gotoList.timer) clearTimeout(gotoList.timer);
     var p = parseGoto(box.value);
-    if (!p || p.whole || p.id.length < GOTO_LIVE) { closeGotoList(); return; }
+    if (!(p && p.whole) && (!p || onlyFilter(box.value))) {
+      // Not an id: the pending questions it finds, at once.
+      var f = withFiltered(null, box.value);
+      if (f.matches.length) showGotoList(f, false); else closeGotoList();
+      return;
+    }
+    if (p.whole || p.id.length < GOTO_LIVE) { closeGotoList(); return; }
     gotoList.timer = setTimeout(function () {
       gotoList.timer = null;
       var my = ++gotoList.seq, text = box.value;
       resolveIds(text).then(function (j) {
         if (my !== gotoList.seq || box.value !== text) return;
-        if (j._status === 200) showGotoList(j, false); else closeGotoList();
+        if (j._status === 200) showGotoList(withFiltered(j, text), false); else closeGotoList();
       }, function () { /* the Enter / Go request says why */ });
     }, 180);
   }

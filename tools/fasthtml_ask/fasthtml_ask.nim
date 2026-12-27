@@ -20,6 +20,7 @@
 import std/[os, parseopt, strutils, json]
 import isonim_tui/fasthtml/portable
 import isonim_tui/fasthtml/ask/app
+from isonim_tui/fasthtml/ask/store import isValidId
 import isonim_tui/fasthtml/graphics
 import isonim_tui/fasthtml/capabilities
 when not defined(fasthtmlNoSvg): import isonim_tui/fasthtml/addons/svg_resvg
@@ -86,7 +87,8 @@ Media and SVG (add-ons built into this binary unless it was built with
 """
 
 const ClientUsage = """
-Usage: fasthtml-ask client --question ID [--url URL | --dir DIR] [--graphics MODE]
+Usage: fasthtml-ask client --question ID [--among IDS] [--url URL | --dir DIR]
+                           [--graphics MODE]
 
 Shows one question in this terminal, locked to it, beside the running app:
 answer it (Send, the undo window and Cancel send, messages, priority, its
@@ -99,6 +101,10 @@ keeps running.
   --question ID   the question: its id (q-...), its URL, or any part of its id
                   that only it has (e.g. 2230a1); when several questions
                   match, they are listed on stderr and the exit status is 2
+  --among IDS     the questions to go through, in this order (separated by
+                  commas or blanks): Ctrl+N and Ctrl+P move to the next and
+                  previous open one, Send moves on at once, and the pane
+                  closes after the last. The neighbours are loaded ahead
   --dir DIR       the app's state directory: its `url` file names the app,
                   and it is read directly (read-only) while the app is away
                   (default $FASTHTML_ASK_DIR, else $XDG_STATE_HOME/fasthtml-ask)
@@ -191,6 +197,11 @@ proc clientMain(args: seq[string]) =
     of cmdLongOption, cmdShortOption:
       case key
       of "question", "q", "id": opts.id = val
+      of "among":
+        for id in val.split({',', ' ', '\n', '\t'}):
+          if id.len == 0: continue
+          if not isValidId(id): fail("--among takes question ids, got " & id)
+          opts.among.add id
       of "dir": opts.dir = val
       of "url": opts.url = val
       of "graphics":

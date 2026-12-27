@@ -26,6 +26,23 @@
 ## falsifying_mutation: in `server.recordRoute`, serve files of pending
 ##   questions only (`s.core.find`) — "the files of an answered question are
 ##   served" fails.
+## falsifying_mutation: in `client.showQuestion`, take `ready = false`
+##   always (fetch on every move) — "Ctrl+N shows the neighbour that was
+##   loaded ahead, without a request" fails (`fetches` grows).
+## falsifying_mutation: in `client.preload`, drop `c.view.warm(q)` — the
+##   same case fails (`buildCount` grows with the key).
+## falsifying_mutation: in `client.fresh`, do not compare the entry keys —
+##   "a neighbour changed on the app is fetched anew" fails.
+## falsifying_mutation: in `client.handleEvent`, drop the `moveOn` — "a Send
+##   goes on to the next question at once" fails.
+## falsifying_mutation: in `client.tooEarly`, return false — "a second
+##   Ctrl+S before the next question was seen" fails (D is answered).
+## falsifying_mutation: in `tui.currentView`, do not fill `kept` — "the app
+##   away and back: what was typed is still there" fails.
+## falsifying_mutation: in `client.applyState`, do not drop the held entries
+##   of other questions — "a Send cancelled elsewhere" fails (the pane quits).
+## falsifying_mutation: in `server.answer`, ignore `page_key` and `revision` — "a page
+##   replaced under the operator" fails (the answer is written).
 ## vacuity_guard: every "stays" check first asserts the action happened
 ##   (the answer is held on the app, the file is written, the banner is
 ##   drawn), and the pane's screen is checked to show the pending form
@@ -418,3 +435,261 @@ suite "fasthtml-ask client: one question in a pane":
     check live
     check "[ Send Answer (^S) ]" in c.screen
     check "● live" in c.screen
+
+const
+  D = "q-20261218T050200-eeeeee"   ## pending, the third of the list
+
+proc startList(name: string; undo = 0.0): Fixture =
+  ## The fixture with a third pending question and no undo window.
+  result = start(name)
+  result.core.undoWindow = undo
+  discard addQuestion(result.dir, D, "Third of the list", createdAt = "2026-12-18T05:02:00Z")
+  result.core.rescan()
+
+proc paneAmong(f: Fixture; id: string; among: seq[string]): AskClient =
+  result = newAskClient(newTerminalTestHarness(110, 40),
+                        ClientOptions(id: id, dir: f.dir, among: among), clock = f.clock.fn)
+  result.connect()
+
+proc loadAhead(f: Fixture; c: AskClient; n: int) =
+  ## The operator reads: the clock passes and the neighbours load.
+  for _ in 0 ..< 100:
+    if c.preloads >= n: break
+    f.clock.advance(0.2)
+    f.settle(c, 2)
+  check c.preloads >= n
+
+suite "fasthtml-ask client --among: next, previous, and on after a Send":
+  test "Ctrl+N shows the neighbour that was loaded ahead, without a request; the form left keeps its choice":
+    let f = startList("among-next")
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, B, D])
+    defer: c.close()
+    f.settle(c)
+    check "1/3" in c.screenText[0]
+    check "◀ Prev ^P" in c.screenText[0] and "Next ^N ▶" in c.screenText[0]
+    check "☰ List" in c.screenText[0]
+    c.key("down")
+    c.key(" ")
+    check "(•) Blue-green" in c.screen
+    f.loadAhead(c, 2)
+    let n = c.fetches
+    let built = c.view.buildCount
+    c.key("n", {modCtrl})
+    # Drawn by the key itself: neither the network nor the loop ran since,
+    # and the page was laid out ahead.
+    check "Cache size" in c.screen
+    check "2/3" in c.screenText[0]
+    check c.fetches == n
+    check c.view.buildCount == built
+    c.key("p", {modCtrl})
+    check "Rollout for the importer" in c.screen
+    check "(•) Blue-green" in c.screen
+    c.key("p", {modCtrl})                        # wraps
+    check "Third of the list" in c.screen
+    check "3/3" in c.screenText[0]
+    check c.fetches == n
+
+  test "a Send goes on to the next question at once; the last one closes the pane":
+    let f = startList("among-send")
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, D])
+    defer: c.close()
+    f.settle(c)
+    f.loadAhead(c, 1)
+    let n = c.fetches
+    c.key("down")
+    c.key(" ")
+    c.key("s", {modCtrl})
+    check fileExists(f.dir / "answers" / (A & ".json"))   # no undo window: written
+    check "Third of the list" in c.screen
+    check "✓ Sent: Rollout for the importer" in c.screen
+    check "1/1" in c.screenText[0]
+    check c.fetches == n
+    check not c.quitRequested
+    f.settle(c)
+    check "Third of the list" in c.screen                # its own state event moves nothing
+    let r = c.view.submitCurrent()
+    check r.status == ssCommitted
+    c.key("pagedown")
+    check c.quitRequested
+    check fileExists(f.dir / "answers" / (D & ".json"))
+
+  test "with an undo window the pane goes on too, past the answer being sent":
+    let f = startList("among-held", undo = 15)
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, D])
+    defer: c.close()
+    f.settle(c)
+    c.key("down")
+    c.key(" ")
+    c.key("s", {modCtrl})
+    check f.core.isHeld(A)
+    check "Third of the list" in c.screen
+    f.settle(c)
+    f.clock.advance(16)
+    f.settle(c)
+    check fileExists(f.dir / "answers" / (A & ".json"))
+    check "Third of the list" in c.screen
+
+  test "a neighbour changed on the app is fetched anew; one answered elsewhere is passed over":
+    let f = startList("among-stale")
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, B, D])
+    defer: c.close()
+    f.settle(c)
+    f.loadAhead(c, 2)
+    let path = f.dir / "queue" / D / "request.json"
+    var j = parseJson(readFile(path))
+    j["title"] = %"Third, reworded"
+    j["revision"] = %2
+    writeFile(path, $j)
+    f.core.rescan()
+    check f.core.submit(B, %*{"budget": 4, "alert": true, "why": ""}).status == ssCommitted
+    f.settle(c)
+    check "1/2" in c.screenText[0]
+    c.key("n", {modCtrl})
+    check "Third, reworded" in c.screen
+
+  test "q and Ctrl+K go back to the list; negative control: without --among nothing moves":
+    let f = startList("among-back")
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, D])
+    defer: c.close()
+    f.settle(c)
+    check "back to list" in c.screen
+    c.key("k", {modCtrl})
+    check c.quitRequested
+    let one = f.pane(A)
+    defer: one.close()
+    f.settle(one)
+    check "Next" notin one.screenText[0]
+    one.key("n", {modCtrl})
+    check "Rollout for the importer" in one.screen
+    check not one.quitRequested
+
+  test "a second Ctrl+S before the next question was seen answers nothing; later it does":
+    let f = startList("among-double")
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, D])
+    defer: c.close()
+    f.settle(c)
+    f.loadAhead(c, 1)
+    c.key("down")
+    c.key(" ")
+    c.key("s", {modCtrl})
+    c.key("s", {modCtrl})                        # the same batch: D was not drawn
+    c.key("enter")
+    check "Third of the list" in c.screen
+    c.key("s", {modCtrl})                        # drawn a moment ago
+    check fileExists(f.dir / "answers" / (A & ".json"))
+    check not fileExists(f.dir / "answers" / (D & ".json"))
+    check not c.quitRequested
+    f.clock.advance(1)
+    c.key("s", {modCtrl})
+    check fileExists(f.dir / "answers" / (D & ".json"))
+    check c.quitRequested
+
+  test "a Send cancelled elsewhere: the pane comes back to that question instead of closing":
+    let f = startList("among-cancel", undo = 15)
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, D])
+    defer: c.close()
+    f.settle(c)
+    c.key("down")
+    c.key(" ")
+    c.key("s", {modCtrl})
+    f.settle(c)
+    check "Third of the list" in c.screen
+    check f.core.undo(A).isSome                  # in the browser
+    f.settle(c)
+    f.clock.advance(1)
+    c.key("s", {modCtrl})
+    check f.core.isHeld(D)
+    check not c.quitRequested
+    f.settle(c)
+    check "Rollout for the importer" in c.screen
+    check "(•) Blue-green" in c.screen
+
+  test "Ctrl+Z takes back the Send just made and shows that question":
+    let f = startList("among-undo", undo = 15)
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, D])
+    defer: c.close()
+    f.settle(c)
+    c.key("down")
+    c.key(" ")
+    c.key("s", {modCtrl})
+    check "Third of the list" in c.screen
+    c.key("z", {modCtrl})
+    check not f.core.isHeld(A)
+    check "Rollout for the importer" in c.screen
+    check "(•) Blue-green" in c.screen
+
+  test "the app away and back: what was typed is still there":
+    let f = startList("among-away")
+    let c = f.paneAmong(A, @[A, D])
+    defer: c.close()
+    c.requestTimeoutMs = 1000
+    f.settle(c)
+    c.key("down")
+    c.key(" ")
+    check "(•) Blue-green" in c.screen
+    f.stop()
+    for _ in 0 ..< 50:
+      try: poll(5) except ValueError: discard
+      c.pump()
+      if c.conn == ccOffline: break
+    check c.conn == ccOffline
+    check "OFFLINE" in c.screen
+    let srv2 = newAskServer(f.core, "127.0.0.1", 0, "tok-999")
+    asyncCheck srv2.serve()
+    defer: srv2.close()
+    writeFile(f.dir / "url", "http://127.0.0.1:" & $srv2.port.int & "/t/tok-999/\n")
+    f.clock.advance(3)
+    for _ in 0 ..< 100:
+      try: poll(5) except ValueError: discard
+      srv2.pump()
+      c.pump()
+      if c.conn == ccLive: break
+    check c.conn == ccLive
+    check "(•) Blue-green" in c.screen
+
+  test "leaving with something unsent takes the key twice":
+    let f = startList("among-leave")
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, D])
+    defer: c.close()
+    f.settle(c)
+    c.key("down")
+    c.key(" ")
+    c.key("q", {modCtrl})
+    check not c.quitRequested
+    check "Not sent yet" in c.screen
+    c.key("n", {modCtrl})                        # another key: asked again next time
+    check "Third of the list" in c.screen
+    c.key("q", {modCtrl})
+    check not c.quitRequested
+    c.key("q", {modCtrl})
+    check c.quitRequested
+
+  test "a page replaced under the operator: the Send is refused and the new page shown":
+    let f = startList("among-replaced")
+    defer: f.stop()
+    let c = f.paneAmong(A, @[A, D])
+    defer: c.close()
+    f.settle(c)
+    c.key("down")
+    c.key(" ")
+    writeFile(f.dir / "queue" / A / "index.html", OptionsHtml.replace("Which rollout", "Which new rollout"))
+    let path = f.dir / "queue" / A / "request.json"
+    var j = parseJson(readFile(path))
+    j["revision"] = %2
+    writeFile(path, $j)
+    f.core.rescan()                              # and no push has reached the pane
+    c.key("s", {modCtrl})
+    check not fileExists(f.dir / "answers" / (A & ".json"))
+    let s = c.screen
+    check "Which new rollout" in s
+    check "nothing was sent" in s
+    check "(•) Blue-green" in s

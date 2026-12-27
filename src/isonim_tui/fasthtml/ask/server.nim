@@ -456,6 +456,14 @@ proc answer(s: AskServer; req: Request; id: string) {.async.} =
       await req.sendJson(Http400, %*{"error": BadTabBody})
       return
   let comment = if body.hasKey("comment") and body["comment"].kind == JString: body["comment"].str else: ""
+  if body.hasKey("page_key") and body["page_key"].kind == JString:
+    # The page the answer was given on, when the sender says: an answer to a
+    # page the asker has replaced since is not taken (FHA-REQ29).
+    let q = s.core.find(id)
+    if q != nil and (q.pageKey != body["page_key"].str or
+                     body{"revision"}.getInt(q.request.revision) != q.request.revision):
+      await req.sendJson(Http409, %*{"error": "the question changed; nothing was sent", "reason": "stale"})
+      return
   let r = s.core.submit(id, body["response"], comment, surfaceOf(body),
                         moveCurrent = not keepCurrent(body))
   case r.status

@@ -6,6 +6,16 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask client --among ID,ID,…` (FHA-REQ29): the pane goes through a
+  list of questions. `Ctrl+N` / `Ctrl+P` or the header's buttons move to the
+  next and previous open one, Send goes on to the next at once, and the pane
+  closes after the last. The neighbours are fetched, parsed and their pictures
+  drawn while the operator reads, so a move waits for no request.
+- The **Go to** box is now one **Find** box (FHA-REQ28): part of an id, a
+  `#tag`, a `session:` or words of a tag, session or title. What it finds is
+  listed as you type, and Enter keeps the text as the filter when it found
+  several. A bare filter word now also matches the title, in the terminal, the
+  browser and `GET /api/questions/filter`.
 - `fasthtml-ask` (FHA-M22, FHA-REQ27): free-form question tags and a tag /
   session filter. `request.json` may carry `"tags"` (trimmed, at most 32 of at
   most 128 bytes, duplicates by case dropped; a tag that is not well-formed

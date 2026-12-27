@@ -23,7 +23,7 @@
 ## - `tag:<v>` / `#<v>`: a tag equals `<v>`;
 ## - `session:<v>` / `from:<v>`: `<v>` occurs as a whole name (not inside a
 ##   longer run of letters, digits, `_` and `-`) in a session field;
-## - `<v>`: `<v>` occurs anywhere in a tag or a session field.
+## - `<v>`: `<v>` occurs anywhere in a tag, a session field or the title.
 ##
 ## The browser shell's script (kit/shell.html) implements the same rules;
 ## `GET /api/questions/filter` answers what this module finds.
@@ -234,14 +234,22 @@ proc hasWholeName*(hay, needle: string): bool =
     i = hay.find(needle, i + 1)
   false
 
-proc matches*(f: QuestionFilter; tags, sessionFields: openArray[string]): bool =
-  ## Whether a question with `tags` and `sessionFields` (`origin.label`,
+proc hasPrefixTerm*(f: QuestionFilter): bool =
+  ## Whether a term names what it looks in (`#x`, `tag:x`, `session:x`, …):
+  ## such a text can only be a filter, never a question's id.
+  for t in f.terms:
+    if t.kind != ftAny: return true
+  false
+
+proc matches*(f: QuestionFilter; tags, sessionFields: openArray[string]; title = ""): bool =
+  ## Whether a question with `title`, `tags` and `sessionFields` (`origin.label`,
   ## `asker`, `manager`, `ah_session_id`, `origin.host`, `origin.window`)
   ## matches every term of `f`. No terms: true.
   var lt, ls: seq[string]
   for t in tags: lt.add t.foldCase
   for s in sessionFields:
     if s.len > 0: ls.add s.foldCase
+  let lowTitle = title.foldCase
   for term in f.terms:
     var ok = false
     case term.kind
@@ -257,6 +265,7 @@ proc matches*(f: QuestionFilter; tags, sessionFields: openArray[string]): bool =
       if not ok:
         for s in ls:
           if term.lower in s: ok = true; break
+      if not ok: ok = term.lower in lowTitle
     if not ok: return false
   true
 

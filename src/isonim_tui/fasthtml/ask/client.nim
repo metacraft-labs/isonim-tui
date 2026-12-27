@@ -42,11 +42,18 @@
 ## thread and referenced files fetched from the app, in a temporary
 ## directory removed on exit.
 ##
+## **Several questions.** With `--among <ids>` (a list that opened the pane)
+## the pane goes through them: `Ctrl+N` / `Ctrl+P` (or the header's
+## buttons) move to the next and previous one still open, a Send moves on
+## at once, and the pane closes after the last. While the operator reads,
+## the neighbours are fetched, parsed and their pictures drawn, so a move
+## waits for nothing; a neighbour the app has changed since is fetched anew.
+##
 ## `q` (outside a text field) or `Ctrl+Q` closes the pane. The app keeps
 ## running, and a send still held there is still sent when its window ends.
 
-import std/[asyncdispatch, asyncnet, httpclient, json, os, options, posix, strutils,
-            tables, uri]
+import std/[asyncdispatch, asyncnet, httpclient, json, math, os, options, posix, sequtils, sets,
+            strutils, tables, uri]
 import ../../drivers/posix_driver
 import ../../events
 import ../../testing/harness
@@ -55,8 +62,14 @@ import ../layout, ../graphics, ../capabilities
 import ./store, ./core, ./question, ./lookup, ./tui, ./record_card
 
 type
+  HttpResult = object
+    code: int                ## 0: no answer (the error is in `err`)
+    body: string
+    err: string
+
   ClientOptions* = object
     id*: string
+    among*: seq[string]      ## the questions Prev / Next go through, in order (empty: only `id`)
     dir*: string             ## the state directory (its `url`, its files)
     url*: string             ## the app's URL; "" = read `<dir>/url`
     graphics*: GraphicsMode
@@ -65,8 +78,35 @@ type
   ClientConn* = enum
     ccConnecting = "connecting", ccLive = "live", ccOffline = "offline"
 
+  Parked = object
+    ## A question of `among` that is not on screen: fetched ahead, or left.
+    record: JsonNode
+    contentKey, entryKey: string
+    q: Question
+    sentHere: bool
+    recordAt: float             ## when `record` was fetched (its countdown is relative to it)
+
   AskClient* = ref object
     id*: string
+    among*: seq[string]
+    parked: Table[string, Parked]
+    entries: Table[string, string]  ## id -> `entryKey` of every pending question at the last state
+    heldThere: HashSet[string]      ## the ones whose answer the app holds
+    sawState: bool                  ## `entries` is known
+    done: HashSet[string]           ## sent from here, or gone
+    goOn: bool                      ## a Send went through: move on after this event
+    ahead: Future[HttpResult]       ## the neighbour being fetched
+    aheadId, aheadKey: string
+    aheadAt: float
+    recordAt: float                 ## when `record` was fetched
+    lastSent: string                ## the last question sent from here (`Ctrl+Z`)
+    backTo: string                  ## an undone Send: show that question after this event
+    minVersion: int                 ## states older than the last Send say nothing about it
+    unpainted: bool                 ## another question is shown, but not drawn yet
+    drawnAt: float                  ## when it was first drawn
+    leaving: bool                   ## the next close key closes although something is unsent
+    lastEvent: float                ## when the operator last did something
+    fetches*, preloads*: int        ## records waited for, and fetched ahead (tests)
     dir*: string
     store: Store
     url*: string             ## the app's base URL (ends with `/`), "" when unknown
@@ -99,6 +139,10 @@ const
   DeliveryPollWindow = 120.0
   OfflineBg = "#5c4a1e"
   Muted = "bright_black"
+  ActiveSecs = 20.0          ## after a key, how long the pane looks for the next one often
+  GraceSecs = 0.35           ## no Send, Enter or click counts this soon after a question came up
+  AheadTimeoutSecs = 10.0
+  IdleSecs = 0.12            ## nothing is preloaded sooner after a key
 
 # ----------------------------------------------------------------------------
 # Small helpers
@@ -112,10 +156,11 @@ proc baseUrl(u: string): string =
 # HTTP
 # ----------------------------------------------------------------------------
 
-type HttpResult = object
-  code: int                  ## 0: no answer (the error is in `err`)
-  body: string
-  err: string
+proc sendRequest(client: AsyncHttpClient; url: string; meth: HttpMethod; body: JsonNode): Future[HttpResult] {.async.} =
+  let r = await client.request(url, httpMethod = meth, body = (if body != nil: $body else: ""),
+                               headers = newHttpHeaders({"Content-Type": "application/json"}))
+  let b = await r.body
+  return HttpResult(code: r.code.int, body: b)
 
 proc httpRequest(base, path: string; meth = HttpGet; body: JsonNode = nil;
                  timeoutMs = 5000): HttpResult =
@@ -125,13 +170,7 @@ proc httpRequest(base, path: string; meth = HttpGet; body: JsonNode = nil;
   if base.len == 0: return HttpResult(err: "no URL for the questions app")
   let client = newAsyncHttpClient(maxRedirects = 0)
   defer: client.close()
-  proc go(): Future[HttpResult] {.async.} =
-    let r = await client.request(base & path, httpMethod = meth,
-                                 body = (if body != nil: $body else: ""),
-                                 headers = newHttpHeaders({"Content-Type": "application/json"}))
-    let b = await r.body
-    return HttpResult(code: r.code.int, body: b)
-  let f = go()
+  let f = client.sendRequest(base & path, meth, body)
   try:
     if not waitFor f.withTimeout(timeoutMs):
       return HttpResult(err: "no answer in " & $(timeoutMs div 1000) & " s")
@@ -252,11 +291,13 @@ proc applyRecord*(c: AskClient; rec: JsonNode) =
                   of ccOffline: "● offline (read from disk)"
   var q: Question = nil
   if c.status != "not_found": q = c.loadContent(rec)
-  c.core.questions = (if q != nil: @[q] else: @[])
+  # The other questions of `among` stay: their half-filled forms with them.
+  c.core.questions.keepItIf(it.id != c.id)
+  if q != nil: c.core.questions.add q
   c.core.current = c.id
   if q != nil: c.setOverrides(rec, q)
-  if c.status != "pending" or offline:
-    c.core.held.clear()
+  if offline: c.core.held.clear()
+  elif c.status != "pending": c.core.held.del c.id
   case c.status
   of "pending":
     if offline:
@@ -267,7 +308,8 @@ proc applyRecord*(c: AskClient; rec: JsonNode) =
       lk.readOnly = false
       if rec{"held"}.getBool:
         let d = rec{"draft"}
-        let rem = rec{"remaining_ms"}.getInt(int(c.core.undoWindow * 1000))
+        let rem = rec{"remaining_ms"}.getInt(int(c.core.undoWindow * 1000)) -
+                  int((c.clock() - c.recordAt) * 1000)
         c.core.held[c.id] = HeldSend(id: c.id, values: (if d != nil: d{"values"} else: newJObject()),
                                      response: newJObject(), comment: (if d != nil: d{"comment"}.getStr else: ""),
                                      surface: sfTui, deadline: c.clock() + rem.float / 1000)
@@ -305,6 +347,52 @@ proc applyRecord*(c: AskClient; rec: JsonNode) =
   c.touch()
 
 # ----------------------------------------------------------------------------
+# Prev / Next within `among`
+# ----------------------------------------------------------------------------
+
+proc isOpen(c: AskClient; id: string): bool =
+  ## Still a question to show: not answered from here and, once the app has
+  ## said which are pending, among those.
+  id notin c.done and (not c.sawState or c.entries.hasKey(id))
+
+proc neighbour(c: AskClient; delta: int; unheld = false): string =
+  ## The next (previous) open question of `among`, wrapping; "" when there
+  ## is no other. `unheld`: skip the ones whose answer is being sent.
+  let n = c.among.len
+  let at = c.among.find(c.id)
+  if n == 0 or at < 0: return ""
+  for k in 1 ..< n:
+    let id = c.among[floorMod(at + k * delta, n)]
+    if c.isOpen(id) and not (unheld and (id in c.heldThere or c.core.held.hasKey(id))): return id
+
+proc place(c: AskClient) =
+  ## "3/17" in the header.
+  if c.among.len == 0: return
+  c.lock.total = 0
+  c.lock.position = 0
+  for id in c.among:
+    if not c.isOpen(id): continue
+    inc c.lock.total
+    if id == c.id: c.lock.position = c.lock.total
+
+proc park(c: AskClient): Parked =
+  Parked(record: c.record, contentKey: c.contentKey, entryKey: c.entryKey, q: c.core.find(c.id),
+         sentHere: c.sentHere, recordAt: c.recordAt)
+
+proc unpark(c: AskClient; id: string; p: Parked) =
+  c.id = id
+  c.record = p.record
+  c.contentKey = p.contentKey
+  c.entryKey = p.entryKey
+  c.sentHere = p.sentHere
+  c.recordAt = p.recordAt
+
+proc fresh(c: AskClient; id: string): bool =
+  ## Whether the record held for `id` is what the app has now.
+  c.parked.hasKey(id) and c.parked[id].record != nil and c.sawState and
+    c.parked[id].entryKey.len > 0 and c.entries.getOrDefault(id) == c.parked[id].entryKey
+
+# ----------------------------------------------------------------------------
 # The connection
 # ----------------------------------------------------------------------------
 
@@ -326,6 +414,7 @@ proc goOffline(c: AskClient; why: string) =
 proc refresh*(c: AskClient): bool =
   ## Fetch `api/question/<id>` and show it; false (and offline) when the app
   ## did not answer.
+  inc c.fetches
   let r = c.request("api/question/" & encodeUrl(c.id, usePlus = false))
   let j = r.jsonOf
   if r.code == 0 or j == nil or j{"status"}.getStr.len == 0:
@@ -333,8 +422,96 @@ proc refresh*(c: AskClient): bool =
                 else: "HTTP " & $r.code)
     return false
   if c.conn == ccOffline: c.conn = ccConnecting
+  c.recordAt = c.clock()
   c.applyRecord(j)
   true
+
+proc showQuestion*(c: AskClient; id: string) =
+  ## Put `id` on screen: at once when it was fetched ahead and the app has
+  ## not changed it since, else as the app gives it now.
+  if id == c.id: return
+  c.parked[c.id] = c.park()
+  let ready = c.conn == ccLive and c.fresh(id)
+  c.unpark(id, c.parked.getOrDefault(id))
+  c.lock.id = id
+  c.status = ""
+  c.unpainted = true
+  c.view.leaveQuestion()
+  if not ready: c.entryKey = c.entries.getOrDefault(id)
+  if ready: c.applyRecord(c.record)
+  elif c.conn == ccOffline: c.applyRecord(questionRecord(c.store, id))
+  else: discard c.refresh()
+  c.place()
+
+proc step*(c: AskClient; delta: int) =
+  let id = c.neighbour(delta)
+  if id.len > 0: c.showQuestion(id)
+  else: c.core.say("There is no other open question in this list (q: back to the list)")
+
+proc moveOn(c: AskClient) =
+  ## After a Send: the next question without an answer; the last one closes
+  ## the pane.
+  let title = (let q = c.core.find(c.id); if q != nil: q.title else: c.id)
+  let id = c.neighbour(1, unheld = true)
+  if id.len == 0:
+    c.view.quitRequested = true
+    return
+  c.showQuestion(id)
+  c.core.say("✓ Sent: " & title)
+
+proc preload(c: AskClient) =
+  ## One small step of getting the neighbours ready, while the operator does
+  ## nothing: fetch a record, or parse its page and draw its pictures.
+  if c.among.len < 2 or c.conn != ccLive or not c.sawState: return
+  if c.ahead != nil:
+    if not c.ahead.finished:
+      if c.clock() - c.aheadAt > AheadTimeoutSecs: c.ahead = nil   # its reply is ignored
+      return
+    if c.clock() - c.lastEvent < IdleSecs: return    # parsing and drawing wait for a pause
+    let f = c.ahead
+    let id = c.aheadId
+    c.ahead = nil
+    if f.failed or id == c.id: return
+    let j = f.read.jsonOf
+    if f.read.code != 200 or j == nil or j{"status"}.getStr != "pending":
+      # Not to be asked for again until the app says something new about it.
+      c.parked[id] = Parked(entryKey: c.entries.getOrDefault(id))
+      return
+    # Parse and draw it as itself, then come back.
+    let here = c.park()
+    let me = c.id
+    var p = c.parked.getOrDefault(id)
+    p.record = j
+    p.recordAt = c.aheadAt
+    # A question whose files have to be fetched too is only parsed when shown.
+    let (_, dir) = c.store.locateQuestion(id)
+    if dir.len > 0 or j{"files"} == nil or j["files"].len == 0:
+      c.unpark(id, p)
+      try:
+        let q = c.loadContent(j)
+        if q != nil:
+          c.core.questions.keepItIf(it.id != id)
+          c.core.questions.add q
+          c.view.warm(q)
+        p = c.park()
+      except CatchableError: discard     # said when it is shown
+      finally: c.unpark(me, here)
+    p.entryKey = c.aheadKey
+    c.parked[id] = p
+    inc c.preloads
+    return
+  if c.clock() - c.lastEvent < IdleSecs: return
+  for id in [c.neighbour(1, unheld = true), c.neighbour(1), c.neighbour(-1)]:
+    if id.len == 0 or c.fresh(id): continue
+    let key = c.entries.getOrDefault(id)
+    if key.len == 0 or c.parked.hasKey(id) and c.parked[id].entryKey == key: continue
+    c.aheadId = id
+    c.aheadKey = key
+    c.aheadAt = c.clock()
+    let client = newAsyncHttpClient(maxRedirects = 0)
+    c.ahead = client.sendRequest(c.url & "api/question/" & encodeUrl(id, usePlus = false), HttpGet, nil)
+    c.ahead.addCallback(proc() = client.close())
+    return
 
 proc readSse(c: AskClient; sock: AsyncSocket) {.async.} =
   ## The app's event stream: each `event: state` (and countdown `tick`)
@@ -381,6 +558,7 @@ proc connect*(c: AskClient) =
     c.goOffline("no " & c.dir / "url: the questions app is not running on this directory")
     return
   c.conn = ccConnecting
+  c.minVersion = 0               # another run of the app counts from the start
   if c.refresh():
     c.conn = ccLive
     c.openStream()
@@ -393,14 +571,30 @@ proc entryKey(e: JsonNode): string =
 proc applyState(c: AskClient; s: JsonNode) =
   ## A state pushed by the app: errors are shown here too (FHA-AREQ15); the
   ## question is fetched again only when its entry changed or it left.
+  if s{"version"}.getInt < c.minVersion: return
   let e = s{"error"}
   if e != nil and e.kind == JObject and e{"id"}.getInt > 0 and e{"id"}.getInt != c.serverError:
     c.serverError = e{"id"}.getInt
     c.core.sayError(e{"message"}.getStr)
   var mine: JsonNode = nil
+  c.entries.clear()
+  c.heldThere.clear()
   if s{"questions"} != nil:
     for q in s["questions"]:
       if q{"id"}.getStr == c.id: mine = q
+      if c.among.len > 0:
+        c.entries[q{"id"}.getStr] = entryKey(q)
+        if q{"held"}.getBool: c.heldThere.incl q{"id"}.getStr
+  c.sawState = s{"questions"} != nil
+  if c.among.len > 0:
+    # A Send of another question that was written, or cancelled elsewhere.
+    var over: seq[string] = @[]
+    for id in c.core.held.keys:
+      if id != c.id and id notin c.heldThere: over.add id
+    for id in over: c.core.held.del id
+    let total = c.lock.total
+    c.place()
+    if c.lock.total != total: c.core.changed()
   if mine != nil:
     let key = entryKey(mine)
     if key != c.entryKey or c.status != "pending":
@@ -423,6 +617,8 @@ proc pump*(c: AskClient) =
     c.sseFut = nil
     c.states.setLen(0)
     c.ticks.setLen(0)
+    c.sawState = false
+    c.parked.clear()
     c.goOffline(why)
   if c.conn == ccOffline and now >= c.nextRetry:
     c.nextRetry = now + RetrySecs
@@ -451,6 +647,7 @@ proc pump*(c: AskClient) =
     c.nextDeliveryPoll = now + DeliveryPollSecs
     let d = if c.record != nil: c.record{"delivery"} else: nil
     if d == nil or d.jstr("status") == "pending": discard c.refresh()
+  c.preload()
 
 # ----------------------------------------------------------------------------
 # Actions, sent to the app
@@ -461,12 +658,23 @@ proc remoteFor(c: AskClient): AskRemote =
     submit: proc(id: string; values: JsonNode; comment: string): SubmitResult =
       let body = %*{"response": values, "comment": comment, "tab": true, "current": id,
                     "seen": [id], "history": [], "keep_current": true, "surface": "tui"}
+      if id == c.id and c.record != nil and c.record{"page_key"} != nil:
+        body["page_key"] = c.record["page_key"]
+        if c.record{"revision"} != nil: body["revision"] = c.record["revision"]
       let r = c.request("api/questions/" & encodeUrl(id, usePlus = false) & "/answer", HttpPost, body)
       let j = r.jsonOf
       case r.code
       of 202:
         let held = j != nil and j{"status"}.getStr == "held"
         c.sentHere = true
+        c.lastSent = id
+        if j != nil: c.minVersion = max(c.minVersion, j{"state", "version"}.getInt)
+        if c.among.len > 0:
+          c.goOn = true
+          if not held:
+            c.done.incl id
+            c.core.drafts.del id
+            return SubmitResult(status: ssCommitted)
         if held:
           var rem = c.core.undoWindow
           if j{"undo_window_secs"} != nil: rem = j{"undo_window_secs"}.getFloat(rem)
@@ -490,6 +698,10 @@ proc remoteFor(c: AskClient): AskRemote =
           for m in j["missing"]: missing.add m.getStr
         SubmitResult(status: ssMissingRequired, missing: missing, message: j{"error"}.getStr)
       of 409:
+        if j != nil and j{"reason"}.getStr == "stale":
+          discard c.refresh()
+          return SubmitResult(status: ssBadValues,
+            message: "The question was changed meanwhile; nothing was sent. This is the new version.")
         SubmitResult(status: ssAlreadyHeld, message: "an answer to this question is already being sent")
       else:
         let msg = r.errorOf("Send")
@@ -497,7 +709,9 @@ proc remoteFor(c: AskClient): AskRemote =
         if r.code == 404: discard c.refresh()
         SubmitResult(status: ssBadValues, message: msg),
     undo: proc(id: string): Option[HeldSend] =
-      let target = if id.len > 0: id else: c.id
+      let target = if id.len > 0: id
+                   elif c.among.len > 0 and c.lastSent.len > 0: c.lastSent
+                   else: c.id
       let r = c.request("api/questions/" & encodeUrl(target, usePlus = false) & "/undo", HttpPost,
                         %*{"tab": true})
       let j = r.jsonOf
@@ -511,6 +725,9 @@ proc remoteFor(c: AskClient): AskRemote =
       c.core.held.del target
       c.core.drafts[target] = Draft(values: h.values, comment: h.comment, epoch: c.core.version + 1)
       c.sentHere = false
+      if target != c.id:
+        c.backTo = target
+        c.parked.del target            # fetched again: it is not being sent any more
       c.core.say("Cancelled sending the answer to " & target)
       some(h),
     comment: proc(id, text: string): CommentResult =
@@ -612,19 +829,66 @@ proc newAskClient*(h: TerminalTestHarness; opts: ClientOptions;
                      clock: (if clock != nil: clock else: monoSeconds),
                      requestTimeoutMs: 5000, conn: ccConnecting)
   let c = result
+  result.drawnAt = -GraceSecs
   result.core = newAskCore(result.store, 15, nil, result.clock)
   result.core.remote = c.remoteFor()
   result.core.current = opts.id
   result.lock = ClientLock(id: opts.id, readOnly: true)
   result.view = newAskTui(h, result.core, "", root, gfx, opts.caps)
   result.view.lock = result.lock
+  if opts.among.len > 0:
+    result.among = opts.among.deduplicate
+    if opts.id notin result.among: result.among.insert(opts.id, 0)
+    result.lock.onStep = proc(delta: int) = c.step(delta)
+    c.place()
+
+proc isMove(ev: TerminalEvent): bool =
+  let k = ev.key.key.toLowerAscii
+  (modCtrl in ev.key.modifiers and k in ["n", "p", "q", "c"]) or k in ["ctrl+n", "ctrl+p", "ctrl+q", "ctrl+c"] or
+    (modAlt in ev.key.modifiers and k in ["left", "right"]) or k in ["alt+left", "alt+right"]
+
+proc tooEarly(c: AskClient; ev: TerminalEvent): bool =
+  ## Input meant for the question that was on screen before this one: a
+  ## second `Ctrl+S`, or what was typed while a Send was on its way, must
+  ## never answer a question the operator has not seen. Nothing but moving on
+  ## counts before it is drawn; no Send, Enter or click right after.
+  if c.among.len == 0 or ev.kind notin {ekKey, ekMouseDown, ekPaste}: return false
+  if ev.kind == ekKey and ev.isMove: return false
+  if c.unpainted: return true
+  if c.clock() - c.drawnAt >= GraceSecs: return false
+  if ev.kind != ekKey: return true
+  let k = ev.key.key.toLowerAscii
+  k in ["enter", "return", "ctrl+s", "ctrl+o"] or (modCtrl in ev.key.modifiers and k in ["s", "o"])
 
 proc handleEvent*(c: AskClient; ev: TerminalEvent) =
+  c.lastEvent = c.clock()
+  if c.tooEarly(ev): return
+  let wasLeaving = c.leaving
+  c.leaving = false
   c.view.handleEvent(ev)
+  if c.backTo.len > 0:
+    let id = c.backTo
+    c.backTo = ""
+    c.showQuestion(id)
+  if c.goOn:
+    c.goOn = false
+    c.moveOn()
+  elif c.view.quitRequested and c.among.len > 0 and not wasLeaving:
+    let n = c.view.unsent
+    if n > 0:
+      c.view.quitRequested = false
+      c.leaving = true
+      c.view.message = "Not sent yet: what you typed or chose in " &
+        (if n == 1: "1 question" else: $n & " questions") & ". Press the key again to leave without it."
   if ev.kind == ekResize and c.record != nil:
     c.applyRecord(c.record)        # the card is wrapped to the new width
 
-proc paint*(c: AskClient) = c.view.paint()
+proc paint*(c: AskClient) =
+  c.view.paint()
+  if c.unpainted:
+    c.unpainted = false
+    c.drawnAt = c.clock()
+
 proc quitRequested*(c: AskClient): bool = c.view.quitRequested
 proc screenText*(c: AskClient): seq[string] = c.view.screenText
 
@@ -657,8 +921,11 @@ proc runClient*(opts: ClientOptions; gfx: GraphicsConfig) =
     c.connect()
     var dirty = true
     while gClientQuit == 0 and not c.quitRequested:
-      try: poll(50)
-      except ValueError: sleep(50)
+      # A key waits for this to return: short while the operator goes
+      # through a list.
+      let nap = if c.among.len == 0: 50 elif c.clock() - c.lastEvent < ActiveSecs: 10 else: 25
+      try: poll(nap)
+      except ValueError: sleep(nap)
       for ev in drv.readEvents():
         c.handleEvent(ev)
         dirty = true

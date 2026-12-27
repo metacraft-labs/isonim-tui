@@ -817,7 +817,7 @@ proc addPriority*(c: AskCore; j: JsonNode; q: Question) =
     j["native_source"] = %q.request.nativeSource
     j["native_tool"] = %q.request.nativeTool
 
-proc pageKey(q: Question): string = q.id & ":" & $q.reloads
+proc pageKey*(q: Question): string = q.id & ":" & $q.reloads
 
 proc otherFieldsJson(q: Question): JsonNode =
   ## `{group: its Other text field's name}` (spec §4.4): the shell's empty

@@ -1315,7 +1315,7 @@ try {
   await open(url7, G1, tab7);
   await shows("Golf one", tab7);
   const current7 = (await state7Of()).current.id;
-  assert.equal(await evaluate(`document.getElementById('goto-id').placeholder`, tab7), "Go to id (e.g. 2230a1)");
+  assert.equal(await evaluate(`document.getElementById('goto-id').placeholder`, tab7), "Find: id, #tag, session…");
   // A pending id, with the whitespace and backticks of a paste: interactive.
   await goto7("  `" + G2 + "`  ");
   await shows("Golf two", tab7);
@@ -1361,7 +1361,7 @@ try {
   // Not an id at all: an inline error, the tab stays where it is.
   await goto7("hello world!");
   assert.equal(await evaluate(`document.getElementById('notice').className`, tab7), "error");
-  assert.match(await evaluate(`document.getElementById('notice').textContent`, tab7), /^Not a question id: hello world!/);
+  assert.match(await evaluate(`document.getElementById('notice').textContent`, tab7), /^No question matches: hello world!/);
   assert.equal(await evaluate(`document.getElementById('goto-id').classList.contains('bad')`, tab7), true);
   assert.equal(await evaluate(`location.search`, tab7), "?q=" + GX);
   assert.equal((await state7Of()).current.id, current7);
@@ -1690,7 +1690,7 @@ try {
   assert.ok(B.shellSW <= B.vw, "nothing sideways with Go to open: " + Bs());
   await evaluate(`(document.getElementById('goto-id').value = '../secret', true)`, tab9);
   await tap(`document.getElementById('goto-go')`);
-  await waitFor(`/Not a question id/.test(document.getElementById('notice').textContent)`, "the notice", 4000, tab9);
+  await waitFor(`/No question matches/.test(document.getElementById('notice').textContent)`, "the notice", 4000, tab9);
   B = await bars9();
   assert.ok(B.notice && B.gotoShown && B.notice.t >= B.gotoId.b && B.notice.l >= 0 && B.notice.r <= B.vw,
     "the notice under the open strip: " + Bs());
@@ -2320,7 +2320,7 @@ try {
   await send("Page.navigate", { url: url13 + "?q=" + S1 }, tab13);
   await shows13("Shared one");
   const terminal13 = await current13();
-  assert.equal(await evaluate(`document.getElementById('goto-id').placeholder`, tab13), "Go to id (e.g. 2230a1)");
+  assert.equal(await evaluate(`document.getElementById('goto-id').placeholder`, tab13), "Find: id, #tag, session…");
   // A unique suffix of a pending question, Enter: straight there, interactive.
   await typeGoto13("2230a1");
   await key13("Enter", "Enter", 13);
@@ -2410,7 +2410,7 @@ try {
   await typeGoto13("../secret");
   await key13("Enter", "Enter", 13);
   V13 = await view13();
-  assert.match(V13.notice, /^Not a question id: \.\.\/secret/);
+  assert.match(V13.notice, /^No question matches: \.\.\/secret/);
   assert.equal(V13.search, before13.search);
   assert.equal((await fetch(url13 + "api/questions/resolve?q=2230a1")).status, 200);
   assert.equal((await fetch(url13 + "api/questions/resolve?q=..%2Fsecret")).status, 400);
@@ -2648,6 +2648,24 @@ try {
   await filterIs14("");
   assert.equal((await view14()).title, "Desk two");
   ok("FHA-M22: Esc in the box clears the filter; the tab stays where it is");
+
+  // The Find box (FHA-REQ28) takes a tag too: it goes to a question the tag
+  // finds and keeps the text as the tab's filter; words of a title work.
+  // falsifying_mutation: in goTo, answer `!p` with gotoBad — this case fails.
+  const find14 = (text) => evaluate(`(document.getElementById('goto-id').value = ${JSON.stringify(text)},
+    document.getElementById('goto').requestSubmit(), true)`, tab14);
+  await find14("#sitting-at:desk-pc");
+  await filterIs14("#sitting-at:desk-pc");
+  await shows14("Desk one");
+  await find14("desk two");
+  await shows14("Desk two");
+  await find14("no such words");
+  await waitFor(`document.getElementById('notice').textContent === 'No question matches: no such words'`, "no match", 4000, tab14);
+  assert.equal((await view14()).title, "Desk two");
+  await evaluate(`document.getElementById('search-input').focus()`, tab14);
+  await key14("Escape", "Escape", 27);
+  await filterIs14("");
+  ok("FHA-REQ28: the Find box takes a tag (kept as the filter) and words of a title; no match moves nothing");
 
   // A tags-only rewrite: the pills change, the page and its draft stay.
   await evaluate(`(document.getElementById('goto-id').value = 'tq-04', document.getElementById('goto').requestSubmit(), true)`, tab14);

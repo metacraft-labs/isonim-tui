@@ -455,7 +455,7 @@ proc sessionFields*(r: Request): seq[string] =
 
 proc filterMatches*(f: QuestionFilter; r: Request): bool =
   ## Whether the question of `r` matches `f` (no terms: every question).
-  not f.active or f.matches(r.tags, r.sessionFields)
+  not f.active or f.matches(r.tags, r.sessionFields, r.title)
 
 proc sessionKey*(r: Request): string =
   ## The session a session pill filters on: `asker`, else `ah_session_id`,

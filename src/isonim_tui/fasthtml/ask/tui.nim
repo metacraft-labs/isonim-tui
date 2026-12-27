@@ -58,7 +58,7 @@
 ## restored draft.
 ##
 ## **Go to** (FHA-AREQ26): `Ctrl+K`, or `/` outside a text field, opens a
-## `Go to id:` prompt on the status row; any part of a question's id
+## `Find:` prompt on the status row; any part of a question's id
 ## (`2230a1`), a whole id or a URL finds it in every state
 ## (`lookup.resolveQuestionId`), with the matches listed above the prompt as
 ## it is typed (`↑` / `↓` pick, `Enter` goes, `Esc` cancels). A pending
@@ -185,7 +185,7 @@ type
 
   HitAction = enum haPrev, haNext, haCancelSend, haDismissError, haFiles, haFilePrev, haFileNext,
                    haFileClose, haBlocking, haGotoMatch,
-                   haFilterTag, haFilterSession, haClearFilter
+                   haFilterTag, haFilterSession, haClearFilter, haClose
 
   Hit = object
     row, col0, col1: int
@@ -203,6 +203,9 @@ type
     text*: string                ## what was typed
     found*: ResolveResult        ## the matches of `text` (live from `GotoLiveChars` characters)
     searched: string             ## the text `found` is for
+    ids: int                     ## the first `ids` of `found.matches` are matches of the id;
+                                 ## the others, pending questions the text filters (FHA-REQ28)
+    filtered: int                ## how many pending questions the text filters
     sel*: int                    ## the highlighted match
     error*: string               ## the last Enter's refusal ("No question matches: …")
 
@@ -219,6 +222,9 @@ type
     readOnlyWhy*: string         ## what a refused Send, message or priority key says
     values*: JsonNode            ## the values the read-only page shows (the recorded answer); nil: its defaults
     epoch*: int                  ## bumped by the client on every change (the view is rebuilt)
+    onStep*: proc(delta: int) {.closure.}  ## Prev / Next within the pane's questions (`--among`);
+                                 ## nil: the pane is locked to one
+    position*, total*: int       ## which of them this is (1-based), of how many still open
 
   AskTui* = ref object
     lock*: ClientLock            ## non-nil in `fasthtml-ask client`
@@ -233,7 +239,7 @@ type
     quitRequested*: bool
     paintedVersion: int
     dismissedError*: int         ## the last `core.errorId` dismissed here (Ctrl+E)
-    message: string              ## a local, transient message (validation)
+    message*: string             ## a local, transient message (validation)
     pendingOutput*: string       ## bytes to write before the next paint
     filesOpen*: bool             ## the referenced-files viewer is shown
     fileQid: string              ## the question the viewer was opened on
@@ -247,6 +253,8 @@ type
     gfx*: GraphicsConfig         ## the graphics tier (gtAsciiFallback: the text renderer)
     rasterCache: Table[string, PageGraphic]  ## pictures by `rasterKey`
     rasterCount*: int            ## pictures drawn (cache misses), for tests and diagnostics
+    kept: Table[string, QuestionView]  ## the form a read-only view (offline, recorded) replaced
+    buildCount*: int             ## how many question views were laid out (tests)
     rasterFailed*: bool          ## the last build fell back to text after a raster failure
     kittySent: HashSet[uint32]   ## Kitty images uploaded to this terminal
     overlayKey: string           ## the pixel-overlay slices at the last paint
@@ -500,8 +508,15 @@ proc recordLock(t: AskTui): ClientLock =
   ## pane's lock (nil on the app's terminal showing a pending question).
   if t.peek.len > 0: t.peekLock else: t.lock
 
+proc viewEpoch(lk: ClientLock): int =
+  ## What of the pane's state a view is built from: a recorded question's
+  ## changes with every record; a pending one takes nothing from the lock, so
+  ## its view (built ahead, or left by Prev / Next) stays good.
+  if lk.readOnly or lk.lead.len > 0: lk.epoch else: 0
+
 proc build(t: AskTui; q: Question; width: int; st: FormState;
            comment: string; readOnly: bool): QuestionView =
+  inc t.buildCount
   let r = t.h.renderer
   let v = QuestionView(q: q, width: width, focus: -1, shownHeld: readOnly,
                        commentsKey: commentsKeyOf(q))
@@ -514,7 +529,7 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
   v.recorded = recorded
   if lk != nil:
     addLines(lk.lead)
-    v.lockEpoch = lk.epoch
+    v.lockEpoch = lk.viewEpoch
   if not q.portable:
     var lines: seq[Line] = @[]
     lines.add plainLine("This question needs a web browser.", TextStyle(bold: true))
@@ -786,6 +801,30 @@ proc setGraphics*(t: AskTui; gfx: GraphicsConfig) =
   t.overlayKey = ""
   t.paintedVersion = -1
 
+proc warm*(t: AskTui; q: Question) =
+  ## Build the view of a pending question that is not on screen yet, its
+  ## pictures included, so that showing it only draws it.
+  if q == nil or t.lock == nil or t.core.isHeld(q.id): return
+  if t.views.hasKey(q.id):
+    # Seen before: its view holds what was typed, and is carried over to an
+    # edited page when shown. Only the pictures are drawn ahead.
+    if q.portable and t.gfx.graphical:
+      try: discard t.graphicBlocks(q, max(20, t.h.cols - 1))
+      except CatchableError: discard     # shown as text, as `build` does
+    return
+  # As a pending question: what the lock says is about the one on screen.
+  let (readOnly, lead) = (t.lock.readOnly, t.lock.lead)
+  t.lock.readOnly = false
+  t.lock.lead = @[]
+  defer:
+    t.lock.readOnly = readOnly
+    t.lock.lead = lead
+  let draft = t.core.draftFor(q.id)
+  let nv = if draft.isSome: t.build(q, t.h.cols, q.form.stateFromValues(draft.get.values), draft.get.comment, false)
+           else: t.build(q, t.h.cols, q.form.initialState, "", false)
+  if draft.isSome: nv.draftEpoch = draft.get.epoch
+  t.views[q.id] = nv
+
 proc currentView(t: AskTui): QuestionView =
   ## The view of the current question, (re)built when it is new, when the
   ## width changed, when Undo restored a draft, or when it became or
@@ -800,7 +839,7 @@ proc currentView(t: AskTui): QuestionView =
   let width = t.h.cols
   var rebuild = v == nil or v.width != width or v.shownHeld != held or v.q != q or
                 v.commentsKey != commentsKeyOf(q) or v.recorded != recorded or
-                (lk != nil and v.lockEpoch != lk.epoch)
+                (lk != nil and v.lockEpoch != lk.viewEpoch)
   if not rebuild and draft.isSome and draft.get.epoch != v.draftEpoch: rebuild = true
   if not rebuild: return v
   var st: FormState
@@ -818,6 +857,12 @@ proc currentView(t: AskTui): QuestionView =
     st = q.form.stateFromValues(draft.get.values)
     comment = draft.get.comment
     epoch = draft.get.epoch
+  elif t.kept.hasKey(q.id):
+    # Pending again (the app came back): what was typed before.
+    let k = t.kept[q.id]
+    st = if k.q == q: k.formState else: carryDraft(k.q.form, k.formState, q.form)
+    comment = k.comment
+    epoch = k.draftEpoch
   elif v != nil and not v.shownHeld:
     # The same page keeps its widgets' state; a page the asker edited in
     # place keeps what the operator had changed, by field name.
@@ -826,7 +871,9 @@ proc currentView(t: AskTui): QuestionView =
     epoch = v.draftEpoch
   else:
     st = q.form.initialState
+  if recorded and v != nil and not v.shownHeld: t.kept[q.id] = v
   let nv = t.build(q, width, st, comment, held)
+  if not held: t.kept.del q.id
   nv.draftEpoch = (if epoch != 0: epoch elif draft.isSome: draft.get.epoch else: 0)
   if v != nil and v.width == width and not held and not v.shownHeld and v.focus >= 0:
     if v.q == q and v.fields.len == nv.fields.len:
@@ -847,7 +894,22 @@ proc forgetGone(t: AskTui) =
   var gone: seq[string] = @[]
   for id in t.views.keys:
     if t.core.find(id) == nil and id != t.peek: gone.add id
-  for id in gone: t.views.del id
+  for id in gone:
+    t.views.del id
+    t.kept.del id
+
+proc unsent*(t: AskTui): int =
+  ## How many questions hold something typed or chosen that was not sent.
+  for id, v in t.views:
+    let e = if v.shownHeld: t.kept.getOrDefault(id) else: v
+    if e != nil and (e.formState != e.q.form.initialState or e.comment.len > 0): inc result
+
+proc leaveQuestion*(t: AskTui) =
+  ## The pane shows another question from now on: until it is painted, no
+  ## row or button of the old one can be clicked.
+  t.shown.setLen(0)
+  t.hits.setLen(0)
+  t.filesOpen = false
 
 # ----------------------------------------------------------------------------
 # Drawing a field
@@ -1134,14 +1196,27 @@ proc clip(s: string; cells: int): string =
   result.add "…"
 
 proc clientHeaderLine(t: AskTui): Line =
-  ## Row 0 of a client pane: which question it is locked to and how it is
-  ## connected; no Prev / Next (the pane never moves).
+  ## Row 0 of a client pane: which question it shows and how it is
+  ## connected. Prev / Next and the way back to the list only when it was
+  ## given several questions (`--among`); a pane locked to one never moves.
   var l: Line = @[]
   var col = 0
   proc add(text: string; st = TextStyle(bg: HeaderBg, fg: "white")) =
     l.add Seg(text: text, style: st)
     col += displayWidth(text)
+  proc button(text: string; action: HitAction) =
+    let x = col
+    add(text, TextStyle(bg: HeaderBg, fg: "bright_white", bold: true))
+    t.hits.add Hit(row: 0, col0: x, col1: col, action: action)
   add(" ")
+  if t.lock.onStep != nil:
+    # First, so that a narrow pane cuts the id and not the way on.
+    button("☰ List q", haClose)
+    add("   ")
+    button("◀ Prev ^P", haPrev)
+    add("  " & (if t.lock.position > 0: $t.lock.position else: "—") & "/" & $t.lock.total & "  ")
+    button("Next ^N ▶", haNext)
+    add("   ")
   add("◆ " & t.lock.id, TextStyle(bg: HeaderBg, fg: "bright_cyan", bold: true))
   if t.lock.headerNote.len > 0:
     add("   " & t.lock.headerNote, TextStyle(bg: HeaderBg, fg: "bright_yellow"))
@@ -1152,7 +1227,7 @@ proc clientHeaderLine(t: AskTui): Line =
     add("[Files (" & $q.files.len & ")]",
         TextStyle(bg: (if t.filesOpen: "bright_black" else: HeaderBg), fg: "bright_cyan", bold: true))
     t.hits.add Hit(row: 0, col0: f0, col1: col, action: haFiles)
-  add("   q / ^Q close", TextStyle(bg: HeaderBg, fg: Muted))
+  if t.lock.onStep == nil: add("   q / ^Q close", TextStyle(bg: HeaderBg, fg: Muted))
   add(spaces(max(0, t.h.cols - col)))
   l
 
@@ -1396,6 +1471,11 @@ proc goToBlocking*(t: AskTui) =
     return
   discard t.core.select(bw[0])
 
+proc closeWord(t: AskTui): string =
+  ## What leaving a client pane is called: with several questions it is the
+  ## way back to the list that opened it.
+  if t.lock.onStep != nil: "back to list" else: "close"
+
 proc helpLine(t: AskTui): Line =
   ## The key help, always on the last row.
   if t.filterPrompt.open:
@@ -1410,17 +1490,20 @@ proc helpLine(t: AskTui): Line =
   let q = t.shownQuestion
   let v = t.currentView
   if t.peek.len > 0:
-    var pairs = @[("Esc", "back"), ("^K", "Go to"), ("PgUp/PgDn ↑↓", "scroll")]
+    var pairs = @[("Esc", "back"), ("^K", "find"), ("PgUp/PgDn ↑↓", "scroll")]
     if q != nil and q.files.len > 0: pairs.add ("^F", "files")
     pairs.add ("^Q", "quit")
     return keyHelp(pairs)
   if t.lock != nil and (v == nil or v.recorded):
     var pairs = @[("PgUp/PgDn ↑↓", "scroll")]
     if q != nil and q.files.len > 0: pairs.add ("^F", "files")
-    pairs.add ("q / ^Q", "close")
+    if t.lock.onStep != nil: pairs.insert(("^P/^N", "prev/next"), 0)
+    pairs.add ("q / ^Q", t.closeWord)
     return keyHelp(pairs)
   if v != nil and v.shownHeld:
-    if t.lock != nil: return keyHelp([("u", "cancel send"), ("q / ^Q", "close")])
+    if t.lock != nil and t.lock.onStep != nil:
+      return keyHelp([("u", "cancel send"), ("^P/^N", "prev/next"), ("q / ^Q", t.closeWord)])
+    if t.lock != nil: return keyHelp([("u", "cancel send"), ("q / ^Q", t.closeWord)])
     return keyHelp([("u", "cancel send"), ("^P/^N", "prev/next"), ("^Q", "quit")])
   var pairs: seq[(string, string)] = @[]
   let f = t.focusedField
@@ -1440,10 +1523,13 @@ proc helpLine(t: AskTui): Line =
       else: pairs.add [("Enter", "open"), ("←→", "change")]
     of fkButton: pairs.add ("Enter", "send answer")
     of fkSendMessage: pairs.add ("Enter", "send message")
-  pairs.add [("Tab", "next"), ("^S", "send")]
+  let among = t.lock != nil and t.lock.onStep != nil
+  pairs.add [("Tab", "next"), ("^S", (if among: "send, go on" else: "send"))]
+  if among: pairs.add ("^P/^N", "prev/next")
+  if among: pairs.add ("^Q", t.closeWord)
   if v == nil or not v.blocking: pairs.add ("^O", "msg")
-  pairs.add ("^Q", (if t.lock != nil: "close" else: "quit"))
-  if t.lock == nil: pairs.add ("^K", "Go to")
+  if not among: pairs.add ("^Q", (if t.lock != nil: t.closeWord else: "quit"))
+  if t.lock == nil: pairs.add ("^K", "find")
   if t.lock == nil: pairs.add ("^T", "filter")
   if q != nil and q.files.len > 0: pairs.add ("^F", "files")
   if t.lock == nil: pairs.add ("^P/^N", "prev/next")
@@ -1775,23 +1861,27 @@ proc scrollBy(t: AskTui; delta: int; keepFocus: bool) =
 proc syncMedia*(t: AskTui)
 
 proc gotoLine(t: AskTui): Line =
-  ## The status row while the prompt is open: `Go to id: <text>` and a caret,
+  ## The status row while the prompt is open: `Find: <text>` and a caret,
   ## then the refusal in red, or how many questions match.
   let st = TextStyle(fg: Accent, bold: true)
-  result = @[Seg(text: " Go to id: ", style: st),
+  result = @[Seg(text: " Find: ", style: st),
              Seg(text: t.goto.text, style: TextStyle(fg: "bright_white", bold: true)),
              Seg(text: " ", style: TextStyle(reverse: true))]
   let f = t.goto.found
   if t.goto.error.len > 0:
     result.add Seg(text: "  " & t.goto.error, style: TextStyle(fg: "bright_red", bold: true))
-  elif t.goto.searched.len > 0 and f.valid:
+  elif t.goto.searched.len > 0:
+    let n = f.total
     let what = if f.exact: "  the whole id"
-               elif f.total == 1: "  1 question"
-               elif f.total == 0: "  no question matches yet"
-               else: "  " & $f.total & " questions"
+               elif n == 1: "  1 question"
+               elif n == 0: "  no question matches yet"
+               elif t.goto.ids == 0: "  " & $n & " questions · Enter: only these"
+               else: "  " & $n & " questions"
     result.add Seg(text: what, style: TextStyle(fg: Muted))
   elif t.goto.text.len > 0 and idQuery(t.goto.text).query.len < GotoLiveChars:
     result.add Seg(text: "  (Enter to look it up)", style: TextStyle(fg: Muted))
+  elif t.goto.text.len == 0:
+    result.add Seg(text: "  part of an id, a #tag, a session or words of the title", style: TextStyle(fg: Muted))
 
 proc filterLine(t: AskTui): Line =
   ## The status row while the filter prompt is open (FHA-REQ27):
@@ -1840,7 +1930,7 @@ proc gotoRows(t: AskTui; room: int): seq[(Line, int)] =
     result.add (l, i)
   let rest = f.matches.len - (first + shown) + more
   if rest > 0 and result.len < room:
-    result.add (plainLine("   … " & $rest & " more: type more of the id", TextStyle(fg: Muted)), -1)
+    result.add (plainLine("   … " & $rest & " more: type more", TextStyle(fg: Muted)), -1)
 
 proc paint*(t: AskTui) =
   ## Rebuild the tree for the current state and flush it through the
@@ -2154,6 +2244,7 @@ proc submitCurrent*(t: AskTui; submitter = -1): SubmitResult =
         break
   of ssHeld, ssCommitted:
     t.message = ""
+    t.kept.del v.q.id
     t.views.del v.q.id      # rebuilt read-only while held, fresh after
   else:
     t.message = result.message
@@ -2301,8 +2392,25 @@ proc gotoJump*(t: AskTui; id: sink string): bool =
   false
 
 proc gotoSearch(t: AskTui) =
-  ## The matches of what is typed now.
-  t.goto.found = resolveQuestionId(t.core.store, t.goto.text, t.core, addr t.gotoCache)
+  ## The matches of what is typed now (FHA-REQ28): the questions whose id
+  ## holds it, then the pending ones it filters by tag, session or title.
+  let f = parseFilter(t.goto.text)
+  var found = if f.hasPrefixTerm and not idQuery(t.goto.text).fromUrl: ResolveResult(raw: t.goto.text)
+              else: resolveQuestionId(t.core.store, t.goto.text, t.core, addr t.gotoCache)
+  t.goto.ids = found.matches.len
+  t.goto.filtered = 0
+  if f.active and not found.exact:
+    var byId = initHashSet[string]()
+    for m in found.matches: byId.incl m.id
+    for id in t.core.filterIds(f):
+      inc t.goto.filtered
+      if id in byId: continue
+      inc found.total
+      if found.matches.len >= MaxResolveMatches: continue
+      let q = t.core.find(id)
+      found.matches.add ResolveMatch(id: id, status: (if t.core.isHeld(id): "held" else: "pending"),
+        title: q.title, originLabel: q.request.originLabel)
+  t.goto.found = found
   t.goto.searched = t.goto.text
   t.goto.sel = 0
 
@@ -2310,17 +2418,33 @@ proc gotoTyped(t: AskTui) =
   ## The text changed: the matches follow it from `GotoLiveChars` characters.
   t.goto.error = ""
   t.paintedVersion = -1
-  if idQuery(t.goto.text).query.len >= GotoLiveChars: t.gotoSearch()
+  if idQuery(t.goto.text).query.len >= GotoLiveChars or parseFilter(t.goto.text).hasPrefixTerm:
+    t.gotoSearch()
   else:
     t.goto.found = ResolveResult()
     t.goto.searched = ""
+    t.goto.ids = 0
+    t.goto.filtered = 0
     t.goto.sel = 0
+
+proc applyFilter*(t: AskTui; query: string)
+
+proc gotoPick(t: AskTui; i: int) =
+  ## Go to the `i`th match; one the text filtered sets the filter too.
+  let i = max(0, min(i, t.goto.found.matches.high))
+  let id = t.goto.found.matches[i].id
+  if i >= t.goto.ids and t.goto.filtered > 1:
+    let query = t.goto.text
+    t.closeGoto()
+    t.applyFilter(query)
+  discard t.gotoJump(id)
 
 proc gotoSubmit*(t: AskTui) =
   ## Enter on the prompt: one match (or a whole id) goes there; several go
   ## to the highlighted one once they are listed (listed first when they
-  ## were not); none, or text that is not an id, is said on the prompt and
-  ## nothing moves.
+  ## were not); none is said on the prompt and nothing moves. A question the
+  ## text found by tag, session or title (not by id) also makes the text the
+  ## terminal's filter, so Prev / Next then walk what it found.
   let text = t.goto.text
   if text.strip.len == 0:
     t.closeGoto()
@@ -2329,16 +2453,11 @@ proc gotoSubmit*(t: AskTui) =
   let listed = t.goto.searched == text and t.goto.found.matches.len > 1
   if t.goto.searched != text: t.gotoSearch()
   let f = t.goto.found
-  if not f.valid:
-    t.goto.error = "Not a question id: " & text.strip
-    return
   if f.matches.len == 0:
-    t.goto.error = "No question matches: " & f.query
+    t.goto.error = "No question matches: " & text.strip
     return
-  if f.exact or f.matches.len == 1:
-    discard t.gotoJump(f.matches[0].id)
-  elif listed:
-    discard t.gotoJump(f.matches[max(0, min(t.goto.sel, f.matches.high))].id)
+  if f.exact or f.matches.len == 1 or listed or t.goto.ids == 0:
+    t.gotoPick(if listed: t.goto.sel else: 0)
   else:
     t.goto.error = ""
 
@@ -2424,13 +2543,16 @@ proc filterKey(t: AskTui; ev: TerminalEvent) =
 
 proc doHit(t: AskTui; a: HitAction; arg = 0) =
   case a
-  of haPrev:
-    if t.peek.len > 0: t.leavePeek() else: t.core.prev()
-  of haNext:
-    t.leavePeek()
-    t.core.next()
+  of haClose: t.quitRequested = true
+  of haPrev, haNext:
+    if t.lock != nil and t.lock.onStep != nil:
+      t.lock.onStep(if a == haPrev: -1 else: 1)
+    elif a == haNext:
+      t.leavePeek()
+      t.core.next()
+    elif t.peek.len > 0: t.leavePeek() else: t.core.prev()
   of haGotoMatch:
-    if arg >= 0 and arg < t.goto.found.matches.len: discard t.gotoJump(t.goto.found.matches[arg].id)
+    if arg >= 0 and arg < t.goto.found.matches.len: t.gotoPick(arg)
   of haCancelSend: t.undoAction(true)
   of haDismissError: t.dismissError()
   of haFiles: t.toggleFiles()
@@ -2883,7 +3005,11 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
     elif ev.isKey("t", {modCtrl}):
       t.openFilter()
     elif ev.isKey("k", {modCtrl}) and t.lock != nil:
-      t.message = "This pane shows " & t.lock.id & " only; Go to is in the questions app."
+      # With several questions the list that opened the pane is where to
+      # search. In a text field the key is the shell's "delete to the end".
+      if t.lock.onStep != nil and t.textFocused: t.message = "Ctrl+Q goes back to the list."
+      elif t.lock.onStep != nil: t.quitRequested = true
+      else: t.message = "This pane shows " & t.lock.id & " only; Go to is in the questions app."
     elif t.lock == nil and (ev.isKey("k", {modCtrl}) or ev.isKey("/") and not t.textFocused):
       t.openGoto()
     elif t.peek.len > 0 and (ev.isKey("escape") or ev.isKey("p", {modCtrl}) or ev.isKey("left", {modAlt})):
@@ -2896,7 +3022,9 @@ proc handleEvent*(t: AskTui; ev: TerminalEvent) =
       t.quitRequested = true
     elif t.lock != nil and (ev.isKey("p", {modCtrl}) or ev.isKey("n", {modCtrl}) or
                             ev.isKey("left", {modAlt}) or ev.isKey("right", {modAlt})):
-      t.message = "This pane shows " & t.lock.id & " only; Prev / Next are in the questions app."
+      if t.lock.onStep != nil:
+        t.lock.onStep(if ev.isKey("n", {modCtrl}) or ev.isKey("right", {modAlt}): 1 else: -1)
+      else: t.message = "This pane shows " & t.lock.id & " only; Prev / Next are in the questions app."
     elif ev.isKey("e", {modCtrl}):
       t.dismissError()
     elif altLevel.len > 0:
