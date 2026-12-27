@@ -719,9 +719,10 @@
       showNotice("0 matches for “" + tabFilter.trim() + "”: nothing to go to — clear the filter to walk every question", true);
       return;
     }
+    var sent = tabSeen;
     api(delta < 0 ? "prev" : "next", tabBody({})).then(function (j) {
       if (j._status >= 400) { showNotice(j.error || ("error " + j._status), true); return; }
-      tabSeen = j.seen || []; tabHistory = j.history || [];
+      takeSeen(sent, j.seen || []); tabHistory = j.history || [];
       applyState(j.state);
       adopt(j.id, j.question);
     }, failed(delta < 0 ? "Prev" : "Next"));
@@ -844,8 +845,30 @@
     if (state && s.version < state.version && !resync) return false;
     resync = false;
     if (s.reconnect_hint) { hint = s.reconnect_hint; drawConn(); }
+    unseeRisen(state, s);
     state = s;
     return true;
+  }
+  function levelRank(q) {
+    // The order the server ranks by, before the age: higher comes first.
+    return q.blocking ? 100 : ["low", "normal", "high", "urgent"].indexOf(q.effective_priority) * 2 + (q.boosted ? 1 : 0);
+  }
+  function takeSeen(sent, got) {
+    // The reply repeats the ids sent with the request; one that rose while it
+    // was on its way (gone from `tabSeen`) stays not yet seen.
+    tabSeen = got.filter(function (id) { return sent.indexOf(id) < 0 || tabSeen.indexOf(id) >= 0; });
+  }
+  function unseeRisen(old, now) {
+    // A question whose priority rose counts as not yet seen in this tab's
+    // sweep, so Next goes to it before any lower one. The one on screen stays
+    // seen.
+    if (!old || !tabSeen.length) return;
+    var was = {}, risen = {};
+    old.questions.forEach(function (q) { was[q.id] = levelRank(q); });
+    now.questions.forEach(function (q) {
+      if (q.id !== tabId && was[q.id] !== undefined && levelRank(q) > was[q.id]) risen[q.id] = true;
+    });
+    tabSeen = tabSeen.filter(function (id) { return !risen[id]; });
   }
   function render(s) {
     // A pushed or fetched state: the list and counts change; the tab's
@@ -1392,6 +1415,7 @@
     var comment = isBlocking(cur) ? "" : $("comment").value;
     if (emptyChoice(cur, response, comment)) { showNotice(EMPTY_CHOICE, true); return; }
     showNotice("Sending…");
+    var sentSeen = tabSeen;
     api("questions/" + encodeURIComponent(cur.id) + "/answer",
         tabBody({ response: response, comment: comment })).then(function (j) {
       if (j._status >= 400) { showNotice("Send failed: " + (j.error || ("error " + j._status)), true); return; }
@@ -1400,7 +1424,7 @@
       sentByTab[cur.id] = true;
       // This tab moves on (`next_id`, its Prev back to the held one); the
       // terminal and the other tabs stay where they are.
-      tabSeen = j.seen || tabSeen; tabHistory = j.history || tabHistory;
+      takeSeen(sentSeen, j.seen || tabSeen); tabHistory = j.history || tabHistory;
       applyState(j.state);
       // The next question comes with the answer (`next_detail`): no second
       // round trip before it is on screen.

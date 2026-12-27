@@ -901,6 +901,41 @@ try {
   const ev3 = readFileSync(join(state3, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(ev3.filter((e) => e.event === "priority.changed").map((e) => e.detail), ["normal -> urgent", "urgent -> low"]);
   ok("key 4 (outside text fields) sets low and keeps the question; --on-priority-cmd gets the level");
+
+  // Normal one was shown before its session's priority rose: it is new again,
+  // so Next goes to it and not on to the lower question never shown.
+  // falsifying_mutation: drop the unseeRisen call (shell.html) — Next shows
+  //   "Normal three", this case fails.
+  q3("q-304", "Normal three", "2026-12-16T13:06:00Z", "s-304");
+  await waitFor(`/\\/4$/.test(document.getElementById('pos').textContent)`, "the fourth question arrived");
+  const levels3 = join(state3, "session-priorities.json"), raised3 = JSON.parse(readFileSync(levels3, "utf8"));
+  raised3.by_session["s-301"] = "high";
+  writeFileSync(levels3, JSON.stringify(raised3));
+  await sleep(2500);                         // several scans (0.5 s each) and their pushes
+  await evaluate(`document.getElementById('next').click(), true`);
+  await waitFor(T("Normal one"), "Next goes back to the risen question");
+  await evaluate(`document.getElementById('next').click(), true`);
+  await waitFor(T("Normal three"), "then on to the one not yet shown");
+  ok("a question whose priority rose after it was shown comes before the lower ones on Next");
+
+  // The rise arrives while a Next is on its way: its reply repeats the ids
+  // the tab sent, and must not make the risen question seen again.
+  // falsifying_mutation: in takeSeen (shell.html) keep every id of `got` —
+  //   the second Next shows "Normal five", this case fails.
+  q3("q-305", "Normal four", "2026-12-16T13:07:00Z", "s-305");
+  q3("q-306", "Normal five", "2026-12-16T13:08:00Z", "s-306");
+  await waitFor(`/\\/6$/.test(document.getElementById('pos').textContent)`, "six questions");
+  await evaluate(`(() => { const real = window.fetch; window.fetch = (u, o) => /\\/next/.test(String(u))
+    ? real(u, o).then((r) => new Promise((done) => setTimeout(() => { window.fetch = real; done(r); }, 3000))) : real(u, o); return true; })()`);
+  await evaluate(`document.getElementById('next').click(), true`);
+  await sleep(300);
+  raised3.by_session["s-302"] = "urgent"; raised3.by_asker["host-p:s-302"] = "urgent";
+  writeFileSync(levels3, JSON.stringify(raised3));
+  assert.equal(await evaluate(`document.getElementById('title').textContent`), "Normal three");  // vacuity: the reply is still on its way
+  await waitFor(T("Normal four"), "the delayed Next", 8000);
+  await evaluate(`document.getElementById('next').click(), true`);
+  await waitFor(T("Normal two"), "then the question that rose meanwhile");
+  ok("a rise that arrives while a Next is on its way is not lost");
   await stopApp(a3);
 
   // --- FHA-M12: question URLs, independent tabs, no Undo button, errors -----

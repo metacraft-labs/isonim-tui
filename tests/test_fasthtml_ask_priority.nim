@@ -221,6 +221,29 @@ suite "FastHTML Ask: Next, Prev and the question on screen":
     c.next()
     check c.current == "q-n3"
 
+  test "a question that rises after it was seen comes before the lower ones":
+    # falsifying_mutation: drop the `c.swept.excl` of a risen question in
+    #   `sortQuestions` — Next goes on to q-n4, this fails.
+    let dir = freshDir("prio-risen")
+    for i in 1 .. 5:
+      discard q(dir, "q-n" & $i, "2026-12-16T10:0" & $i & ":00Z", "s-" & $i, "h:" & $i)
+    let c = newCore(dir, newFakeClock())
+    c.next()
+    c.next()
+    check c.current == "q-n3"
+    writeOverrides(dir, %*{"by_session": {"s-1": "high", "s-3": "high"}})
+    c.rescan()
+    check c.current == "q-n3"                   # nothing on screen moves
+    c.next()
+    check c.current == "q-n1"                   # seen as normal, now high
+    c.next()
+    check c.current == "q-n4"                   # q-n3 was on screen: still seen
+    # Going down makes nothing new.
+    writeOverrides(dir, %*{"by_session": {"s-1": "low"}})
+    c.rescan()
+    c.next()
+    check c.current == "q-n5"
+
   test "a sweep walks the ranked list without ping-pong, then wraps":
     let dir = freshDir("prio-sweep")
     discard q(dir, "q-l1", "2026-12-16T10:00:00Z", "s-l", "h:l", %*{"session_priority": "low"})

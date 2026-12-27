@@ -6,6 +6,9 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask`: a question whose priority rises after it was shown counts as
+  not yet seen, in the terminal and in every browser tab, so **Next** goes to
+  it before any lower one.
 - `fasthtml-ask client --among ID,ID,…` (FHA-REQ29): the pane goes through a
   list of questions. `Ctrl+N` / `Ctrl+P` or the header's buttons move to the
   next and previous open one, Send goes on to the next at once, and the pane

@@ -111,6 +111,10 @@ proc tag*(p: PriorityInfo): string =
   of prNormal: (if p.boosted: "[NORM+]" else: "")
   of prLow: "[LOW]"
 
+proc levelRank*(p: PriorityInfo): int =
+  ## What `rankCmp` compares before the age: higher sorts first.
+  if p.blocking: high(int) else: ord(p.effective) * 2 + ord(p.boosted)
+
 proc rankCmp*(a, b: PriorityInfo; aCreated, bCreated, aId, bId: string): int =
   ## The queue order: blocking first, then effective priority descending,
   ## boosted first, `created_at` ascending, id ascending.

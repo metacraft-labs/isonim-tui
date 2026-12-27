@@ -115,6 +115,7 @@ type
     overridesStamp: string             ## its `statStamp` when read ("" = never)
     history*: seq[string]              ## questions visited before `current` (Prev pops)
     swept*: HashSet[string]            ## seen in the current Next sweep
+    levels: Table[string, int]         ## each question's `levelRank` when last ranked
     filter*: QuestionFilter            ## the terminal's tag / session filter (FHA-REQ27)
     nextOrder: int
     lastScan: float
@@ -195,6 +196,8 @@ proc priorityOf*(c: AskCore; q: Question): PriorityInfo =
 
 proc sortQuestions(c: AskCore): bool =
   ## Order the list by rank (`priority.rankCmp`); true when the order changed.
+  ## A question that rose since it was last ranked counts as not yet seen, so
+  ## Next goes to it before any lower one; the one on screen stays seen.
   var before: seq[string] = @[]
   for q in c.questions: before.add q.id
   var keyed: seq[(PriorityInfo, Question)] = @[]
@@ -202,7 +205,13 @@ proc sortQuestions(c: AskCore): bool =
   keyed.sort(proc(a, b: (PriorityInfo, Question)): int =
     rankCmp(a[0], b[0], a[1].request.createdAt, b[1].request.createdAt, a[1].id, b[1].id))
   c.questions.setLen(0)
-  for (_, q) in keyed: c.questions.add q
+  var levels = initTable[string, int]()
+  for (p, q) in keyed:
+    c.questions.add q
+    levels[q.id] = p.levelRank
+    if q.id != c.current and levels[q.id] > c.levels.getOrDefault(q.id, high(int)):
+      c.swept.excl q.id
+  c.levels = levels
   for i, q in c.questions:
     if before[i] != q.id: return true
 
