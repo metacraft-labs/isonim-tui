@@ -692,6 +692,28 @@ suite "terminal: tags, clicks and Ctrl+T":
     check not core.filter.active
     check "matching" notin t.screenText[0]
 
+  test "Enter applies the whole text of the prompt, typed or pasted":
+    # The prompt is closed before its text is parsed; `just test-asan` also
+    # checks that the text is still owned then.
+    const Long = "session:host-a:w1 " & DeskFilter
+    let (_, core, t) = tuiOn("tui-ctrl-t-whole", Q5, cols = 120)
+    for pasted in [false, true]:
+      checkpoint "pasted: " & $pasted
+      t.handleEvent(keyEvent("t", {modCtrl}))
+      t.handleEvent(keyEvent("u", {modCtrl}))
+      if pasted:
+        var ev = TerminalEvent(kind: ekPaste, `type`: "paste")
+        ev.paste.text = Long
+        t.handleEvent(ev)
+      else:
+        t.typeText(Long)
+      check t.filterPrompt.text == Long
+      t.handleEvent(keyEvent("enter"))
+      t.paint()
+      check not t.filterPrompt.open
+      check core.filter.query == Long
+      check core.filter.active
+
   test "negative control: Ctrl+T with no match says so and moves nothing":
     let (_, core, t) = tuiOn("tui-ctrl-t-zero", Q3)
     t.handleEvent(keyEvent("t", {modCtrl}))
