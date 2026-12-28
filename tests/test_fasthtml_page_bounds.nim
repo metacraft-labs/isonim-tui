@@ -8,6 +8,8 @@
 ## falsifying_mutation: let the first row of a file link be negative in
 ##   `rasterizeFragment` — "a file link" fails.
 ## falsifying_mutation: keep every number in `chartValue` — "a chart" fails.
+## falsifying_mutation: charge a picture only when it decodes — "a picture that
+##   does not decode" fails.
 ## negative_control: the first test of each suite, an ordinary page.
 
 import std/[base64, json, strutils, unittest]
@@ -129,3 +131,57 @@ suite "a chart":
         let svg = chartSvg(parseJson("{\"type\":\"" & kind & "\",\"series\":[{\"values\":[" & values & "]}]}"))
         check "nan" notin svg.toLowerAscii and "inf" notin svg.toLowerAscii
         check $low(int) notin svg
+
+suite "a picture that does not decode":
+  # Sixteen rows of a one-bit picture; the last row names no PNG filter.
+  let good = encodePng(16, 16, newSeq[uint8](16 * 16 * 4))
+  let bad = good[0 ..< good.len - 20] & "x" & good[good.len - 19 .. ^1]
+  proc img(file: string): string =
+    "<img alt=\"none\" src=\"data:image/png;base64," & base64.encode(file) & "\">"
+  proc pictures(html: string; budget: ImageBudget): int =
+    var opts = defaultLayoutOptions(760, rtkDark)
+    opts.images = budget
+    for op in layoutRichHtml(html, opts, makeTtfMeasurer(nil)).ops:
+      if op.kind == ropImage: inc result
+
+  test "leaves the ones after it their place while there is room":
+    check pictures(img(bad) & img(good), ImageBudget(left: 2 * 1024)) == 1
+
+  test "counts by the size its header asks for":
+    let budget = ImageBudget(left: 2 * 1024)
+    check pictures(img(bad) & img(bad) & img(good), budget) == 0
+    check budget.left == 0
+
+  test "and a file whose header is not first, or not alone, is no picture":
+    proc chunk(kind, data: string): string =
+      var c = 0xFFFFFFFF'u32
+      for ch in kind & data:
+        c = c xor uint32(ord(ch))
+        for _ in 0 ..< 8: c = if (c and 1) != 0: 0xEDB88320'u32 xor (c shr 1) else: c shr 1
+      c = c xor 0xFFFFFFFF'u32
+      for v in [uint32(data.len)]:
+        for s in [24, 16, 8, 0]: result.add char((v shr s) and 255)
+      result.add kind & data
+      for s in [24, 16, 8, 0]: result.add char((c shr s) and 255)
+    let small = encodePng(1, 1, newSeq[uint8](4))
+    let header = small[8 ..< 33]
+    check decodePng(good).width == 16
+    for (name, file) in {"text first": good[0 ..< 8] & chunk("tEXt", "a\0b") & good[8 .. ^1],
+                         "two headers": good[0 ..< 8] & header & good[8 .. ^1],
+                         "a second one later": good[0 ..< 33] & header & good[33 .. ^1]}:
+      checkpoint name
+      expect PngDecodeError: discard decodePng(file)
+      let budget = ImageBudget(left: 1 shl 20)
+      check pictures(img(file), budget) == 0
+
+  test "and so do all pictures of a page, in every part of it":
+    let budget = ImageBudget(left: 3 * 1024)
+    let g1 = rasterizeFragment(config(), img(good) & img(good), "", 60, images = budget)
+    check g1.imageBytes == 2 * 1024
+    check budget.left == 1024
+    let g2 = rasterizeFragment(config(), img(good) & img(good), "", 60, images = budget)
+    check g2.imageBytes == 1024
+    check budget.left == 0
+    # What did not fit is known, so that the part is drawn again with room.
+    check g1.leftOut == 0
+    check g2.leftOut == 1024

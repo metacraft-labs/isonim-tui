@@ -505,18 +505,25 @@ proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
   # The page's pictures share one limit, however its controls divide it.
   var mine: HashSet[string]
   var pageBytes = 0
+  let images = newImageBudget()
   for b in result:
     if b.kind != bkGraphic: continue
     let bc = blockCols(b, cols)
     let key = t.gfx.rasterKey(q.id, b.html, css, bc)
     if key in mine: continue
+    # A picture that did not fit in the page's budget is drawn when it does.
+    let old = t.rasterCache.getOrDefault(key)
+    if old != nil and old.leftOut > 0 and old.leftOut <= images.left - old.imageBytes:
+      t.rasterCache.del key
     if not t.rasterCache.hasKey(key):
       let g = rasterizeFragment(t.gfx, b.html, (if t.gfx.textProse: "" else: css), bc, b.refs,
-                                key, maxBytes = MaxCanvasBytes - pageBytes,
+                                key, maxBytes = MaxCanvasBytes - pageBytes, images = images,
                                 makeRoom = proc (bytes: int) = t.makeRoom(bytes, mine))
       inc t.rasterCount
       if g != nil: g.prepareCells(t.gfx)
       t.rasterCache[key] = g
+    elif t.rasterCache[key] != nil:
+      images.left = max(0, images.left - t.rasterCache[key].imageBytes)
     mine.incl key
     pageBytes += t.rasterCache[key].canvasBytes
     if pageBytes > MaxCanvasBytes:

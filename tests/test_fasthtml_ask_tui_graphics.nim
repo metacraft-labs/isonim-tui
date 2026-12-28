@@ -34,7 +34,7 @@
 ## negative_control: an empty fragment draws nothing (nil); `--graphics=off`
 ##   paints the semantic text renderer's rows and no escape at all.
 
-import std/[unittest, json, os, strutils, sequtils, options, times, sets]
+import std/[base64, unittest, json, os, strutils, sequtils, options, times, sets]
 from std/unicode import runes
 import isonim_tui except GraphicsTier, gtKittyPlaceholder, gtKittyDirect, gtSixelNative, gtITerm2Direct, gtUnicodeOctant, gtUnicodeSextant, gtAsciiFallback  # nim-termctl's tiers; this suite means fasthtml/graphics'
 import isonim_tui/events
@@ -349,6 +349,35 @@ suite "FHA-M6: the page as pictures":
     check not t.rasterFailed
     check t.rasterCount == 100
     check t.pictures.len == 100
+
+  test "a picture that did not fit is drawn when the page has room":
+    # Two files name 128 MiB each in their headers and hold a pixel; they count
+    # all the same, and leave no room for the third.
+    proc named(side: uint32): string =
+      result = encodePng(1, 1, [1'u8, 2, 3, 4])
+      for i in 0 .. 3:
+        result[16 + i] = char((side shr (24 - 8 * i)) and 255)
+        result[20 + i] = result[16 + i]
+      var c = 0xFFFFFFFF'u32
+      for i in 12 ..< 29:
+        c = c xor uint32(ord(result[i]))
+        for _ in 0 ..< 8: c = if (c and 1) != 0: 0xEDB88320'u32 xor (c shr 1) else: c shr 1
+      c = c xor 0xFFFFFFFF'u32
+      for i in 0 .. 3: result[29 + i] = char((c shr (24 - 8 * i)) and 255)
+    proc img(file: string): string =
+      "<img alt=\"left out\" src=\"data:image/png;base64," & base64.encode(file) & "\">"
+    var px = newSeq[uint8](200 * 200 * 4)
+    for i in 0 ..< 200 * 200: (px[i * 4] = 255; px[i * 4 + 2] = 255; px[i * 4 + 3] = 255)
+    let small = "<input type=\"text\" name=\"a\">" & img(encodePng(200, 200, px)) &
+      "<input type=\"text\" name=\"b\">"
+    let big = img(named(5792))
+    let (dir, core, t, _) = setup("gfx-budget", gtKittyPlaceholder, html = "<form>" & big & big & small & "</form>")
+    check not t.pictures.anyIt(it.img.hasColour(255, 0, 255, tol = 4))
+    discard addQuestion(dir, "q-001", "Rollout plan", html = "<form>" & small & "</form>",
+                        createdAt = "2026-12-16T10:00:00Z", extra = %*{"revision": 2})
+    core.rescan()
+    t.paint()
+    check t.pictures.anyIt(it.img.hasColour(255, 0, 255, tol = 4))
 
   test "the hybrid split: pictures between native controls, in document order":
     let doc = parseHtml(RichPage)

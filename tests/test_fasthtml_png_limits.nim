@@ -17,7 +17,7 @@
 ## falsifying_mutation: drop the canvas check in `rasterizeDisplayList` — "a
 ##   picture that makes the page too tall" fails; its negative_control is "a
 ##   page of ordinary height is drawn".
-## falsifying_mutation: do not count a decoded picture in `layoutImage` — "the
+## falsifying_mutation: do not take a picture from the budget in `decodeImageSrc` — "the
 ##   pictures of a page share one limit" fails.
 
 import std/[base64, options, os, strutils, times, unittest]
@@ -319,8 +319,8 @@ suite "page canvas":
     let one = img(pngFile(4, 4, 8, Grey, zlibStored(repeat("\x00\x01\x02\x03\x04", 4))))
     proc drawn(limit: int): int =
       var opts = defaultLayoutOptions(760, rtkDark)
-      check opts.maxImageBytes == MaxPageImageBytes
-      opts.maxImageBytes = limit
+      check opts.images.left == MaxPageImageBytes
+      opts.images.left = limit
       for op in layoutRichHtml(repeat(one, 5), opts, makeTtfMeasurer(nil)).ops:
         if op.kind == ropImage: inc result
     check drawn(5 * 64) == 5

@@ -60,7 +60,7 @@ import ./rich_html/[layout_engine, rgba_raster, truetype_raster, raster, png, ti
                     cell_render, emit]
 
 export RichThemeKind, FontPack, RgbaImage, hasTrueType, loadDefaultFontPack, loadFontPack, fontDirs,
-  MaxCanvasBytes
+  MaxCanvasBytes, ImageBudget, newImageBudget
 
 type
   GraphicsTier* = enum
@@ -129,6 +129,8 @@ type
     img*: RgbaImage              ## cols*cellW x rows*cellH pixels
     cols*, rows*: int
     refs*: seq[GraphicRef]
+    imageBytes*: int       ## what its pictures took from the page's budget
+    leftOut*: int          ## the smallest picture that did not fit in it (0: all did)
     lines*: seq[Line]            ## the cell rows (placeholder and Unicode tiers)
     imageIds*: seq[uint32]       ## Kitty image ids, one per chunk of `KittyChunkRows` rows
     uploads*: seq[string]        ## the Kitty upload of each chunk (placeholder, direct)
@@ -644,16 +646,21 @@ proc drawsSomething(dl: RichDisplayList): bool =
 proc rasterizeFragment*(cfg: GraphicsConfig; html, css: string; cols: int;
                         refs: seq[(string, string)] = @[]; key = "";
                         maxBytes = MaxCanvasBytes;
+                        images: ImageBudget = nil;
                         makeRoom: proc (bytes: int) = nil): PageGraphic =
   ## `html` drawn `cols` cells wide, with its file links (`refs`: element id,
   ## href) located in cells; nil when it draws nothing (no operations, or a
   ## zero height). A failure of the renderer raises, and so does a picture
-  ## over `maxBytes`: the caller shows the page as text. `makeRoom` is told what
-  ## the picture is about to take.
+  ## over `maxBytes`: the caller shows the page as text. The pictures in `html`
+  ## are taken from `images` (nil: a budget of their own). `makeRoom` is told
+  ## what the picture is about to take.
   if cfg.fonts.isNil or not cfg.fonts.hasTrueType:
     raise newException(ValueError, "no TrueType font to draw text with")
   var opts = defaultLayoutOptions(cfg.pixelWidth(cols), cfg.theme)
   if css.len > 0: opts.cssRules = parseLightweightCss(css)
+  if images != nil: opts.images = images
+  let imagesBefore = opts.images.left
+  opts.images.leftOut = 0
   let res = layoutHtmlWithBoxes(html, opts, makeTtfMeasurer(cfg.fonts))
   let dl = res.displayList
   if not drawsSomething(dl) or dl.height <= 0: return nil
@@ -663,7 +670,9 @@ proc rasterizeFragment*(cfg: GraphicsConfig; html, css: string; cols: int;
     makeRoom(dl.width * height * 4)
   let img = rasterizeDisplayList(dl, cfg.fonts, scrollY = 0, viewHeight = height,
                                  maxBytes = maxBytes)
-  result = PageGraphic(key: key, img: img, cols: cols, rows: rows)
+  result = PageGraphic(key: key, img: img, cols: cols, rows: rows,
+                       imageBytes: imagesBefore - opts.images.left,
+                       leftOut: opts.images.leftOut)
   for (id, href) in refs:
     let (found, box) = res.findBoxById(id)
     if not found or box.w <= 0: continue

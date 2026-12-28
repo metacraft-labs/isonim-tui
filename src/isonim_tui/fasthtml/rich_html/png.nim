@@ -518,9 +518,11 @@ proc decodePng*(data: openArray[uint8];
     if crc32(crcInput) != uint32(be32(data, pos + 8 + len)):
       fail("chunk " & kind & "'s CRC does not match")
     let body = pos + 8
+    if pos == 8 and kind != "IHDR": fail("the first chunk is " & escape(kind) & ", not IHDR")
     case kind
     of "IHDR":
       if len != 13: fail("IHDR is " & $len & " bytes, not 13")
+      if pos != 8: fail("a second IHDR")
       width = dimension(data, body)
       height = dimension(data, body + 4)
       depth = int(data[body + 8])
@@ -647,6 +649,16 @@ proc decodePng*(data: openArray[uint8];
     for (x0, y0, dx, dy) in Adam7:
       pass(x0, y0, dx, dy)
   img
+
+proc pngPixelBytes*(data: string): int =
+  ## What the pixels of the PNG file `data` take by the size its header names,
+  ## at most `high(int32)`; 0 when it does not start as a PNG file does. Reads
+  ## the header only.
+  if data.len < 24 or not data.startsWith(PngSignature) or data[12 ..< 16] != "IHDR": return 0
+  var sides: array[2, int64]
+  for i in 0 ..< 8: sides[i div 4] = sides[i div 4] * 256 + int64(ord(data[16 + i]))
+  if sides[0] > 0 and sides[1] > int64(high(int32)) div RgbaChannels div sides[0]: return high(int32)
+  int(sides[0] * sides[1] * RgbaChannels)
 
 proc decodePng*(data: string; limit = MaxDecodedPngBytes): DecodedPng =
   decodePng(data.toOpenArrayByte(0, data.len - 1), limit)

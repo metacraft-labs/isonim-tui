@@ -11,9 +11,10 @@ section expands the commit summary into 1–3 sentences of context.
   length the size needs. Anything else is a `PngDecodeError`, so the page
   shows the picture's alternative text. `decodePng` takes another `limit`.
 - A page whose pictures would take more than 256 MiB together is not drawn as
-  pictures; `fasthtml-ask` shows it as text. The embedded pictures of one part
-  of a page (what stands between two controls) share a limit of 256 MiB; one
-  that does not fit shows its alternative text.
+  pictures; `fasthtml-ask` shows it as text. The pictures a page embeds share a
+  limit of 256 MiB, each counted by the size its header names, whether it
+  decodes or not; one that does not fit shows its alternative text.
+- A `colspan` is at most 1000, and a chart leaves out numbers over 1e300.
 - `fasthtml-ask` listens on `127.0.0.1` by default. `--host` with any other
   address prints a warning that the traffic is plain HTTP, and a
   `--public-host` that the address does not serve prints one too.

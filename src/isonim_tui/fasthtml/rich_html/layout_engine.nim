@@ -211,11 +211,19 @@ type
     theme*: RichTheme
     cssRules*: seq[RichCssRule]
     uaReset*: bool    ## When true, omit the decorative UA margins/rules (pure CSS mode)
-    maxImageBytes*: int
-      ## What the decoded pictures of one layout may take together; a picture
-      ## that does not fit is drawn as its alt text.
+    images*: ImageBudget
+      ## Shared by the layouts of one page, so that its pictures share it.
+
+  ImageBudget* = ref object
+    ## What the pictures of a page may still take, decoded. A picture counts by
+    ## the size its header names, whether it decodes or not, so the budget
+    ## bounds the time too; one that does not fit is drawn as its alt text.
+    left*: int
+    leftOut*: int    ## what the smallest picture that did not fit asked for; 0: all did
 
 const MaxPageImageBytes* = 2 * MaxDecodedPngBytes
+
+proc newImageBudget*(): ImageBudget = ImageBudget(left: MaxPageImageBytes)
 
 func rgba*(r, g, b: int; a = 255): RgbaColor {.inline.} =
   RgbaColor(r: uint8(clamp(r, 0, 255)), g: uint8(clamp(g, 0, 255)),
@@ -671,7 +679,7 @@ func defaultLayoutOptions*(widthPx = 760; kind = rtkDark): LayoutOptions =
     baseFontSize: 15,
     theme: themeFor(kind),
     uaReset: false,
-    maxImageBytes: MaxPageImageBytes,
+    images: newImageBudget(),
   )
 
 # ---------------------------------------------------------------------------
@@ -1617,7 +1625,6 @@ type
     pendingMarginBottom: float32
     hasBlockSibling: bool
     effOpacity: float32
-    imageBytes: int      ## taken by the pictures decoded so far
 
 func computedToInline(st: ComputedStyle; effOpacity: float32): InlineStyle =
   let op = st.opacity * effOpacity
@@ -2045,13 +2052,21 @@ proc layoutSvgNode(ctx: LayoutCtx; svg: RichNode; x, maxW: float32; st: Computed
 # Block, Flex, Table & Code Layout Engine
 # ---------------------------------------------------------------------------
 
-proc decodeImageSrc*(src: string; limit = MaxDecodedPngBytes): DecodedPng =
+proc decodeImageSrc*(src: string; budget: ImageBudget = nil): DecodedPng =
   ## The pixels of a `data:image/png;base64,…` source; an empty image when
-  ## it is anything else or does not decode within `limit` bytes. Never raises.
+  ## it is anything else, does not decode, or does not fit in `budget`, which
+  ## it is taken from. Never raises.
   const prefix = "data:image/png;base64,"
   if not src.startsWith(prefix): return
   try:
-    result = decodePng(base64.decode(src[prefix.len .. ^1]), limit)
+    let file = base64.decode(src[prefix.len .. ^1])
+    if budget != nil:
+      let bytes = pngPixelBytes(file)
+      if bytes > budget.left:
+        budget.leftOut = if budget.leftOut == 0: bytes else: min(budget.leftOut, bytes)
+        return
+      budget.left -= bytes
+    result = decodePng(file)
   except CatchableError:
     result = DecodedPng()
 
@@ -2059,9 +2074,7 @@ proc layoutImage(ctx: LayoutCtx; node: RichNode; x, maxW: float32; st: ComputedS
   ## A block image: its natural size (or its `width` / `height` attributes),
   ## scaled down to the available width with the aspect ratio kept. An image
   ## that does not decode is drawn as its alt text.
-  let dec = decodeImageSrc(node.attrs.getOrDefault("src", ""),
-                           min(MaxDecodedPngBytes, ctx.opts.maxImageBytes - ctx.imageBytes))
-  ctx.imageBytes += dec.rgba.len
+  let dec = decodeImageSrc(node.attrs.getOrDefault("src", ""), ctx.opts.images)
   if dec.width <= 0 or dec.height <= 0:
     let alt = node.attrs.getOrDefault("alt", "")
     if alt.len > 0:
