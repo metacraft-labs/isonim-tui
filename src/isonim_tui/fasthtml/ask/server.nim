@@ -70,11 +70,15 @@ type
     clients: seq[SseClient]
     mimes: MimeDB
     running: bool
+    closed: bool                 ## `close` has already run
+    serveStarted: bool           ## `serve` has been entered
+    serveFinished: bool          ## `serve` has left its accept loop
     lookupCache: LookupCache     ## content of questions that are not pending (`GET /api/question/<id>`)
     resolveCache: ResolveCache   ## `request.json` metadata for `GET /api/questions/resolve`
     stateText: string            ## `shellState` serialized at `stateVersion` (`stateTextNow`)
     stateVersion: int            ## the core's version `stateText` is of; -1: none yet
     stateSerializations*: int    ## how many times the state was serialized for it (tests)
+    closeOnNextRequest*: bool    ## tests: the next request handler calls `close`
 
 proc newToken*(): string =
   ## 128 random bits, hex encoded.
@@ -706,8 +710,16 @@ proc withCookie(s: AskServer; headers: openArray[(string, string)]): HttpHeaders
   result["Set-Cookie"] = s.cookieName & "=" & s.cookieValue & "; Path=/; Max-Age=" &
     $CookieMaxAgeSecs & "; HttpOnly; SameSite=Lax"
 
+proc close*(s: AskServer)
+
 proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
   {.cast(gcsafe).}:
+    if s.closeOnNextRequest:
+      # Tests call `close` from inside a handler. `acceptRequest` has
+      # already returned and `serve` is waiting on the next accept, so
+      # this is the re-entrant drain path.
+      s.closeOnNextRequest = false
+      s.close()
     var path = decodeUrl(req.url.path, decodePlus = false)
     var access = acOpen
     let meth = req.reqMethod
@@ -912,7 +924,15 @@ proc newAskServer*(core: AskCore; host = "127.0.0.1"; port = 0; token = "";
 proc serve*(s: AskServer) {.async.} =
   ## Accept connections until `close`. Run with `asyncCheck`.
   let srv = s
+  srv.serveStarted = true
+  defer: srv.serveFinished = true
   proc cb(req: Request) {.async, gcsafe.} =
+    {.cast(gcsafe).}:
+      if not srv.running:
+        # `close` wakes a pending accept with a loopback connection, then
+        # drops that client here so it is not handled as a request.
+        if not req.client.isClosed: req.client.close()
+        return
     try:
       await handle(srv, req)
     except CatchableError as e:
@@ -929,10 +949,79 @@ proc serve*(s: AskServer) {.async.} =
     else:
       await sleepAsync(10)
 
+const ClosePollLimit = 32
+  ## Bound on `poll` rounds `close` will run while waiting for `serve` to
+  ## leave its accept loop. Each round is at most 10 ms, so the wait is
+  ## finite even if the wake-up connection never completes.
+
+proc acceptWakeHost(s: AskServer): string =
+  ## Address a loopback wake-up connection can reach. A wildcard bind is
+  ## not a destination.
+  case s.bindHost
+  of "", "0.0.0.0": "127.0.0.1"
+  of "::", "[::]": "::1"
+  else: s.bindHost
+
+proc wakeAccept(s: AskServer) =
+  ## Queue one loopback connection so a pending `accept` can complete
+  ## successfully. Closing the listen fd first makes `accept` fail with a
+  ## new `OSError`. Driving the failed future releases the callbacks, but
+  ## under ORC that error is later collected without being freed and
+  ## LeakSanitizer reports it. A successful accept allocates no such error.
+  if s.http == nil: return
+  let host = s.acceptWakeHost
+  let domain = if ':' in host: Domain.AF_INET6 else: Domain.AF_INET
+  var sock = osInvalidSocket
+  try:
+    sock = createNativeSocket(domain, SOCK_STREAM, IPPROTO_TCP)
+    if sock == osInvalidSocket: return
+    sock.setBlocking(true)
+    let ai = getAddrInfo(host, s.port, domain)
+    try:
+      discard posix.connect(sock, ai.ai_addr, ai.ai_addrlen)
+    finally:
+      freeAddrInfo(ai)
+  except CatchableError:
+    discard
+  finally:
+    if sock != osInvalidSocket:
+      try: sock.close()
+      except CatchableError: discard
+
+proc finishPendingAccept(s: AskServer) =
+  ## Drive the dispatcher until `serve` has left its accept loop.
+  ##
+  ## `close` is synchronous, so a caller that never polls again (the app
+  ## after its loop, a test fixture) would otherwise leave `serve` blocked
+  ## on `acceptRequest`. The wait is bounded by `ClosePollLimit`.
+  ##
+  ## `close` may also run inside a request handler or another dispatcher
+  ## callback. Nested `poll` is then unavoidable if the listen socket must
+  ## be closed before `close` returns: the pending accept completes only
+  ## when the dispatcher reads that socket, and closing the socket first
+  ## is what produces the leaked `OSError`. `running` is already false and
+  ## SSE clients are already completed, so the nested rounds only retire
+  ## this server's accept and in-flight handlers. The same bound applies.
+  var n = 0
+  while not s.serveFinished and n < ClosePollLimit:
+    try: poll(10)
+    except ValueError: break
+    inc n
+
 proc close*(s: AskServer) =
+  ## Stop accepting, drop SSE clients, finish a pending accept, and close
+  ## the listen socket. Idempotent. Safe before `serve` has started: there
+  ## is no accept to finish, and the listen socket is closed.
+  if s.closed: return
+  s.closed = true
   s.running = false
   for c in s.clients:
     if not c.done.finished: c.done.complete()
   s.clients = @[]
-  try: s.http.close()
-  except CatchableError: discard
+  if s.serveStarted and not s.serveFinished:
+    s.wakeAccept()
+    s.finishPendingAccept()
+  if s.http != nil:
+    try: s.http.close()
+    except CatchableError: discard
+
