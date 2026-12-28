@@ -7,6 +7,7 @@
 ## falsifying_mutation: drop the clamp in `cellColspan` — "a column span" fails.
 ## falsifying_mutation: let the first row of a file link be negative in
 ##   `rasterizeFragment` — "a file link" fails.
+## falsifying_mutation: keep every number in `chartValue` — "a chart" fails.
 ## negative_control: the first test of each suite, an ordinary page.
 
 import std/[base64, json, strutils, unittest]
@@ -86,3 +87,45 @@ suite "a file link":
         for r in g.refs:
           check r.row in 0 ..< g.rows
           check r.col0 in 0 .. g.cols and r.col1 in 0 .. g.cols
+
+suite "a chart":
+  proc chart(kind, values: string): string =
+    "<figure data-ah-chart='{\"type\":\"" & kind & "\",\"x\":[\"a\",\"b\",\"c\"],\"series\":[{\"name\":\"s\",\"values\":[" &
+      values & "]}]}'></figure>"
+
+  proc text(page: string): string =
+    let doc = parseHtml(page)
+    for b in layoutPage(doc, extractForm(doc), 80):
+      for l in b.lines:
+        for s in l: result.add s.text
+        result.add "\n"
+
+  test "of ordinary values is drawn, as a picture and as text":
+    for kind in ["bar", "line", "scatter"]:
+      checkpoint kind
+      check draw(chart(kind, "1, -2, 3.5")).len == 1
+      check "3.5" in text(chart(kind, "1, -2, 3.5"))
+      check "invalid" notin chartSvg(parseJson("{\"type\":\"" & kind & "\",\"series\":[{\"values\":[1e200,-1e200]}]}"))
+
+  test "of equal values, however small or large, stays inside its picture":
+    for kind in ["bar", "line", "scatter"]:
+      for values in ["-70000000", "-5, -3", "-1e10, -1e10", "-1e300", "1e300", "0", "7, 7"]:
+        checkpoint kind & " " & values
+        let page = chart(kind, values)
+        check draw(page).len == 1
+        discard text(page)
+        let svg = parseHtml(chartSvg(parseJson("{\"type\":\"" & kind & "\",\"series\":[{\"values\":[" & values & "]}]}")))
+        for n in svg.root.children[0].children:
+          for name in ["y", "cy"]:
+            if n.tag in ["rect", "circle"] and n.attr(name).len > 0:
+              check parseInt(n.attr(name)) in 0 .. 180
+
+  test "leaves out a value no chart can place":
+    for kind in ["bar", "line", "scatter"]:
+      for values in ["1e308, -1e308, 2", "1e999, 1, 2", "-1e999, 1, 2", "1e308, -1e308", "1e999"]:
+        checkpoint kind & " " & values
+        discard draw(chart(kind, values))
+        discard text(chart(kind, values))
+        let svg = chartSvg(parseJson("{\"type\":\"" & kind & "\",\"series\":[{\"values\":[" & values & "]}]}"))
+        check "nan" notin svg.toLowerAscii and "inf" notin svg.toLowerAscii
+        check $low(int) notin svg

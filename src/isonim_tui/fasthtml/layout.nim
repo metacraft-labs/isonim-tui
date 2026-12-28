@@ -685,6 +685,16 @@ proc tableBlock(t: FhNode; width: int; style: TextStyle; ctx: LayoutCtx): seq[Bl
   lines.add rule("└", "┴", "┘")
   result.add linesBlock(lines)
 
+func chartValue(v: JsonNode): float =
+  ## A chart's number; NaN, which leaves the value out, for anything else and
+  ## for a number so large that the distance between two is not one.
+  const Largest = 1e300
+  let f = case v.kind
+          of JInt: float(v.num)
+          of JFloat: v.fnum
+          else: NaN
+  if abs(f) <= Largest: f else: NaN
+
 proc chartBlock(spec: JsonNode; width: int): seq[Line] =
   ## A text rendering of the kit's declarative chart: horizontal bars for
   ## `bar`, a sparkline per series for `line` and `scatter`.
@@ -701,10 +711,7 @@ proc chartBlock(spec: JsonNode; width: int): seq[Line] =
       var vals: seq[float] = @[]
       if s.hasKey("values") and s["values"].kind == JArray:
         for v in s["values"]:
-          vals.add(case v.kind
-                   of JInt: float(v.num)
-                   of JFloat: v.fnum
-                   else: NaN)
+          vals.add chartValue(v)
       series.add (s.getOrDefault("name").getStr(""), vals)
   if series.len == 0: return @[plainLine("(chart: no series)", TextStyle(fg: Muted))]
   var hi = -Inf
@@ -1042,10 +1049,7 @@ proc chartSvg*(spec: JsonNode; widthPx = 560): string =
       var vals: seq[float] = @[]
       if sr.hasKey("values") and sr["values"].kind == JArray:
         for v in sr["values"]:
-          vals.add(case v.kind
-                   of JInt: float(v.num)
-                   of JFloat: v.fnum
-                   else: NaN)
+          vals.add chartValue(v)
       series.add (sr.getOrDefault("name").getStr(""), vals)
   var hi = -Inf
   var lo = Inf
@@ -1055,7 +1059,9 @@ proc chartSvg*(spec: JsonNode; widthPx = 560): string =
     for v in vals:
       if v == v: (hi = max(hi, v); lo = min(lo, v))
   if hi == -Inf or n == 0: return ""
+  # Bars start at zero, so it is one of the values.
   lo = min(lo, 0.0)
+  if kind == "bar": hi = max(hi, 0.0)
   let span = max(1e-9, hi - lo)
   const palette = ["#5ec4e8", "#e8c35e", "#7ed67e", "#d67ed6", "#e86e6e", "#6e8ee8"]
   let w = max(160, widthPx)
@@ -1066,7 +1072,7 @@ proc chartSvg*(spec: JsonNode; widthPx = 560): string =
   const bottom = 26
   let pw = float(w - left - right)
   let ph = float(h - top - bottom)
-  proc fy(v: float): int = top + int(round(ph - (v - lo) / span * ph))
+  proc fy(v: float): int = top + int(round(ph - clamp((v - lo) / span, 0.0, 1.0) * ph))
   proc fmt(v: float): string =
     if v == floor(v) and abs(v) < 1e15: $int(v) else: formatFloat(v, ffDecimal, 2)
   var svg = "<svg width=\"" & $w & "\" height=\"" & $h & "\">"
