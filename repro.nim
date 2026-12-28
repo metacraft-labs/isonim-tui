@@ -576,6 +576,8 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # Reads the browser parity fixture the browser test also submits.
   spec("test_fasthtml_form_values", runtimeInputs = @["tests/fasthtml_fixtures"]),
   spec("test_fasthtml_layout"),
+  # The PNG decoder's bounds; writes one poster file under the temp dir.
+  spec("test_fasthtml_png_limits"),
   # These three write state directories under the temp dir, run the notify
   # hook through /bin/sh and (the HTTP suite) serve on a loopback port.
   spec("test_fasthtml_ask_send_queue"),

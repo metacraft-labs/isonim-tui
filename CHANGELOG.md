@@ -6,6 +6,10 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- The PNG decoder judges a picture's size before it takes memory for it: at
+  most 128 MiB as pixels or as image data, and the image data has exactly the
+  length the size needs. Anything else is a `PngDecodeError`, so the page
+  shows the picture's alternative text. `decodePng` takes another `limit`.
 - `fasthtml-ask` listens on `127.0.0.1` by default. `--host` with any other
   address prints a warning that the traffic is plain HTTP, and a
   `--public-host` that the address does not serve prints one too.
