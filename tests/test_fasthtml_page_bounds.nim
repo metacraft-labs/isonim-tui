@@ -12,7 +12,7 @@
 ##   does not decode" fails.
 ## negative_control: the first test of each suite, an ordinary page.
 
-import std/[base64, json, sequtils, strutils, unittest]
+import std/[base64, json, sequtils, strutils, times, unittest]
 import isonim_tui/fasthtml/[dom, forms, graphics, layout, svg]
 import isonim_tui/fasthtml/rich_html/[layout_engine, png, rgba_raster]
 
@@ -149,6 +149,19 @@ suite "a chart":
       check draw(chart(kind, "1, -2, 3.5")).len == 1
       check "3.5" in text(chart(kind, "1, -2, 3.5"))
       check "invalid" notin chartSvg(parseJson("{\"type\":\"" & kind & "\",\"series\":[{\"values\":[1e200,-1e200]}]}"))
+
+  test "with many series takes the time of its values":
+    var spec = "{\"type\":\"bar\",\"series\":[{\"values\":[" & repeat("1,", 59_999) & "1]}"
+    for _ in 1 .. 60_000: spec.add ",{}"
+    let page = "<figure data-ah-chart='" & spec & "]}'></figure>"
+    let start = cpuTime()
+    check text(page).count("█") > 59_999
+    check cpuTime() - start < 5.0
+    # One long series, too.
+    let long = "<figure data-ah-chart='{\"type\":\"bar\",\"series\":[{\"values\":[" & repeat("1,", 199_999) & "1]}]}'></figure>"
+    let again = cpuTime()
+    check text(long).count("█") > 199_999
+    check cpuTime() - again < 10.0
 
   test "of equal values, however small or large, stays inside its picture":
     for kind in ["bar", "line", "scatter"]:

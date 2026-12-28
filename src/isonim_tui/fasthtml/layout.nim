@@ -744,16 +744,25 @@ proc chartBlock(spec: JsonNode; width: int): seq[Line] =
     let base = min(0.0, lo)
     let span = max(1e-9, hi - base)
     let barW = max(4, width - labelW - 12)
-    var maxLen = 0
-    for (_, vals) in series: maxLen = max(maxLen, vals.len)
-    for i in 0 ..< maxLen:
-      for si, (name, vals) in series:
-        if i >= vals.len or vals[i] != vals[i]: continue
+    # The series that still have a value at `i`: a chart takes the time of its
+    # values, not of its series times the longest one.
+    var active: seq[int] = @[]
+    for si, (_, vals) in series:
+      if vals.len > 0: active.add si
+    var i = -1
+    while active.len > 0:
+      inc i
+      let current = active
+      active.setLen(0)
+      for si in current:
+        if i + 1 < series[si][1].len: active.add si
+        let value = series[si][1][i]
+        if value != value: continue
         let x = if si == 0: (if i < xs.len: xs[i] else: $(i + 1)) else: ""
-        let n = int(round((vals[i] - base) / span * float(barW)))
+        let n = int(round((value - base) / span * float(barW)))
         result.add @[Seg(text: alignLeft(truncateText(x, labelW), labelW) & " │", style: TextStyle(fg: Muted)),
                      Seg(text: repeat("█", max(0, n)), style: TextStyle(fg: palette[si mod palette.len])),
-                     Seg(text: " " & fmt(vals[i]))]
+                     Seg(text: " " & fmt(value))]
   else:
     const ticks = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
     let span = max(1e-9, hi - lo)
