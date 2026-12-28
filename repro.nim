@@ -578,6 +578,9 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   spec("test_fasthtml_layout"),
   # The PNG decoder's bounds; writes one poster file under the temp dir.
   spec("test_fasthtml_png_limits"),
+  # Spans, positions, chart values and pictures of a page; needs a TrueType
+  # font, as the graphics suites do.
+  spec("test_fasthtml_page_bounds"),
   # These three write state directories under the temp dir, run the notify
   # hook through /bin/sh and (the HTTP suite) serve on a loopback port.
   spec("test_fasthtml_ask_send_queue"),
