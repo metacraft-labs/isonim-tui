@@ -5,6 +5,8 @@
 ## uses; nothing is stood in for.
 ##
 ## falsifying_mutation: drop the clamp in `cellColspan` — "a column span" fails.
+## falsifying_mutation: let the first row of a file link be negative in
+##   `rasterizeFragment` — "a file link" fails.
 ## negative_control: the first test of each suite, an ordinary page.
 
 import std/[base64, json, strutils, unittest]
@@ -63,3 +65,24 @@ suite "a column span":
     for op in table(repeat("<td>c</td>", 1200)).ops:
       if op.kind == ropText: inc texts
     check texts == 1202
+
+suite "a file link":
+  proc page(style: string): string =
+    "<div style=\"" & style & "\"><a class=\"ah-file-ref\" href=\"files/a.txt\">a.txt</a></div><p>after</p>"
+
+  test "is located in the rows it is drawn in":
+    let g = draw(page(""))
+    check g.len == 1
+    check g[0].refs.len in 1 .. 3
+    check g[0].refs[0].href == "files/a.txt"
+
+  test "in a box past the picture has the picture's rows only":
+    for px in ["2000", "1000000", "30000000"]:
+      checkpoint px
+      let drawn = draw(page("margin-top:-" & px & "px;line-height:" & px & "px"))
+      check drawn.len == 1
+      for g in drawn:
+        check g.refs.len <= g.rows
+        for r in g.refs:
+          check r.row in 0 ..< g.rows
+          check r.col0 in 0 .. g.cols and r.col1 in 0 .. g.cols

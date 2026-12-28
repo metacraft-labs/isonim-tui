@@ -20,7 +20,7 @@ import ./truetype_raster
 # Fast sRGB over-compositing
 # ---------------------------------------------------------------------------
 
-func toPx(v: float32): int {.inline.} =
+func toPx*(v: float32): int {.inline.} =
   ## A page's number as a pixel position. Bounded as a float: a value past the
   ## range of `int`, or no number at all, has no value there.
   if v != v: 0 else: int(clamp(v, -1e9'f32, 1e9'f32))

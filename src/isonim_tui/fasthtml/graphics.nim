@@ -667,11 +667,15 @@ proc rasterizeFragment*(cfg: GraphicsConfig; html, css: string; cols: int;
   for (id, href) in refs:
     let (found, box) = res.findBoxById(id)
     if not found or box.w <= 0: continue
-    let r0 = int(floor(box.y / float32(cfg.cellH)))
-    let r1 = max(r0 + 1, int(ceil((box.y + box.h) / float32(cfg.cellH))))
-    for r in r0 ..< min(r1, rows):
-      result.refs.add GraphicRef(row: r, col0: int(floor(box.x / float32(cfg.cellW))),
-                                 col1: int(ceil((box.x + box.w) / float32(cfg.cellW))), href: href)
+    # The rows and columns of the picture the box covers; none when it lies
+    # outside the picture.
+    let r0 = clamp(toPx(floor(box.y / float32(cfg.cellH))), 0, rows)
+    let r1 = clamp(toPx(ceil((box.y + box.h) / float32(cfg.cellH))), 0, rows)
+    let c0 = clamp(toPx(floor(box.x / float32(cfg.cellW))), 0, cols)
+    let c1 = clamp(toPx(ceil((box.x + box.w) / float32(cfg.cellW))), 0, cols)
+    if c0 >= c1: continue
+    for r in r0 ..< r1:
+      result.refs.add GraphicRef(row: r, col0: c0, col1: c1, href: href)
 
 proc prepareCells*(g: PageGraphic; cfg: GraphicsConfig) =
   ## What the tier needs before the picture is shown: the cell rows of the
