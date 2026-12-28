@@ -456,12 +456,29 @@ proc blockCols(b: Block; cols: int): int =
   ## frames), else the page's.
   if b.cols > 0: min(b.cols, cols) else: cols
 
+proc canvasBytes(g: PageGraphic): int =
+  if g == nil: 0 else: g.img.pixels.len
+
+proc makeRoom(t: AskTui; bytes: int; keep: HashSet[string]) =
+  ## Empty the picture cache, but for the pictures `keep` of the page being
+  ## built, before another one of `bytes` would fill it.
+  var held = bytes
+  for g in t.rasterCache.values: held += g.canvasBytes
+  if t.rasterCache.len < MaxRasterCache and held <= MaxCanvasBytes: return
+  var gone: seq[string] = @[]
+  for key in t.rasterCache.keys:
+    if key notin keep: gone.add key
+  if gone.len == 0: return
+  for key in gone: t.rasterCache.del key
+  t.kittySent.clear()
+
 proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
   ## The page as pictures and control blocks, each picture drawn once per
   ## (question, content, pixel width, cell size, theme, tier) and cached.
   ## In media mode the page is laid out as text and only its images and
-  ## charts are pictures. Raises when the renderer fails (the caller falls
-  ## back to text).
+  ## charts are pictures. Raises when the renderer fails or the page's
+  ## pictures are over `MaxCanvasBytes` together (the caller falls back to
+  ## text).
   result = if t.gfx.textProse:
              layoutPage(q.doc, q.form, cols, media = true, resolveImage = imageResolver(q, t.caps),
                         cellW = t.gfx.cellW, caps = t.caps)
@@ -485,18 +502,26 @@ proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
       withPosters.add b
     result = withPosters
   let css = pageCss(q.doc)
+  # The page's pictures share one limit, however its controls divide it.
+  var mine: HashSet[string]
+  var pageBytes = 0
   for b in result:
     if b.kind != bkGraphic: continue
     let bc = blockCols(b, cols)
     let key = t.gfx.rasterKey(q.id, b.html, css, bc)
-    if t.rasterCache.hasKey(key): continue
-    if t.rasterCache.len >= MaxRasterCache:
-      t.rasterCache.clear()
-      t.kittySent.clear()
-    let g = rasterizeFragment(t.gfx, b.html, (if t.gfx.textProse: "" else: css), bc, b.refs, key)
-    inc t.rasterCount
-    if g != nil: g.prepareCells(t.gfx)
-    t.rasterCache[key] = g
+    if key in mine: continue
+    if not t.rasterCache.hasKey(key):
+      let g = rasterizeFragment(t.gfx, b.html, (if t.gfx.textProse: "" else: css), bc, b.refs,
+                                key, maxBytes = MaxCanvasBytes - pageBytes,
+                                makeRoom = proc (bytes: int) = t.makeRoom(bytes, mine))
+      inc t.rasterCount
+      if g != nil: g.prepareCells(t.gfx)
+      t.rasterCache[key] = g
+    mine.incl key
+    pageBytes += t.rasterCache[key].canvasBytes
+    if pageBytes > MaxCanvasBytes:
+      raise newException(ValueError, "the page's pictures are over the limit of " &
+        $MaxCanvasBytes & " bytes")
 
 proc shownQuestion*(t: AskTui): Question =
   ## The question on screen: the one Go to shows read-only, else the

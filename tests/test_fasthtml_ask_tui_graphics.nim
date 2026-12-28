@@ -323,6 +323,33 @@ suite "FHA-M6: the page as pictures":
     # Negative control: an empty fragment draws nothing.
     check rasterizeFragment(cfgFor(gtKittyPlaceholder), "<p></p>", "", 40) == nil
 
+  test "the pictures of a page share one limit; over it the page is text":
+    # Controls divide a page into pictures. Two of these fit on their own (a
+    # little over half of the limit each) and not together.
+    let px = MaxCanvasBytes div 4 div ((100 - 1) * DefaultCellW) * 11 div 20
+    proc page(parts: int): string =
+      result = "<form>"
+      for i in 1 .. parts:
+        result.add "<div style=\"height:" & $px & "px;background-color:#123456\">part " & $i &
+          "</div><input type=\"text\" name=\"f" & $i & "\">"
+      result.add "</form>"
+    let (_, _, one, _) = setup("gfx-one-tall", gtKittyPlaceholder, html = page(1))
+    check not one.rasterFailed
+    check one.pictures.len >= 1
+    let (_, _, two, _) = setup("gfx-two-tall", gtKittyPlaceholder, html = page(2))
+    check two.rasterFailed
+    check two.pictures.len == 0
+    check two.rowOf("part 2") >= 0
+
+  test "a page of more pictures than the cache holds keeps them all":
+    var page = "<form>"
+    for i in 1 .. 100:
+      page.add "<p>part " & $i & "</p><input type=\"text\" name=\"f" & $i & "\">"
+    let (_, _, t, _) = setup("gfx-hundred", gtKittyPlaceholder, html = page & "</form>")
+    check not t.rasterFailed
+    check t.rasterCount == 100
+    check t.pictures.len == 100
+
   test "the hybrid split: pictures between native controls, in document order":
     let doc = parseHtml(RichPage)
     let form = extractForm(doc)

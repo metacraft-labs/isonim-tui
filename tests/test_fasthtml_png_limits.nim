@@ -14,13 +14,16 @@
 ##   shorter than the size" fails.
 ## negative_control: "pictures inside the limit decode" stays green.
 ##
-## CodeTracer's `src/common/png_limits_test.nim` holds the same cases for its
-## copy of the decoder.
+## falsifying_mutation: drop the canvas check in `rasterizeDisplayList` — "a
+##   picture that makes the page too tall" fails; its negative_control is "a
+##   page of ordinary height is drawn".
+## falsifying_mutation: do not count a decoded picture in `layoutImage` — "the
+##   pictures of a page share one limit" fails.
 
-import std/[base64, options, os, strutils, unittest]
+import std/[base64, options, os, strutils, times, unittest]
 import isonim_tui/fasthtml/addons/video
 import isonim_tui/fasthtml/capabilities
-import isonim_tui/fasthtml/rich_html/[layout_engine, png]
+import isonim_tui/fasthtml/rich_html/[layout_engine, png, rgba_raster]
 
 proc be32(value: int64): string =
   for shift in [24, 16, 8, 0]:
@@ -268,3 +271,94 @@ suite "PNG decoder: the callers":
     check bad.error.contains("limit")
     writeFile(path, pngFile(2, 1, 8, 0, zlibStored("\x00\x05\x09")))
     check posterImage(path, 80, 60).image.isSome
+
+suite "page canvas":
+  # What a picture (or a style) asks of the page it is drawn on: the caller
+  # shows the page as text when the renderer refuses it.
+  proc img(file: string): string =
+    "<img src=\"data:image/png;base64," & base64.encode(file) & "\">"
+
+  proc draw(html: string): string =
+    let dl = layoutRichHtml(html, defaultLayoutOptions(760, rtkDark), makeTtfMeasurer(nil))
+    try:
+      let img = rasterizeDisplayList(dl, nil)
+      check img.pixels.len == img.width * img.height * 4
+      "drawn"
+    except ValueError as e:
+      e.msg
+
+  test "a page of ordinary height is drawn":
+    check draw(img(pngFile(2, 1, 8, 0, zlibStored("\x00\x05\x09")))) == "drawn"
+    check draw("<div style=\"height:9000px;background-color:#123456\">x</div>") == "drawn"
+
+  test "a picture that makes the page too tall is refused":
+    # One pixel wide, sixteen bits a pixel: three bytes a row, all zero, which
+    # is the image data of an empty 2250002 x 1 picture (4 * 2250002 + 1).
+    const rows = 3_000_003
+    let tall = pngFile(1, rows, 16, Grey,
+                       imageData(encodePng(2_250_002, 1, newSeq[uint8](4 * 2_250_002))))
+    check decodePng(tall).height == rows
+    check draw(img(tall)).contains("limit")
+
+  test "a height no canvas has is refused":
+    for h in ["3000000", "1000000000000", "9300000000000000000", "1e30"]:
+      checkpoint(h)
+      check draw("<div style=\"height:" & h & "px;background-color:#123456\">x</div>")
+        .contains("limit")
+
+  test "a page that ends above its start, or nowhere, has the least height":
+    for style in ["margin-top:-500px", "margin-top:-1e30px", "margin-top:-1e39px",
+                  "margin-top:-1e39px;height:1e39px"]:
+      checkpoint style
+      let dl = layoutRichHtml("<div style=\"" & style & "\">x</div>",
+                              defaultLayoutOptions(760, rtkDark), makeTtfMeasurer(nil))
+      check dl.height == 64
+
+  test "the pictures of a page share one limit":
+    # 4 x 4 pixels are 64 bytes each.
+    let one = img(pngFile(4, 4, 8, Grey, zlibStored(repeat("\x00\x01\x02\x03\x04", 4))))
+    proc drawn(limit: int): int =
+      var opts = defaultLayoutOptions(760, rtkDark)
+      check opts.maxImageBytes == MaxPageImageBytes
+      opts.maxImageBytes = limit
+      for op in layoutRichHtml(repeat(one, 5), opts, makeTtfMeasurer(nil)).ops:
+        if op.kind == ropImage: inc result
+    check drawn(5 * 64) == 5
+    check drawn(5 * 64 - 1) == 4
+    check drawn(64) == 1
+    check drawn(63) == 0
+
+  test "a canvas has the limit its caller gives":
+    let dl = layoutRichHtml("<p>x</p>", defaultLayoutOptions(760, rtkDark), makeTtfMeasurer(nil))
+    let bytes = dl.width * dl.height * 4
+    check rasterizeDisplayList(dl, nil, maxBytes = bytes).pixels.len == bytes
+    expect ValueError: discard rasterizeDisplayList(dl, nil, maxBytes = bytes - 1)
+
+  test "a picture outside its canvas costs what is inside":
+    # Scaled to 760 pixels its height is 760 times 3000003 rows, of which the
+    # box shows the first two hundred.
+    let tall = pngFile(1, 3_000_003, 16, Grey,
+                       imageData(encodePng(2_250_002, 1, newSeq[uint8](4 * 2_250_002))))
+    let html = "<div style=\"height:200px\"><img width=\"760\" src=\"data:image/png;base64," &
+      base64.encode(tall) & "\"></div>"
+    let dl = layoutRichHtml(html, defaultLayoutOptions(760, rtkDark), makeTtfMeasurer(nil))
+    var pictures = 0
+    for op in dl.ops:
+      if op.kind == ropImage: inc pictures
+    check pictures == 1
+    let start = cpuTime()
+    check rasterizeDisplayList(dl, nil).height < 1000
+    check cpuTime() - start < 2.0
+
+  test "a picture that starts above the view draws the rows in view":
+    let striped = pngFile(1, 4, 8, Grey, zlibStored("\x00\x0A\x00\x50\x00\x96\x00\xFF"))
+    let dl = layoutRichHtml(img(striped), defaultLayoutOptions(760, rtkDark), makeTtfMeasurer(nil))
+    let whole = rasterizeDisplayList(dl, nil)
+    for y in 0 ..< dl.height - 1:
+      let row = rasterizeDisplayList(dl, nil, scrollY = y, viewHeight = 1)
+      check row.pixels == whole.pixels[y * whole.width * 4 ..< (y + 1) * whole.width * 4]
+
+  test "a file is not written for a page that is refused":
+    let path = getTempDir() / "isonim-tui-canvas-" & $getCurrentProcessId() & ".png"
+    check "limit" in renderRichHtmlToPng("<div style=\"height:1e30px\">x</div>", path)
+    check not fileExists(path)

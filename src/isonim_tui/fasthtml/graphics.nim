@@ -59,7 +59,8 @@ import ./layout
 import ./rich_html/[layout_engine, rgba_raster, truetype_raster, raster, png, tiers, aspect,
                     cell_render, emit]
 
-export RichThemeKind, FontPack, RgbaImage, hasTrueType, loadDefaultFontPack, loadFontPack, fontDirs
+export RichThemeKind, FontPack, RgbaImage, hasTrueType, loadDefaultFontPack, loadFontPack, fontDirs,
+  MaxCanvasBytes
 
 type
   GraphicsTier* = enum
@@ -641,11 +642,14 @@ proc drawsSomething(dl: RichDisplayList): bool =
   false
 
 proc rasterizeFragment*(cfg: GraphicsConfig; html, css: string; cols: int;
-                        refs: seq[(string, string)] = @[]; key = ""): PageGraphic =
+                        refs: seq[(string, string)] = @[]; key = "";
+                        maxBytes = MaxCanvasBytes;
+                        makeRoom: proc (bytes: int) = nil): PageGraphic =
   ## `html` drawn `cols` cells wide, with its file links (`refs`: element id,
   ## href) located in cells; nil when it draws nothing (no operations, or a
-  ## zero height). A failure of the renderer raises: the caller shows the
-  ## page as text.
+  ## zero height). A failure of the renderer raises, and so does a picture
+  ## over `maxBytes`: the caller shows the page as text. `makeRoom` is told what
+  ## the picture is about to take.
   if cfg.fonts.isNil or not cfg.fonts.hasTrueType:
     raise newException(ValueError, "no TrueType font to draw text with")
   var opts = defaultLayoutOptions(cfg.pixelWidth(cols), cfg.theme)
@@ -654,7 +658,11 @@ proc rasterizeFragment*(cfg: GraphicsConfig; html, css: string; cols: int;
   let dl = res.displayList
   if not drawsSomething(dl) or dl.height <= 0: return nil
   let rows = max(1, (dl.height + cfg.cellH - 1) div cfg.cellH)
-  let img = rasterizeDisplayList(dl, cfg.fonts, scrollY = 0, viewHeight = rows * cfg.cellH)
+  let height = rows * cfg.cellH
+  if makeRoom != nil and height <= maxBytes div 4 div max(1, dl.width):
+    makeRoom(dl.width * height * 4)
+  let img = rasterizeDisplayList(dl, cfg.fonts, scrollY = 0, viewHeight = height,
+                                 maxBytes = maxBytes)
   result = PageGraphic(key: key, img: img, cols: cols, rows: rows)
   for (id, href) in refs:
     let (found, box) = res.findBoxById(id)

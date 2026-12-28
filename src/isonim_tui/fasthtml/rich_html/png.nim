@@ -6,7 +6,7 @@
 ## PNG.
 ##
 ## Decoder: the PNG files a page embeds (`data:image/png;base64,…` or a file
-## of the page) — every colour type and bit depth, interlacing excepted,
+## of the page) — every colour type and bit depth, Adam7 interlacing,
 ## stored / fixed / dynamic DEFLATE blocks.
 ##
 ## `encodePng` raises nothing and is pure over its arguments; `writePng`
