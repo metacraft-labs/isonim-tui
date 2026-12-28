@@ -40,6 +40,7 @@ import isonim_tui except GraphicsTier, gtKittyPlaceholder, gtKittyDirect, gtSixe
 import isonim_tui/events
 import isonim_tui/text/width
 import isonim_tui/fasthtml/[graphics, layout, dom, forms]
+import isonim_tui/fasthtml/capabilities
 import isonim_tui/fasthtml/rich_html/[png, raster]
 import isonim_tui/fasthtml/ask/[store, core, tui]
 import ./fasthtml_ask_fixtures
@@ -339,9 +340,9 @@ suite "FHA-M6: the page as pictures":
     let (_, _, two, _) = setup("gfx-two-tall", gtKittyPlaceholder, html = page(2))
     check two.rasterFailed
     check two.pictures.len == 0
+    check two.rowOf("part 2") >= 0
     # What is kept to send a picture counts for all questions together.
     check one.heldPictureBytes > one.pictures[0].img.pixels.len
-    check two.rowOf("part 2") >= 0
 
   test "a page of more pictures than the cache holds keeps them all":
     var page = "<form>"
@@ -380,6 +381,37 @@ suite "FHA-M6: the page as pictures":
     core.rescan()
     t.paint()
     check t.pictures.anyIt(it.img.hasColour(255, 0, 255, tol = 4))
+
+  test "a page's picture files are read once and share one limit":
+    let dir = freshDir("gfx-files")
+    createDir(dir)
+    writeFile(dir / "a.png", swatchPng())
+    let bytes = imageResolver(dir, FastHtmlCapabilities())("a.png").len
+    check bytes > 0
+    let resolve = imageResolver(dir, FastHtmlCapabilities(), maxBytes = 2 * bytes + 1)
+    check resolve("a.png").len == bytes
+    writeFile(dir / "a.png", "changed")
+    check resolve("a.png").len == bytes
+    check resolve("a.png") == ""
+    check resolve("missing.png") == ""
+    # However its name is written, a file is one file.
+    writeFile(dir / "a.png", swatchPng())
+    let spelled = imageResolver(dir, FastHtmlCapabilities(), maxBytes = 2 * bytes + 1)
+    check spelled("a.png?1").len == bytes
+    writeFile(dir / "a.png", "changed")
+    check spelled("a.png#2").len == bytes
+    check spelled("a.png?3") == ""
+    # A second name of the same file is the same file; a copy counts as well.
+    createHardlink(dir / "a.png", dir / "link.png")
+    let linked = imageResolver(dir, FastHtmlCapabilities(), maxBytes = 3 * bytes)
+    writeFile(dir / "a.png", swatchPng())
+    check linked("a.png").len == bytes
+    writeFile(dir / "a.png", "changed")
+    check linked("link.png").len == bytes
+    writeFile(dir / "b.png", swatchPng())
+    check linked("b.png").len == bytes
+    check linked("b.png") == ""
+    check imageResolver(dir, FastHtmlCapabilities(), maxBytes = bytes - 1)("b.png") == ""
 
   test "the pictures of many questions share one limit; what was typed stays":
     let dir = freshDir("gfx-many")

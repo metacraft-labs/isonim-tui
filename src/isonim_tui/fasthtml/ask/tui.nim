@@ -406,24 +406,46 @@ proc isGenericSend(label: string): bool =
 
 const MaxRasterCache = 96
 
-proc imageResolver(q: Question; caps: FastHtmlCapabilities): ImageResolver =
-  ## A page's `img` source (a PNG of the question's directory, or an SVG
-  ## drawn by the SVG add-on) as a PNG data URI.
-  let dir = q.qd.dir
+const MaxResolvedBytes* = 64 * 1024 * 1024
+  ## What the picture files of a page may take in it together, as data URIs.
+
+proc imageResolver*(dir: string; caps: FastHtmlCapabilities;
+                    maxBytes = MaxResolvedBytes): ImageResolver =
+  ## A page's `img` source (a PNG of the question's directory `dir`, or an SVG
+  ## drawn by the SVG add-on) as a PNG data URI; "" for one that would take the
+  ## page's files over `maxBytes`, counted each time the page names one.
+  ##
+  ## A file that fits is read once, whatever names it has: it is known by its
+  ## device and number once it is open. Nothing is kept of one that does not
+  ## fit, and a PNG that does not is not read.
+  const prefix = "data:image/png;base64,"
+  var known: Table[(DeviceId, FileId), string]
+  var used = 0
+  proc read(f: File; lower: string; size: BiggestInt): string =
+    if lower.endsWith(".svg"):
+      if caps.svg == nil or size > MaxSvgBytes: return ""
+      let r = caps.svg(f.readAll, MaxSvgPixels, MaxSvgPixels)
+      if r.image.isNone: return ""
+      let img = r.image.get
+      return prefix & base64.encode(encodePng(img.width, img.height, img.pixels))
+    if not lower.endsWith(".png"): return ""
+    if size > 8_000_000 or prefix.len + (size + 2) div 3 * 4 > maxBytes - used: return ""
+    prefix & base64.encode(f.readAll)
   result = proc (src: string): string =
-    let p = containedFile(dir, src.split('?')[0].split('#')[0])
-    if p.isNone: return ""
-    let lower = p.get.toLowerAscii
+    let path = containedFile(dir, src.split('?')[0].split('#')[0])
+    if path.isNone: return ""
     try:
-      if lower.endsWith(".svg"):
-        if caps.svg == nil or getFileSize(p.get) > MaxSvgBytes: return ""
-        let r = caps.svg(readFile(p.get), MaxSvgPixels, MaxSvgPixels)
-        if r.image.isNone: return ""
-        let img = r.image.get
-        return "data:image/png;base64," & base64.encode(encodePng(img.width, img.height, img.pixels))
-      if not lower.endsWith(".png"): return ""
-      if getFileSize(p.get) > 8_000_000: return ""
-      "data:image/png;base64," & base64.encode(readFile(p.get))
+      let f = open(path.get)
+      defer: f.close()
+      let info = f.getFileInfo
+      if info.kind != pcFile: return ""
+      if info.id notin known:
+        let uri = read(f, path.get.toLowerAscii, info.size)
+        known[info.id] = if uri.len <= maxBytes - used: uri else: ""
+      let bytes = known.getOrDefault(info.id).len
+      if bytes > maxBytes - used: return ""
+      used += bytes
+      known.getOrDefault(info.id)
     except CatchableError, OSError:
       ""
 
@@ -485,10 +507,10 @@ proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
   ## pictures are over `MaxCanvasBytes` together (the caller falls back to
   ## text).
   result = if t.gfx.textProse:
-             layoutPage(q.doc, q.form, cols, media = true, resolveImage = imageResolver(q, t.caps),
+             layoutPage(q.doc, q.form, cols, media = true, resolveImage = imageResolver(q.qd.dir, t.caps),
                         cellW = t.gfx.cellW, caps = t.caps)
            else:
-             layoutPageHybrid(q.doc, q.form, t.gfx.pixelWidth(cols), imageResolver(q, t.caps),
+             layoutPageHybrid(q.doc, q.form, t.gfx.pixelWidth(cols), imageResolver(q.qd.dir, t.caps),
                               caps = t.caps)
   # A video's poster, through the video add-on, as a picture above its controls.
   if t.caps.video != nil:
