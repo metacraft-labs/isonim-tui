@@ -2352,6 +2352,11 @@ proc showPeek(t: AskTui; id: string): bool =
   ## Show `id`, which is not pending, read-only: its state's banner, the
   ## recorded answer and its page (`record_card`). False when it is not
   ## a question in any state.
+  ##
+  ## `id` may alias `t.peek`: a resize rebuilds the peek with
+  ## `showPeek(t.peek)`. Nim passes the string without a copy, and
+  ## `leavePeek` frees `t.peek`, so own a copy before that.
+  let id = id & ""
   let l = lookupQuestion(t.core.store, id, t.core)
   if l.status in {lsNotFound, lsPending}: return false
   let rec = l.recordJson(t.core.store, t.core)
@@ -2491,12 +2496,16 @@ proc applyFilter*(t: AskTui; query: string) =
   ## Set (and activate) the terminal's filter, or clear it when `query` has
   ## no terms (FHA-REQ27, spec §6 Filter). A question shown read-only by Go
   ## to gives way first: the filter scopes the pending ones.
+  ##
+  ## `query` may alias `t.filterPrompt.text`: Enter on the prompt calls
+  ## `applyFilter(t.filterPrompt.text)`. Nim passes the string without a
+  ## copy, so copy it into an owned string before the prompt is cleared.
+  let query = safeText(query, control = "")
   t.filterPrompt = FilterPrompt()
   t.paintedVersion = -1
   # Whatever set it (a click, the prompt, a caller), the filter the terminal
   # keeps, shows in its chip and repeats in "0 matches" holds no control or
   # format character.
-  let query = safeText(query, control = "")
   let f = parseFilter(query)
   if not f.active:
     let had = t.core.filter.active

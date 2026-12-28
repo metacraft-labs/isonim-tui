@@ -36,6 +36,10 @@
 ##   "answered, withdrawn and triage" fails.
 ## falsifying_mutation: in `tui.handleEvent` drop the `Ctrl+K` branch
 ##   (`ev.isKey("k", {modCtrl})`) — the terminal's Ctrl+K cases fail.
+## falsifying_mutation: in `tui.showPeek` drop the owned copy of `id` —
+##   AddressSanitizer reports a heap-use-after-free on resize while a
+##   question is shown read-only ("a resize while a question is shown
+##   read-only keeps that peek").
 ## vacuity_guard: the fixture is read back from disk first: at least five
 ##   distinct questions across queue/, answers/, withdrawn/ and triage/,
 ##   `2230a1` in exactly one id and `7f3b` in five; every screen check first
@@ -401,6 +405,21 @@ suite "terminal: Ctrl+K / '/' Go to prompt":
       check t.peek == ""
       check "Cache budget" in t.screenText[1]
     check "Recorded Answer" notin t.screen
+
+  test "a resize while a question is shown read-only keeps that peek":
+    ## `handleEvent` rebuilds the peek with `showPeek(t.peek)`. `showPeek`
+    ## must own that id before `leavePeek` frees `t.peek`.
+    let (_, core, t) = tuiOn("idjump-tui-peek-resize")
+    t.key("k", {modCtrl})
+    t.typed("7f3b33")
+    t.key("enter")
+    check t.peek == A1
+    t.handleEvent(TerminalEvent(kind: ekResize, resize: ResizeEvent(cols: 90, rows: 28)))
+    t.paint()
+    check t.peek == A1
+    check "Answered rollout" in t.screenText[1]
+    check "ALREADY ANSWERED" in t.screen
+    check core.current == P2
 
   test "a shared part lists the matches; ↓ ↑ pick, Enter goes":
     let (_, core, t) = tuiOn("idjump-tui-pick")

@@ -52,6 +52,11 @@
 ##   the filter prompt" fails (CSI / a bidi override in the prompt).
 ## falsifying_mutation: in `tui.applyFilter` keep the query as given — "the
 ##   chip and 0 matches" fails.
+## falsifying_mutation: in `tui.applyFilter` assign `t.filterPrompt = FilterPrompt()`
+##   before reading `query` — AddressSanitizer reports a heap-use-after-free
+##   when Enter applies `t.filterPrompt.text` ("Enter applies the text the
+##   filter prompt holds"). Without the sanitizer the freed bytes often still
+##   spell the typed filter, so the suite can pass.
 ## falsifying_mutation: in `store.originField` strip only C0 / DEL — "a
 ##   session label carrying CSI" fails.
 ## falsifying_mutation: in `server.tabNav` refuse a filter over 1 KiB — "an
@@ -691,6 +696,33 @@ suite "terminal: tags, clicks and Ctrl+T":
     t.paint()
     check not core.filter.active
     check "matching" notin t.screenText[0]
+
+  test "Enter applies the text the filter prompt holds":
+    ## `filterKey` passes `t.filterPrompt.text` to `applyFilter`. The applied
+    ## filter is that text, not whatever the freed buffer happens to hold.
+    let (_, core, t) = tuiOn("tui-filter-enter-owns-query", Q3, cols = 120)
+    t.handleEvent(keyEvent("t", {modCtrl}))
+    t.typeText("release")
+    t.paint()
+    check t.filterPrompt.open
+    check t.filterPrompt.text == "release"
+    t.handleEvent(keyEvent("enter"))
+    t.paint()
+    check not t.filterPrompt.open
+    check core.filter.active
+    check core.filter.query == "release"
+    check "[ ⧩ release × ^T ]" in t.screenText[0]
+
+  test "applyFilter keeps a query that aliases the prompt it closes":
+    let (_, core, t) = tuiOn("tui-filter-apply-alias", Q3, cols = 120)
+    t.handleEvent(keyEvent("t", {modCtrl}))
+    t.typeText("desk")
+    check t.filterPrompt.text == "desk"
+    t.applyFilter(t.filterPrompt.text)
+    t.paint()
+    check not t.filterPrompt.open
+    check core.filter.active
+    check core.filter.query == "desk"
 
   test "negative control: Ctrl+T with no match says so and moves nothing":
     let (_, core, t) = tuiOn("tui-ctrl-t-zero", Q3)
