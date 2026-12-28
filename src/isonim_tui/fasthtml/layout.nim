@@ -646,9 +646,12 @@ proc tableBlock(t: FhNode; width: int; style: TextStyle; ctx: LayoutCtx): seq[Bl
   if rows.len == 0: return
   var ncols = 0
   for (cells, _) in rows: ncols = max(ncols, cells.len)
+  # A column is at least four cells wide, so no more than these can be seen.
+  ncols = min(ncols, max(1, width))
   var natural = newSeq[int](ncols)
   for (cells, _) in rows:
     for i, runs in cells:
+      if i >= ncols: break
       var w = 0
       for r in runs: w += displayWidth(r.text)
       natural[i] = max(natural[i], min(w, 60))
@@ -671,15 +674,22 @@ proc tableBlock(t: FhNode; width: int; style: TextStyle; ctx: LayoutCtx): seq[Bl
   for ri, (cells, header) in rows:
     var wrapped: seq[seq[Line]] = @[]
     var h = 1
-    for i in 0 ..< ncols:
-      let ls = if i < cells.len: wrapRuns(cells[i], widths[i]) else: @[]
+    for i in 0 ..< min(cells.len, ncols):
+      let ls = wrapRuns(cells[i], widths[i])
       wrapped.add ls
       h = max(h, ls.len)
+    # The cells a row does not have are one segment, the same in all its lines.
+    let have = min(cells.len, ncols)
+    var rest = ""
+    for i in have ..< ncols:
+      rest.add spaces(widths[i])
+      rest.add(if i == ncols - 1: " │" else: " │ ")
     for r in 0 ..< h:
       var line: Line = @[Seg(text: "│ ", style: bst)]
-      for i in 0 ..< ncols:
+      for i in 0 ..< have:
         line.add fitLine(if r < wrapped[i].len: wrapped[i][r] else: @[], widths[i])
         line.add Seg(text: (if i == ncols - 1: " │" else: " │ "), style: bst)
+      if rest.len > 0: line.add Seg(text: rest, style: bst)
       lines.add line
     if header and ri < rows.high: lines.add rule("├", "┼", "┤")
   lines.add rule("└", "┴", "┘")

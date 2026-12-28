@@ -12,7 +12,7 @@
 ##   does not decode" fails.
 ## negative_control: the first test of each suite, an ordinary page.
 
-import std/[base64, json, strutils, unittest]
+import std/[base64, json, sequtils, strutils, unittest]
 import isonim_tui/fasthtml/[dom, forms, graphics, layout, svg]
 import isonim_tui/fasthtml/rich_html/[layout_engine, png, rgba_raster]
 
@@ -68,6 +68,33 @@ suite "a column span":
     for op in table(repeat("<td>c</td>", 1200)).ops:
       if op.kind == ropText: inc texts
     check texts == 1202
+
+suite "a table as text":
+  proc lines(page: string; width = 80): seq[string] =
+    let doc = parseHtml(page)
+    for b in layoutPage(doc, extractForm(doc), width):
+      for l in b.lines:
+        var s = ""
+        for seg in l: s.add seg.text
+        result.add s
+
+  test "has its rows, and room for the cells a row does not have":
+    check lines("<table><tr><th>a</th><th>b</th></tr><tr><td>one</td></tr><tr><td>x</td><td>y</td></tr></table>")
+      .filterIt(it.len > 0) == @[
+        "┌─────┬───┐", "│ a   │ b │", "├─────┼───┤", "│ one │   │", "│ x   │ y │", "└─────┴───┘"]
+
+  test "takes the memory of what can be seen of it":
+    let page = "<table><tr>" & repeat("<td>c</td>", 2000) & "</tr>" &
+      repeat("<tr><td>c</td></tr>", 2000) & "</table>"
+    var bytes = 0
+    var segments = 0
+    let doc = parseHtml(page)
+    for b in layoutPage(doc, extractForm(doc), 80):
+      for l in b.lines:
+        segments += l.len
+        for s in l: bytes += s.text.len
+    check segments in 2000 .. 50_000
+    check bytes < 4_000_000
 
 suite "a file link":
   proc page(style: string): string =
