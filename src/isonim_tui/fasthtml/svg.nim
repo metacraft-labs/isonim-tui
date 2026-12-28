@@ -170,6 +170,8 @@ proc svgLabel*(n: FhNode; fallback = "image"): string =
   fallback
 
 proc svgWidthHint*(n: FhNode): int =
-  ## The `width` attribute in pixels (0 when absent or not a plain number).
+  ## The `width` attribute in pixels, at most a million (0 when absent or not a
+  ## plain number).
   let w = n.attr("width").strip.replace("px", "")
-  try: max(0, int(parseFloat(w))) except ValueError: 0
+  let px = try: parseFloat(w) except ValueError: 0.0
+  if px != px: 0 else: int(clamp(px, 0.0, 1e6))

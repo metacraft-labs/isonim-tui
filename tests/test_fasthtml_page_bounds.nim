@@ -13,7 +13,7 @@
 ## negative_control: the first test of each suite, an ordinary page.
 
 import std/[base64, json, strutils, unittest]
-import isonim_tui/fasthtml/[dom, forms, graphics, layout]
+import isonim_tui/fasthtml/[dom, forms, graphics, layout, svg]
 import isonim_tui/fasthtml/rich_html/[layout_engine, png, rgba_raster]
 
 let fonts = loadDefaultFontPack()
@@ -89,6 +89,20 @@ suite "a file link":
         for r in g.refs:
           check r.row in 0 ..< g.rows
           check r.col0 in 0 .. g.cols and r.col1 in 0 .. g.cols
+
+suite "an SVG's width":
+  proc hint(width: string): int =
+    svgWidthHint(parseHtml("<svg width=\"" & width & "\"></svg>").root.children[0])
+
+  test "is its attribute in pixels":
+    check hint("120") == 120
+    check hint("12.7px") == 12
+    check hint("wide") == 0
+
+  test "is bounded":
+    for (width, want) in [("1e30", 1_000_000), ("inf", 1_000_000), ("nan", 0), ("-1e30", 0), ("-3", 0)]:
+      checkpoint width
+      check hint(width) == want
 
 suite "a chart":
   proc chart(kind, values: string): string =
