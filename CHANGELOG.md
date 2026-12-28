@@ -10,10 +10,13 @@ section expands the commit summary into 1–3 sentences of context.
   most 128 MiB as pixels or as image data, and the image data has exactly the
   length the size needs. Anything else is a `PngDecodeError`, so the page
   shows the picture's alternative text. `decodePng` takes another `limit`.
-- A page whose pictures would take more than 256 MiB together is not drawn as
+- A page whose canvases would take more than 256 MiB together is not drawn as
   pictures; `fasthtml-ask` shows it as text. The pictures a page embeds share a
   limit of 256 MiB, each counted by the size its header names, whether it
   decodes or not; one that does not fit shows its alternative text.
+- The pictures `fasthtml-ask` keeps for all questions share a limit of 512 MiB.
+  Over it, the pictures of questions that are not on screen are drawn again when
+  they are shown; what was typed stays.
 - A `colspan` is at most 1000, and a chart leaves out numbers over 1e300.
 - `fasthtml-ask` listens on `127.0.0.1` by default. `--host` with any other
   address prints a warning that the traffic is plain HTTP, and a

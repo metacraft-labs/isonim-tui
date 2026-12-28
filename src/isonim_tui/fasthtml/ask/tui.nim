@@ -148,6 +148,7 @@ type
     blocking: bool               ## a blocking native question: no comment, Send Message or thread
     lockEpoch: int               ## the `ClientLock.epoch` it was built with
     commentsKey: string          ## the thread it was built with
+    dropped: bool                ## its pictures were let go: built again when it is shown
 
   RowKind* = enum
     vrText,                      ## a line of the page, the thread, a notice
@@ -252,6 +253,7 @@ type
     listCols: int                ## the list's width (clicks right of it are not on the list)
     gfx*: GraphicsConfig         ## the graphics tier (gtAsciiFallback: the text renderer)
     rasterCache: Table[string, PageGraphic]  ## pictures by `rasterKey`
+    maxPictureBytes*: int        ## what the pictures of all questions may take (`boundPictures`)
     rasterCount*: int            ## pictures drawn (cache misses), for tests and diagnostics
     kept: Table[string, QuestionView]  ## the form a read-only view (offline, recorded) replaced
     buildCount*: int             ## how many question views were laid out (tests)
@@ -457,7 +459,10 @@ proc blockCols(b: Block; cols: int): int =
   if b.cols > 0: min(b.cols, cols) else: cols
 
 proc canvasBytes(g: PageGraphic): int =
-  if g == nil: 0 else: g.img.pixels.len
+  ## What `g` takes: its pixels and what is kept to send them again.
+  if g == nil: return 0
+  result = g.img.pixels.len
+  for u in g.uploads: result += u.len
 
 proc makeRoom(t: AskTui; bytes: int; keep: HashSet[string]) =
   ## Empty the picture cache, but for the pictures `keep` of the page being
@@ -525,7 +530,7 @@ proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
     elif t.rasterCache[key] != nil:
       images.left = max(0, images.left - t.rasterCache[key].imageBytes)
     mine.incl key
-    pageBytes += t.rasterCache[key].canvasBytes
+    if t.rasterCache[key] != nil: pageBytes += t.rasterCache[key].img.pixels.len
     if pageBytes > MaxCanvasBytes:
       raise newException(ValueError, "the page's pictures are over the limit of " &
         $MaxCanvasBytes & " bytes")
@@ -824,7 +829,8 @@ proc newAskTui*(h: TerminalTestHarness; core: AskCore; url, stateDir: string;
                 caps = FastHtmlCapabilities()): AskTui =
   ## `caps`: the add-ons the client registered; without them `<svg>`,
   ## `<audio>` and `<video>` show their fallback cards.
-  AskTui(h: h, core: core, url: url, stateDir: stateDir, paintedVersion: -1, gfx: gfx, caps: caps)
+  AskTui(h: h, core: core, url: url, stateDir: stateDir, paintedVersion: -1, gfx: gfx, caps: caps,
+         maxPictureBytes: 2 * MaxCanvasBytes)
 
 proc setGraphics*(t: AskTui; gfx: GraphicsConfig) =
   ## Switch the graphics tier: every view is rebuilt at the next paint.
@@ -832,6 +838,41 @@ proc setGraphics*(t: AskTui; gfx: GraphicsConfig) =
   t.views.clear()
   t.overlayKey = ""
   t.paintedVersion = -1
+
+proc heldPictureBytes*(t: AskTui): int =
+  ## What the pictures kept for all questions take: in the views, in the forms
+  ## put aside and in the cache, each picture once.
+  var seen: HashSet[pointer]
+  proc add(sum: var int; g: PageGraphic) =
+    if g != nil and not seen.containsOrIncl(cast[pointer](g)): sum += g.canvasBytes
+  for views in [t.views, t.kept]:
+    for v in views.values:
+      for p in v.parts: result.add p.graphic
+  for g in t.rasterCache.values: result.add g
+
+proc boundPictures(t: AskTui; built: string) =
+  ## Let go of the pictures of the questions that are neither on screen nor
+  ## just `built`, when all of them are over `maxPictureBytes`. A view keeps
+  ## its form, and is laid out again when it is shown.
+  if t.heldPictureBytes <= t.maxPictureBytes: return
+  let q = t.shownQuestion
+  let onScreen = if q == nil: "" else: q.id
+  var used: HashSet[pointer]
+  for views in [t.views, t.kept]:
+    for id, v in views:
+      let keep = id == built or id == onScreen
+      for p in v.parts.mitems:
+        if p.graphic == nil: continue
+        if keep: used.incl cast[pointer](p.graphic)
+        else:
+          p.graphic = nil
+          v.dropped = true
+  var gone: seq[string] = @[]
+  for key, g in t.rasterCache:
+    if cast[pointer](g) notin used: gone.add key
+  if gone.len == 0: return
+  for key in gone: t.rasterCache.del key
+  t.kittySent.clear()
 
 proc warm*(t: AskTui; q: Question) =
   ## Build the view of a pending question that is not on screen yet, its
@@ -843,6 +884,7 @@ proc warm*(t: AskTui; q: Question) =
     if q.portable and t.gfx.graphical:
       try: discard t.graphicBlocks(q, max(20, t.h.cols - 1))
       except CatchableError: discard     # shown as text, as `build` does
+      t.boundPictures(q.id)
     return
   # As a pending question: what the lock says is about the one on screen.
   let (readOnly, lead) = (t.lock.readOnly, t.lock.lead)
@@ -856,6 +898,7 @@ proc warm*(t: AskTui; q: Question) =
            else: t.build(q, t.h.cols, q.form.initialState, "", false)
   if draft.isSome: nv.draftEpoch = draft.get.epoch
   t.views[q.id] = nv
+  t.boundPictures(q.id)
 
 proc currentView(t: AskTui): QuestionView =
   ## The view of the current question, (re)built when it is new, when the
@@ -869,7 +912,7 @@ proc currentView(t: AskTui): QuestionView =
   let draft = t.core.draftFor(q.id)
   var v = t.views.getOrDefault(q.id)
   let width = t.h.cols
-  var rebuild = v == nil or v.width != width or v.shownHeld != held or v.q != q or
+  var rebuild = v == nil or v.dropped or v.width != width or v.shownHeld != held or v.q != q or
                 v.commentsKey != commentsKeyOf(q) or v.recorded != recorded or
                 (lk != nil and v.lockEpoch != lk.viewEpoch)
   if not rebuild and draft.isSome and draft.get.epoch != v.draftEpoch: rebuild = true
@@ -920,6 +963,7 @@ proc currentView(t: AskTui): QuestionView =
           if f.kind == fk: nv.focus = i
     nv.scrollTop = v.scrollTop
   t.views[q.id] = nv
+  t.boundPictures(q.id)
   nv
 
 proc forgetGone(t: AskTui) =

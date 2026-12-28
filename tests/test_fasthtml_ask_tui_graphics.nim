@@ -339,6 +339,8 @@ suite "FHA-M6: the page as pictures":
     let (_, _, two, _) = setup("gfx-two-tall", gtKittyPlaceholder, html = page(2))
     check two.rasterFailed
     check two.pictures.len == 0
+    # What is kept to send a picture counts for all questions together.
+    check one.heldPictureBytes > one.pictures[0].img.pixels.len
     check two.rowOf("part 2") >= 0
 
   test "a page of more pictures than the cache holds keeps them all":
@@ -378,6 +380,40 @@ suite "FHA-M6: the page as pictures":
     core.rescan()
     t.paint()
     check t.pictures.anyIt(it.img.hasColour(255, 0, 255, tol = 4))
+
+  test "the pictures of many questions share one limit; what was typed stays":
+    let dir = freshDir("gfx-many")
+    for i in 1 .. 4:
+      discard addQuestion(dir, "q-00" & $i, "Question " & $i, createdAt = "2026-12-16T10:00:0" & $i & "Z",
+                          html = "<form><div style=\"height:600px;background-color:#123456\">part " & $i &
+                                 "</div><input type=\"text\" name=\"f\"></form>")
+    let core = newAskCore(initStore(dir), 3, nil, newFakeClock().fn)
+    core.rescan()
+    let t = newAskTui(newTerminalTestHarness(100, 40), core, "http://example.test/t/abc/", dir,
+                      cfgFor(gtKittyPlaceholder))
+    check t.maxPictureBytes == 2 * MaxCanvasBytes
+    t.paint()
+    let first = core.current
+    let onePage = t.heldPictureBytes
+    check onePage > 600 * 900 * 4
+    # Room for the page on screen and the one before it.
+    t.maxPictureBytes = 2 * onePage + onePage div 2
+    t.press("tab")
+    t.typeText("typed")
+    t.paint()
+    check t.anyRow("typed")
+    for i in 1 .. 3:
+      t.press("n", {modCtrl})
+      check core.current != first
+      check t.pictures.len == 1
+      check t.heldPictureBytes <= t.maxPictureBytes
+    check t.unsent == 1
+    for i in 1 .. 3: t.press("p", {modCtrl})
+    check core.current == first
+    check t.pictures.len == 1
+    check t.pictures[0].img.height >= 600
+    check t.anyRow("typed")
+    check t.heldPictureBytes <= t.maxPictureBytes
 
   test "the hybrid split: pictures between native controls, in document order":
     let doc = parseHtml(RichPage)
