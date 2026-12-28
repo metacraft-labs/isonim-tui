@@ -78,6 +78,7 @@ type
     stateText: string            ## `shellState` serialized at `stateVersion` (`stateTextNow`)
     stateVersion: int            ## the core's version `stateText` is of; -1: none yet
     stateSerializations*: int    ## how many times the state was serialized for it (tests)
+    closeOnNextRequest*: bool    ## tests: the next request handler calls `close`
 
 proc newToken*(): string =
   ## 128 random bits, hex encoded.
@@ -709,8 +710,16 @@ proc withCookie(s: AskServer; headers: openArray[(string, string)]): HttpHeaders
   result["Set-Cookie"] = s.cookieName & "=" & s.cookieValue & "; Path=/; Max-Age=" &
     $CookieMaxAgeSecs & "; HttpOnly; SameSite=Lax"
 
+proc close*(s: AskServer)
+
 proc handle(s: AskServer; req: Request) {.async, gcsafe.} =
   {.cast(gcsafe).}:
+    if s.closeOnNextRequest:
+      # Tests call `close` from inside a handler. `acceptRequest` has
+      # already returned and `serve` is waiting on the next accept, so
+      # this is the re-entrant drain path.
+      s.closeOnNextRequest = false
+      s.close()
     var path = decodeUrl(req.url.path, decodePlus = false)
     var access = acOpen
     let meth = req.reqMethod

@@ -628,9 +628,8 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # loopback port.
   spec("test_fasthtml_ask_id_jump"),
   # `AskServer.close` finishes a pending accept: close while accept is
-  # pending, close twice, close without serve, close from a dispatcher
-  # callback while a handler is in flight, and a new server on the same
-  # port. Serves on a loopback port.
+  # pending, close twice, close without serve, close from inside a
+  # handler, and a new server on the same port. Serves on a loopback port.
   spec("test_fasthtml_ask_server_close"),
   # FHA-M22 (FHA-REQ27): question tags and the tag / session filter — the
   # JSON, scoped Next / Prev, the terminal's Ctrl+T and a client pane.

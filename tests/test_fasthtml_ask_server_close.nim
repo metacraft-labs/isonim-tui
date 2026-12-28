@@ -18,7 +18,7 @@
 ## negative_control: `close` without `serve` does not raise, and a
 ##   request after `close` is refused.
 
-import std/[unittest, asyncdispatch, asyncnet, httpclient]
+import std/[unittest, asyncdispatch, httpclient]
 import isonim_tui/fasthtml/ask/[store, core, server]
 import ./fasthtml_ask_fixtures
 
@@ -84,24 +84,12 @@ suite "AskServer.close":
     let serving = s.serve()
     asyncCheck serving
     check getCode(s.port) == 200
-    # Keep a handler in flight: SSE stays in `serveEvents` until `close`.
-    let sock = waitFor asyncnet.dial("127.0.0.1", s.port)
-    waitFor sock.send("GET /t/tok/api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n" &
-                      "Authorization: Bearer tok\r\n\r\n")
-    for _ in 0 ..< 10:
-      try: poll(10) except ValueError: discard
     check not serving.finished
-    var closed = false
-    let srv = s
-    proc closeFromCallback() {.closure, gcsafe.} =
-      {.cast(gcsafe).}:
-        srv.close()
-        closed = true
-    callSoon(closeFromCallback)
-    try: poll(50) except ValueError: discard
-    check closed
+    # `acceptRequest` returns once the connection is accepted, so while
+    # this handler runs `serve` is already waiting on the next accept.
+    s.closeOnNextRequest = true
+    check getCode(s.port) == 200
     check serving.finished
-    sock.close()
     check refused(s.port)
 
   test "a new server on the same port afterwards":
