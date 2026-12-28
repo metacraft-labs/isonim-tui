@@ -2348,10 +2348,13 @@ proc leavePeek*(t: AskTui) =
   t.peekRecord = nil
   t.paintedVersion = -1
 
-proc showPeek(t: AskTui; id: string): bool =
+proc showPeek(t: AskTui; id: sink string): bool =
   ## Show `id`, which is not pending, read-only: its state's banner, the
   ## recorded answer and its page (`record_card`). False when it is not
   ## a question in any state.
+  ##
+  ## `id` is a `sink`: a resize passes `t.peek`, which `leavePeek` clears,
+  ## so the proc keeps its own copy.
   let l = lookupQuestion(t.core.store, id, t.core)
   if l.status in {lsNotFound, lsPending}: return false
   let rec = l.recordJson(t.core.store, t.core)
@@ -2427,7 +2430,7 @@ proc gotoTyped(t: AskTui) =
     t.goto.filtered = 0
     t.goto.sel = 0
 
-proc applyFilter*(t: AskTui; query: string)
+proc applyFilter*(t: AskTui; query: sink string)
 
 proc gotoPick(t: AskTui; i: int) =
   ## Go to the `i`th match; one the text filtered sets the filter too.
@@ -2487,10 +2490,13 @@ proc gotoKey(t: AskTui; ev: TerminalEvent) =
     t.goto.text.add $Rune(int32(ev.key.rune))
     t.gotoTyped()
 
-proc applyFilter*(t: AskTui; query: string) =
+proc applyFilter*(t: AskTui; query: sink string) =
   ## Set (and activate) the terminal's filter, or clear it when `query` has
   ## no terms (FHA-REQ27, spec §6 Filter). A question shown read-only by Go
   ## to gives way first: the filter scopes the pending ones.
+  ##
+  ## `query` is a `sink`: Enter passes the prompt's own text, and the prompt
+  ## is closed before the text is parsed, so the proc keeps its own copy.
   t.filterPrompt = FilterPrompt()
   t.paintedVersion = -1
   # Whatever set it (a click, the prompt, a caller), the filter the terminal

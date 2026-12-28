@@ -402,6 +402,24 @@ suite "terminal: Ctrl+K / '/' Go to prompt":
       check "Cache budget" in t.screenText[1]
     check "Recorded Answer" notin t.screen
 
+  test "a resize keeps the question shown read-only":
+    let (_, core, t) = tuiOn("idjump-tui-peek-resize")
+    t.key("k", {modCtrl})
+    t.typed("7f3b33")
+    t.key("enter")
+    check t.peek == A1
+    for (cols, rows) in [(90, 30), (120, 36)]:
+      checkpoint $cols & "x" & $rows
+      t.handleEvent(TerminalEvent(kind: ekResize, resize: ResizeEvent(cols: cols, rows: rows)))
+      t.paint()
+      check t.peek == A1
+      check "Answered rollout" in t.screenText[1]
+      check "ALREADY ANSWERED" in t.screen
+      check core.current == P2
+    t.key("escape")
+    check t.peek == ""
+    check "Cache budget" in t.screenText[1]
+
   test "a shared part lists the matches; ↓ ↑ pick, Enter goes":
     let (_, core, t) = tuiOn("idjump-tui-pick")
     t.key("k", {modCtrl})
