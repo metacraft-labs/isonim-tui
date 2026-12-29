@@ -17,6 +17,14 @@ section expands the commit summary into 1–3 sentences of context.
 - The pictures `fasthtml-ask` keeps for all questions share a limit of 512 MiB.
   Over it, the pictures of questions that are not on screen are drawn again when
   they are shown; what was typed stays.
+- A page has one budget for its pictures, the canvases it is drawn on and the
+  work of drawing it, shapes over each other and glyphs drawn for the first time
+  included. `fasthtml-ask` shows a page that is over it as text and says so, and
+  a picture that does not fit says so in its place. Measuring text draws no
+  glyphs, and the drawn glyphs that are kept take at most 64 MiB.
+  SVG pictures and video posters are drawn while they can fit in the page, and
+  no longer. A page longer than the renderer takes is shown as text, where its
+  end was missing before, and text over 128 pixels has its own size.
 - A `colspan` is at most 1000, and a chart leaves out numbers over 1e300.
 - The picture files a page names take at most 64 MiB in it together, counted
   each time they are named, and one that fits is read once. As text, a table has the columns that can be seen.

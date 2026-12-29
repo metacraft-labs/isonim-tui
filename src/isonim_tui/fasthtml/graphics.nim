@@ -60,7 +60,7 @@ import ./rich_html/[layout_engine, rgba_raster, truetype_raster, raster, png, ti
                     cell_render, emit]
 
 export RichThemeKind, FontPack, RgbaImage, hasTrueType, loadDefaultFontPack, loadFontPack, fontDirs,
-  MaxCanvasBytes, ImageBudget, newImageBudget
+  MaxCanvasBytes, MaxPageWork, PageBudget, PageLimitError, LeftOutSrc, newPageBudget
 
 type
   GraphicsTier* = enum
@@ -130,6 +130,7 @@ type
     cols*, rows*: int
     refs*: seq[GraphicRef]
     imageBytes*: int       ## what its pictures took from the page's budget
+    work*: int             ## what drawing it took from the budget
     leftOut*: int          ## the smallest picture that did not fit in it (0: all did)
     lines*: seq[Line]            ## the cell rows (placeholder and Unicode tiers)
     imageIds*: seq[uint32]       ## Kitty image ids, one per chunk of `KittyChunkRows` rows
@@ -643,36 +644,47 @@ proc drawsSomething(dl: RichDisplayList): bool =
       if op.hasFill or op.hasStroke: return true
   false
 
+func cellWork(tier: GraphicsTier): int =
+  ## What `prepareCells` takes for a cell, whatever its size, in pixels drawn.
+  case tier
+  of gtUnicodeOctant: 5200
+  of gtUnicodeSextant, gtHalfBlock: 1600
+  else: 0
+
 proc rasterizeFragment*(cfg: GraphicsConfig; html, css: string; cols: int;
                         refs: seq[(string, string)] = @[]; key = "";
-                        maxBytes = MaxCanvasBytes;
-                        images: ImageBudget = nil;
+                        budget: PageBudget = nil;
                         makeRoom: proc (bytes: int) = nil): PageGraphic =
   ## `html` drawn `cols` cells wide, with its file links (`refs`: element id,
   ## href) located in cells; nil when it draws nothing (no operations, or a
-  ## zero height). A failure of the renderer raises, and so does a picture
-  ## over `maxBytes`: the caller shows the page as text. The pictures in `html`
-  ## are taken from `images` (nil: a budget of their own). `makeRoom` is told
+  ## zero height). What it takes comes out of `budget` (nil: one of its own). A
+  ## failure of the renderer raises, and so does a page over its budget
+  ## (`PageLimitError`): the caller shows it as text. `makeRoom` is told
   ## what the picture is about to take.
   if cfg.fonts.isNil or not cfg.fonts.hasTrueType:
     raise newException(ValueError, "no TrueType font to draw text with")
   var opts = defaultLayoutOptions(cfg.pixelWidth(cols), cfg.theme)
   if css.len > 0: opts.cssRules = parseLightweightCss(css)
-  if images != nil: opts.images = images
-  let imagesBefore = opts.images.left
-  opts.images.leftOut = 0
+  if budget != nil: opts.budget = budget
+  let (pictures, work) = (opts.budget.pictures, opts.budget.work)
+  opts.budget.leftOut = 0
   let res = layoutHtmlWithBoxes(html, opts, makeTtfMeasurer(cfg.fonts))
+  # Also when what is left of it draws nothing.
+  if res.cut: raise newException(PageLimitError, "the page is longer than the renderer takes")
   let dl = res.displayList
   if not drawsSomething(dl) or dl.height <= 0: return nil
   let rows = max(1, (dl.height + cfg.cellH - 1) div cfg.cellH)
   let height = rows * cfg.cellH
-  if makeRoom != nil and height <= maxBytes div 4 div max(1, dl.width):
+  # Before the pixels are drawn: turning them into characters takes longer.
+  if height <= opts.budget.canvas div 4 div max(1, dl.width):
+    opts.budget.draw(rows * cols * cellWork(cfg.tier))
+  if makeRoom != nil and height <= opts.budget.canvas div 4 div max(1, dl.width):
     makeRoom(dl.width * height * 4)
   let img = rasterizeDisplayList(dl, cfg.fonts, scrollY = 0, viewHeight = height,
-                                 maxBytes = maxBytes)
+                                 budget = opts.budget)
   result = PageGraphic(key: key, img: img, cols: cols, rows: rows,
-                       imageBytes: imagesBefore - opts.images.left,
-                       leftOut: opts.images.leftOut)
+                       imageBytes: pictures - opts.budget.pictures, work: work - opts.budget.work,
+                       leftOut: opts.budget.leftOut)
   for (id, href) in refs:
     let (found, box) = res.findBoxById(id)
     if not found or box.w <= 0: continue

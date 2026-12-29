@@ -21,7 +21,8 @@ import std/[strutils, tables]
 from std/unicode import Rune, toUTF8
 
 const
-  MaxRichInputBytes* = 8_000_000   ## embedded PNG data URIs included
+  MaxRichInputBytes* = 96_000_000  ## embedded PNG data URIs included
+  MaxRichTextBytes* = 8_000_000    ## its texts together
   MaxRichNodes* = 8_192
   MaxRichDepth* = 32
 
@@ -480,23 +481,28 @@ proc closeAnyInScope(stack: var seq[RichNode]; targetTags: openArray[string];
     if t in scopeBarriers:
       return
 
-proc parseRichHtml*(raw: string; maxNodes = MaxRichNodes): seq[RichNode] =
+proc parseRichHtml*(raw: string; cut: var bool; maxNodes = MaxRichNodes): seq[RichNode] =
   ## Parse `raw` HTML into a sanitized, bounded, WHATWG HTML5-compliant `RichNode` tree.
+  ## `cut`: `raw` is over a limit, and the tree lacks what comes after it.
+  cut = raw.len > MaxRichInputBytes
   if raw.len == 0:
     return @[]
   let input =
-    if raw.len > MaxRichInputBytes: raw[0 ..< MaxRichInputBytes]
+    if cut: raw[0 ..< MaxRichInputBytes]
     else: raw
 
   var root = RichNode(kind: rnkElement, tag: "root")
   var stack: seq[RichNode] = @[root]
   var nodeCount = 0
+  var textBytes = 0
+  var full = false
   var dropTag = ""
   var dropDepth = 0
 
   proc appendNode(n: RichNode) =
-    if nodeCount >= maxNodes:
-      return
+    textBytes += n.text.len
+    if nodeCount >= maxNodes or textBytes > MaxRichTextBytes: full = true
+    if full: return
     inc nodeCount
     stack[^1].children.add n
 
@@ -508,7 +514,7 @@ proc parseRichHtml*(raw: string; maxNodes = MaxRichNodes): seq[RichNode] =
 
   var i = 0
   let n = input.len
-  while i < n and nodeCount < maxNodes:
+  while i < n and not full:
     let lt = input.find('<', i)
     if lt < 0:
       if dropTag.len == 0:
@@ -647,7 +653,12 @@ proc parseRichHtml*(raw: string; maxNodes = MaxRichNodes): seq[RichNode] =
       if not actuallySelfClosing and stack.len <= MaxRichDepth:
         stack.add el
 
+  if full: cut = true
   root.children
+
+proc parseRichHtml*(raw: string; maxNodes = MaxRichNodes): seq[RichNode] =
+  var cut = false
+  parseRichHtml(raw, cut, maxNodes)
 
 proc serializeRichNode(n: RichNode; buf: var string) =
   case n.kind

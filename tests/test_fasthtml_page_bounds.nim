@@ -10,11 +10,15 @@
 ## falsifying_mutation: keep every number in `chartValue` — "a chart" fails.
 ## falsifying_mutation: charge a picture only when it decodes — "a picture that
 ##   does not decode" fails.
+## falsifying_mutation: take the `budget.draw` out of any one loop of
+##   `rgba_raster` — "counts what each shape is drawn on" fails.
+## falsifying_mutation: never empty the glyph cache in `getGlyph` — "keeps a
+##   bounded number of drawn glyphs" fails.
 ## negative_control: the first test of each suite, an ordinary page.
 
-import std/[base64, json, sequtils, strutils, times, unittest]
-import isonim_tui/fasthtml/[dom, forms, graphics, layout, svg]
-import isonim_tui/fasthtml/rich_html/[layout_engine, png, rgba_raster]
+import std/[base64, json, sequtils, strutils, tables, times, unittest]
+import isonim_tui/fasthtml/[capabilities, dom, forms, graphics, layout, svg]
+import isonim_tui/fasthtml/rich_html/[blessed_dom, layout_engine, png, rgba_raster, truetype_raster]
 
 let fonts = loadDefaultFontPack()
 doAssert fonts.hasTrueType, "no TrueType font found: set FASTHTML_FONT_DIR"
@@ -192,19 +196,22 @@ suite "a picture that does not decode":
   let bad = good[0 ..< good.len - 20] & "x" & good[good.len - 19 .. ^1]
   proc img(file: string): string =
     "<img alt=\"none\" src=\"data:image/png;base64," & base64.encode(file) & "\">"
-  proc pictures(html: string; budget: ImageBudget): int =
+  proc budgetOf(pictures: int): PageBudget =
+    result = newPageBudget()
+    result.pictures = pictures
+  proc pictures(html: string; budget: PageBudget): int =
     var opts = defaultLayoutOptions(760, rtkDark)
-    opts.images = budget
+    opts.budget = budget
     for op in layoutRichHtml(html, opts, makeTtfMeasurer(nil)).ops:
       if op.kind == ropImage: inc result
 
   test "leaves the ones after it their place while there is room":
-    check pictures(img(bad) & img(good), ImageBudget(left: 2 * 1024)) == 1
+    check pictures(img(bad) & img(good), budgetOf(2 * 1024)) == 1
 
   test "counts by the size its header asks for":
-    let budget = ImageBudget(left: 2 * 1024)
+    let budget = budgetOf(2 * 1024)
     check pictures(img(bad) & img(bad) & img(good), budget) == 0
-    check budget.left == 0
+    check budget.pictures == 0
 
   test "and a file whose header is not first, or not alone, is no picture":
     proc chunk(kind, data: string): string =
@@ -225,17 +232,315 @@ suite "a picture that does not decode":
                          "a second one later": good[0 ..< 33] & header & good[33 .. ^1]}:
       checkpoint name
       expect PngDecodeError: discard decodePng(file)
-      let budget = ImageBudget(left: 1 shl 20)
+      let budget = budgetOf(1 shl 20)
       check pictures(img(file), budget) == 0
 
   test "and so do all pictures of a page, in every part of it":
-    let budget = ImageBudget(left: 3 * 1024)
-    let g1 = rasterizeFragment(config(), img(good) & img(good), "", 60, images = budget)
+    let budget = budgetOf(3 * 1024)
+    let g1 = rasterizeFragment(config(), img(good) & img(good), "", 60, budget = budget)
     check g1.imageBytes == 2 * 1024
-    check budget.left == 1024
-    let g2 = rasterizeFragment(config(), img(good) & img(good), "", 60, images = budget)
+    check budget.pictures == 1024
+    let g2 = rasterizeFragment(config(), img(good) & img(good), "", 60, budget = budget)
     check g2.imageBytes == 1024
-    check budget.left == 0
+    check budget.pictures == 0
     # What did not fit is known, so that the part is drawn again with room.
     check g1.leftOut == 0
     check g2.leftOut == 1024
+
+  test "says so in its place when it is left out":
+    proc texts(html: string; budget: PageBudget): string =
+      var opts = defaultLayoutOptions(760, rtkDark)
+      opts.budget = budget
+      for op in layoutRichHtml(html, opts, makeTtfMeasurer(nil)).ops:
+        if op.kind == ropText: result.add op.text & " "
+    let noAlt = img(good).replace("alt=\"none\" ", "")
+    check "left out" in texts(noAlt, budgetOf(10))
+    check "left out" in texts(img(good), budgetOf(10))
+    check "none" in texts(img(good), budgetOf(10))
+    check "left out" in texts("<img src=\"" & LeftOutSrc & "\">", newPageBudget())
+    # One that fits, or is no picture, is not left out.
+    check "left out" notin texts(noAlt, budgetOf(1024))
+    check "left out" notin texts(img(bad), budgetOf(1024))
+
+  test "and so is one too large for any page, which takes nothing from it":
+    # A header of 6000 x 6000 pixels; the size is judged before the rest.
+    var file = good
+    for i in [16, 20]: (file[i + 2] = '\x17'; file[i + 3] = '\x70')
+    var c = 0xFFFFFFFF'u32
+    for i in 12 ..< 29:
+      c = c xor uint32(ord(file[i]))
+      for _ in 0 ..< 8: c = if (c and 1) != 0: 0xEDB88320'u32 xor (c shr 1) else: c shr 1
+    c = c xor 0xFFFFFFFF'u32
+    for i in 0 .. 3: file[29 + i] = char((c shr (24 - 8 * i)) and 255)
+    check pngPixelBytes(file) == 6000 * 6000 * 4
+    let budget = newPageBudget()
+    var opts = defaultLayoutOptions(760, rtkDark)
+    opts.budget = budget
+    var said = ""
+    for op in layoutRichHtml(img(file), opts, makeTtfMeasurer(nil)).ops:
+      if op.kind == ropText: said.add op.text & " "
+    check "left out" in said
+    check budget.pictures == MaxPageImageBytes
+    check budget.leftOut == 0            # it is not drawn again for more room
+
+  test "a layout without a budget has one of its own":
+    let opts = LayoutOptions(widthPx: 760, baseFontSize: 15, theme: themeFor(rtkDark))
+    check layoutRichHtml(img(good), opts, makeTtfMeasurer(nil)).ops.anyIt(it.kind == ropImage)
+
+suite "a page longer than the renderer takes":
+  test "is refused, not cut":
+    check rasterizeFragment(config(), repeat("<b>x</b>", MaxRichNodes div 2), "", 60) != nil
+    var why = ""
+    try: discard rasterizeFragment(config(), repeat("<b>x</b>", MaxRichNodes div 2) & "y", "", 60)
+    except PageLimitError as e: why = e.msg
+    check "longer" in why
+    # Also when nothing before the cut is drawn: what comes after it is missing.
+    let blank = repeat("<div></div>", MaxRichNodes div 2)
+    check rasterizeFragment(config(), blank, "", 60) == nil
+    expect PageLimitError:
+      discard rasterizeFragment(config(), blank & blank & "<h1>last</h1>", "", 60)
+    var cut = false
+    discard parseRichHtml(repeat("<b>", 10) & repeat("x", MaxRichTextBytes), cut)
+    check not cut
+    discard parseRichHtml(repeat("<b>", 10) & repeat("x", MaxRichTextBytes + 1), cut)
+    check cut
+    discard parseRichHtml("<p>x</p><!--" & newString(MaxRichInputBytes) & "-->", cut)
+    check cut
+    # Only closing tags after the last node: nothing is missing.
+    discard parseRichHtml("<div><p>x</p></div>", cut, maxNodes = 3)
+    check not cut
+    discard parseRichHtml("<div><p>x</p></div>y", cut, maxNodes = 3)
+    check cut
+
+  test "but large pictures do not make it long":
+    var px = newSeq[uint8](1000 * 700 * 4)
+    var seed = 1'u32
+    for b in px.mitems:
+      seed = seed * 1664525 + 1013904223
+      b = uint8(seed shr 24)
+    let uri = "<img src=\"data:image/png;base64," & base64.encode(encodePng(1000, 700, px)) & "\">"
+    let page = uri & "<p>between</p>" & uri & uri & uri & "<p>last</p>"
+    check page.len > 12_000_000
+    let ops = layoutHtmlWithBoxes(page, defaultLayoutOptions(760, rtkDark), makeTtfMeasurer(nil))
+    check not ops.cut
+    check ops.displayList.ops.countIt(it.kind == ropImage) == 4
+    check ops.displayList.ops.anyIt(it.kind == ropText and "last" in it.text)
+
+suite "what the add-ons draw for a page":
+  var drawn = 0
+  proc caps(side: int; ok = true): FastHtmlCapabilities =
+    drawn = 0
+    let draw = proc (): SvgRaster =
+      inc drawn
+      if ok: SvgRaster(image: some(initRgbaImage(side, side, newSeq[byte](side * side * 4))))
+      else: svgError("refused")
+    result.svg = proc (svg: string; maxW, maxH: int): SvgRaster = draw()
+    result.video = VideoAddon(name: "video",
+      poster: proc (path: string; maxW, maxH: int): SvgRaster = draw())
+
+  test "shares one limit, posters included":
+    let c = caps(1024).forOnePage(3 * 1024 * 1024 * 4)
+    check c.svg("", 9, 9).image.isSome
+    check c.video.poster("", 9, 9).image.isSome
+    check c.svg("", 9, 9).image.isSome
+    # One more is drawn, which tells; then none.
+    check c.svg("", 9, 9).error == OverPageLimit
+    check c.video.poster("", 9, 9).error == OverPageLimit
+    check c.svg("", 9, 9).error == OverPageLimit
+    check drawn == 4
+    check c.video.name == "video"
+
+  test "counts a small one, and one that is refused, for something":
+    for ok in [true, false]:
+      let c = caps(1, ok).forOnePage(10 * MinDrawnBytes)
+      for i in 1 .. 100: discard c.svg("", 9, 9)
+      check drawn == 11
+
+  test "says so in the place of an inline SVG that is left out":
+    let doc = parseHtml(repeat("<svg width=\"2000\" height=\"2000\"><title>map</title></svg>", 40))
+    proc page(c: FastHtmlCapabilities; media: bool): string =
+      let form = extractForm(doc)
+      let blocks = if media: layoutPage(doc, form, 80, media = true, caps = c)
+                   else: layoutPageHybrid(doc, form, 800, caps = c)
+      for b in blocks:
+        result.add b.html & "\n"
+        if b.kind == bkLines: result.add b.lines.mapIt(it.mapIt(it.text).join("")).join("\n")
+    for media in [false, true]:
+      let fit = MaxPageDrawnBytes div (2048 * 2048 * 4)
+      let got = page(caps(2048).forOnePage, media)
+      check drawn == fit + 1
+      check got.count("data:image/png") == fit
+      check got.count("left out") == 40 - fit
+      # Control: small ones all fit.
+      check "left out" notin page(caps(16).forOnePage, media)
+      check drawn == 40
+
+suite "the work of drawing a page":
+  proc workOf(html: string): int =
+    let budget = newPageBudget()
+    var opts = defaultLayoutOptions(760, rtkDark)
+    opts.budget = budget
+    let dl = layoutRichHtml(html, opts, makeTtfMeasurer(fonts))
+    discard rasterizeDisplayList(dl, fonts, budget = budget)
+    MaxPageWork - budget.work
+
+  proc stacked(n: int): string =
+    "<svg width=\"700\" height=\"4000\" viewBox=\"0 0 700 4000\">" &
+      repeat("<rect x=\"0\" y=\"0\" width=\"700\" height=\"4000\" fill=\"#123456\" fill-opacity=\"0.5\"/>", n) & "</svg>"
+
+  test "of an ordinary long page is a small part of the budget":
+    var page = ""
+    for i in 1 .. 100:
+      page.add "<div style=\"border-radius:8px;border:1px solid #444;padding:12px\"><h2>Head " & $i &
+        "</h2><p>Ordinary text of a page, with <b>bold</b> and <i>slanted</i> words.</p></div>"
+    check workOf(page) in 1_000_000 .. MaxPageWork div 8
+
+  test "grows with every box drawn over the same place":
+    let (one, ten) = (workOf(stacked(1)), workOf(stacked(10)))
+    check ten - one > 8 * 600 * 3000
+
+  proc workOf(op: RichDrawOp; pack = fonts): int =
+    ## What one operation adds to a canvas of 400 x 400 pixels.
+    let budget = newPageBudget()
+    let dl = RichDisplayList(width: 400, height: 400, bgColor: rgba(0, 0, 0), ops: @[op])
+    discard rasterizeDisplayList(dl, pack, budget = budget)
+    MaxPageWork - budget.work - 400 * 400
+
+  test "counts what each shape is drawn on":
+    let (ink, line) = (rgba(200, 0, 0), rgba(0, 200, 0))
+    let all = 400 * 400
+    let rect = RichDrawOp(kind: ropRect, x: 10, y: 10, w: 200, h: 100, color: ink, hasFill: true)
+    check workOf(rect) in 20_000 .. 20_100
+    # One that is not filled is not drawn, so it counts for next to nothing.
+    var empty = rect
+    empty.hasFill = false
+    check workOf(empty) in 1 .. 100
+    # A border counts where it reaches, however small its box.
+    var round = RichDrawOp(kind: ropRoundedRect, x: 200, y: 200, w: 1, h: 1, radius: 1,
+                           strokeColor: line, hasStroke: true, strokeWidth: 1)
+    check workOf(round) in 9 .. 200
+    round.strokeWidth = 5000
+    check workOf(round) in all .. all + 100
+    var circle = RichDrawOp(kind: ropCircle, x: 200, y: 200, radius: 50, color: ink, hasFill: true,
+                            strokeColor: line)
+    check workOf(circle) in 100 * 100 .. 110 * 110
+    circle.hasStroke = true
+    circle.strokeWidth = 5000
+    check workOf(circle) in all .. all + 100
+    check workOf(RichDrawOp(kind: ropLine, x: 0, y: 0, x2: 400, y2: 400, strokeWidth: 1,
+                            strokeColor: line)) in all .. all + 100
+    check workOf(RichDrawOp(kind: ropRule, x: 0, y: 50, x2: 400, y2: 50, strokeWidth: 10,
+                            strokeColor: line)) in 4000 .. 4900
+    let corners = @[RichPoint(x: 0, y: 0), RichPoint(x: 400, y: 0), RichPoint(x: 400, y: 400),
+                    RichPoint(x: 0, y: 400)]
+    check workOf(RichDrawOp(kind: ropPolyline, points: corners, closed: true, hasFill: true,
+                            color: ink)) in all .. all + 3000
+    # Every row looks at every corner.
+    var many: seq[RichPoint]
+    for i in 0 ..< 1000: many.add RichPoint(x: 0, y: float32(i mod 2) * 400)
+    check workOf(RichDrawOp(kind: ropPolyline, points: many, closed: true, hasFill: true,
+                            color: ink)) >= 400 * 1000
+    check workOf(RichDrawOp(kind: ropPolyline, points: @[corners[0], corners[2], corners[0]],
+                            hasStroke: true, strokeWidth: 1, strokeColor: line)) in 2 * all .. 2 * all + 100
+    # A picture counts by its own pixels when it is made smaller.
+    let picture = RichDrawOp(kind: ropImage, x: 0, y: 0, w: 50, h: 50, imgW: 500, imgH: 500,
+                             imgPixels: newSeq[uint8](500 * 500 * 4))
+    check workOf(picture) in 500 * 500 .. 500 * 500 + 100
+    var grown = picture
+    (grown.w, grown.h) = (4000'f32, 4000'f32)
+    check workOf(grown) in all .. all + 100
+
+  test "counts the glyphs of a canvas, the same each time":
+    proc text(s: string; size = 20): RichDrawOp =
+      RichDrawOp(kind: ropText, x: 10, y: 100, text: s, fontSize: size, color: rgba(255, 255, 255))
+    let pack = loadDefaultFontPack()
+    let first = workOf(text("abcdefghij"), pack)
+    check first in 10 * GlyphWork .. 10 * GlyphWork + 10 * 1000
+    check workOf(text("abcdefghij"), pack) == first
+    check workOf(text("aaaaaaaaaa"), pack) in GlyphWork .. 2 * GlyphWork + 10 * 1000
+    # And the pixels of each letter.
+    let g = pack.getGlyph(frSansRegular, uint32(ord('a')), 100)
+    check g.width * g.height > 2000
+    check workOf(text("aaaa", 100), pack) >= GlyphWork + 4 * g.width * g.height
+
+  test "counts a glyph again that had to be drawn again":
+    # More glyphs than the cache holds, and then the first of them.
+    proc total(last: string): int =
+      let budget = newPageBudget()
+      var ops = @[RichDrawOp(kind: ropText, y: 100, text: "A", fontSize: 150)]
+      for size in 151 .. 249:
+        ops.add RichDrawOp(kind: ropText, y: 100, fontSize: size,
+                           text: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+      ops.add RichDrawOp(kind: ropText, y: 100, text: last, fontSize: 150)
+      let dl = RichDisplayList(width: 400, height: 400, bgColor: rgba(0, 0, 0), ops: ops)
+      discard rasterizeDisplayList(dl, loadDefaultFontPack(), budget = budget)
+      MaxPageWork - budget.work
+    let a = fonts.getGlyph(frSansRegular, uint32(ord('A')), 150)
+    check total("A") - total("") == GlyphWork + 16 + a.width * a.height
+
+  test "counts turning it into characters, on the tiers that do":
+    var cfg = config()
+    proc workOn(tier: GraphicsTier): int =
+      cfg.tier = tier
+      rasterizeFragment(cfg, "<p>text</p>", "", 60).work
+    # It takes the time of its cells, however large they are.
+    for (w, h) in [(6, 12), (10, 20), (20, 40)]:
+      (cfg.cellW, cfg.cellH, cfg.tier) = (w, h, gtKittyPlaceholder)
+      let g = rasterizeFragment(cfg, "<p>text</p>", "", 60)
+      let cells = g.cols * g.rows
+      check g.work >= g.img.width * g.img.height
+      check workOn(gtUnicodeOctant) - g.work == 5200 * cells
+      check workOn(gtUnicodeSextant) - g.work == 1600 * cells
+
+  test "keeps a bounded number of drawn glyphs, and draws one again":
+    const limit = 64 * 1024 * 1024
+    let pack = loadDefaultFontPack()
+    proc held(): int =
+      for g in pack.cache.values: result += g.alpha.len
+    discard pack.getGlyph(frSansRegular, uint32(ord('A')), 150)
+    var most = 0
+    for size in 150 .. 249:
+      for cp in 0x41'u32 .. 0x7A'u32: discard pack.getGlyph(frSansRegular, cp, size)
+      most = max(most, held())
+    check most > limit div 2              # the cache does keep them
+    check most <= limit + 256 * 256
+    check pack.glyphsDrawn == 100 * 58    # 'A' at 150 was there
+    # With the cache emptied since, the first is drawn again, and is the same.
+    let again = pack.getGlyph(frSansRegular, uint32(ord('A')), 150)
+    check pack.glyphsDrawn == 100 * 58 + 1
+    check again.width > 50
+
+  test "a large text has the size it is measured at":
+    let pack = loadDefaultFontPack()
+    let (small, large) = (pack.getGlyph(frSansRegular, uint32(ord('n')), 130),
+                          pack.getGlyph(frSansRegular, uint32(ord('n')), 200))
+    check large.width > small.width + 20
+    let measure = makeTtfMeasurer(pack)
+    check abs(measure("n", rffSans, 200, false, false) - large.advance) < 0.01
+    check abs(measure("n", rffSans, 130, false, false) - small.advance) < 0.01
+
+  test "is refused before it is done":
+    let start = cpuTime()
+    expect PageLimitError: discard workOf(stacked(400))
+    check cpuTime() - start < 30.0
+    let budget = newPageBudget()
+    budget.work = 1000
+    expect PageLimitError:
+      discard rasterizeFragment(config(), "<p>x</p>", "", 60, budget = budget)
+
+  test "counts a glyph once, and measuring draws none":
+    let pack = loadDefaultFontPack()
+    let measure = makeTtfMeasurer(pack)
+    let wide = measure("Hello, wide world", rffSans, 17, false, false)
+    check wide > 50
+    check pack.glyphsDrawn == 0
+    let dl = layoutRichHtml("<p>aaaa bbbb</p>", defaultLayoutOptions(760, rtkDark), measure)
+    discard rasterizeDisplayList(dl, pack)
+    check pack.glyphsDrawn in 2 .. 3
+    let drawn = pack.glyphsDrawn
+    discard rasterizeDisplayList(dl, pack)
+    check pack.glyphsDrawn == drawn
+    # The width is that of the drawn glyphs.
+    var sum = 0'f32
+    for ch in "Hello, wide world": sum += pack.getGlyph(frSansRegular, uint32(ord(ch)), 17).advance
+    check abs(sum - wide) < 0.01

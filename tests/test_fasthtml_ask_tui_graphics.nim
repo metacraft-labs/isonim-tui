@@ -337,12 +337,115 @@ suite "FHA-M6: the page as pictures":
     let (_, _, one, _) = setup("gfx-one-tall", gtKittyPlaceholder, html = page(1))
     check not one.rasterFailed
     check one.pictures.len >= 1
-    let (_, _, two, _) = setup("gfx-two-tall", gtKittyPlaceholder, html = page(2))
+    let (_, twoCore, two, _) = setup("gfx-two-tall", gtKittyPlaceholder, html = page(2))
     check two.rasterFailed
     check two.pictures.len == 0
     check two.rowOf("part 2") >= 0
     # What is kept to send a picture counts for all questions together.
     check one.heldPictureBytes > one.pictures[0].img.pixels.len
+    # And it says so; a page that fits does not.
+    check two.anyRow(OverBudgetNote[0 ..< 60])
+    check not one.anyRow(OverBudgetNote[0 ..< 20])
+    # Built again as it is, it is not drawn again to find out the same.
+    let (drawn, built) = (two.rasterCount, two.buildCount)
+    twoCore.currentQuestion.comments.add %*{"id": "c-1", "text": "a message", "by": "asker"}
+    two.paint()
+    check two.buildCount == built + 1
+    check two.rasterFailed
+    check two.rasterCount == drawn
+    # Another terminal is another chance: the part that did not fit is tried.
+    two.setGraphics(two.gfx)
+    two.paint()
+    check two.rasterCount == drawn + 1
+
+  test "the limit of a page counts its pixels, not what sends them":
+    let px = MaxCanvasBytes div 4 div ((100 - 1) * DefaultCellW) div 2 - 400
+    var html = "<form>"
+    for i in 1 .. 2:
+      html.add "<div style=\"height:" & $px & "px;background-color:#123456\">part " & $i &
+        "</div><input type=\"text\" name=\"f" & $i & "\">"
+    let (_, _, t, _) = setup("gfx-pixels", gtKittyPlaceholder, html = html & "</form>")
+    check not t.rasterFailed
+    check t.pictures.len >= 2
+    check t.heldPictureBytes > MaxCanvasBytes
+    var pixels = 0
+    for g in t.pictures: pixels += g.img.pixels.len
+    check pixels <= MaxCanvasBytes
+
+  test "a picture that is kept counts like one that is drawn":
+    # The same first part twice, alone and with a second one after it: it is
+    # taken from the cache the second time, and the page is over the limit.
+    proc part(style: string; n: int): string =
+      "<div style=\"display:flex;height:3000px\">" & repeat("<p style=\"" & style & "\"></p>", n) & "</div>"
+    # Each of these borders covers the canvas, for more than half of the work.
+    const border = "flex-basis:0;flex-grow:1;border:20000px solid #123456;border-radius:1px;" &
+                   "margin-top:-10000px;margin-bottom:-30000px"
+    let canvas = (100 - 1) * DefaultCellW * 3000
+    let half = MaxPageWork div canvas * 11 div 20
+    let px = MaxCanvasBytes div 4 div ((100 - 1) * DefaultCellW) * 11 div 20
+    for (name, first) in {"work": part(border, half),
+                          "canvas": "<div style=\"height:" & $px & "px;background-color:#123456\">x</div>"}:
+      checkpoint name
+      let one = "<form>" & first & "<input type=\"text\" name=\"a\"></form>"
+      let two = "<form>" & first & "<input type=\"text\" name=\"a\">" & first.replace("#123456", "#654321") &
+        "<input type=\"text\" name=\"b\"></form>"
+      let (dir, core, t, _) = setup("gfx-kept-" & name, gtKittyPlaceholder, html = one)
+      check not t.rasterFailed
+      let drawn = t.rasterCount
+      discard addQuestion(dir, "q-001", "Rollout plan", html = two,
+                          createdAt = "2026-12-16T10:00:00Z", extra = %*{"revision": 2})
+      core.rescan()
+      t.paint()
+      check t.rasterFailed
+      check t.rasterCount == drawn + 1    # the first part was not drawn again
+
+  test "the add-ons draw one page's pictures within one limit":
+    let dir = freshDir("gfx-addons")
+    let qdir = addQuestion(dir, "q-001", "Maps", createdAt = "2026-12-16T10:00:00Z", html = "<form>" &
+      repeat("<svg width=\"9000\" height=\"9000\"><title>map</title></svg>", 20) &
+      "<video src=\"a.mp4\" poster=\"p.png\" controls></video>" &
+      "<input type=\"text\" name=\"a\"></form>")
+    writeFile(qdir / "p.png", swatchPng())
+    var drawn, posters = 0
+    var caps = FastHtmlCapabilities()
+    caps.svg = proc (svg: string; maxW, maxH: int): SvgRaster =
+      inc drawn
+      SvgRaster(image: some(initRgbaImage(2048, 2048, newSeq[uint8](2048 * 2048 * 4))))
+    caps.video = VideoAddon(name: "video",
+      probe: proc (path: string): MediaInfo = MediaInfo(),
+      poster: proc (path: string; maxW, maxH: int): SvgRaster =
+        inc posters
+        svgError("none"))
+    let core = newAskCore(initStore(dir), 3, nil, newFakeClock().fn)
+    core.rescan()
+    var cfg = cfgFor(gtKittyPlaceholder)
+    cfg.textProse = true
+    let t = newAskTui(newTerminalTestHarness(100, 60), core, "http://example.test/t/abc/", dir, cfg, caps)
+    t.paint()
+    let fit = MaxPageDrawnBytes div (2048 * 2048 * 4)
+    check drawn == fit + 1
+    check posters == 0
+    var said = ""
+    for v in 0 ..< 40:
+      said.add t.screenText.join("\n")
+      t.press("pagedown")
+    check "[SVG: map — " & OverPageLimit in said
+    check "poster " & OverPageLimit in said
+    # Built again, the page has its limit again.
+    t.setGraphics(cfg)
+    t.paint()
+    check drawn == 2 * (fit + 1)
+
+  test "a page over the limit at one width is tried at another":
+    let px = MaxCanvasBytes div 4 div ((60 - 1) * DefaultCellW) * 9 div 10
+    let (_, _, t, _) = setup("gfx-widths", gtKittyPlaceholder,
+      html = "<form><div style=\"height:" & $px & "px;background-color:#123456\">tall</div>" &
+             "<input type=\"text\" name=\"a\"></form>")
+    check t.rasterFailed
+    discard t.resizeTo(60, 40)
+    t.paint()
+    check not t.rasterFailed
+    check t.pictures.len >= 1
 
   test "a page of more pictures than the cache holds keeps them all":
     var page = "<form>"
@@ -392,7 +495,7 @@ suite "FHA-M6: the page as pictures":
     check resolve("a.png").len == bytes
     writeFile(dir / "a.png", "changed")
     check resolve("a.png").len == bytes
-    check resolve("a.png") == ""
+    check resolve("a.png") == LeftOutSrc
     check resolve("missing.png") == ""
     # However its name is written, a file is one file.
     writeFile(dir / "a.png", swatchPng())
@@ -400,7 +503,7 @@ suite "FHA-M6: the page as pictures":
     check spelled("a.png?1").len == bytes
     writeFile(dir / "a.png", "changed")
     check spelled("a.png#2").len == bytes
-    check spelled("a.png?3") == ""
+    check spelled("a.png?3") == LeftOutSrc
     # A second name of the same file is the same file; a copy counts as well.
     createHardlink(dir / "a.png", dir / "link.png")
     let linked = imageResolver(dir, FastHtmlCapabilities(), maxBytes = 3 * bytes)
@@ -410,8 +513,48 @@ suite "FHA-M6: the page as pictures":
     check linked("link.png").len == bytes
     writeFile(dir / "b.png", swatchPng())
     check linked("b.png").len == bytes
-    check linked("b.png") == ""
-    check imageResolver(dir, FastHtmlCapabilities(), maxBytes = bytes - 1)("b.png") == ""
+    check linked("b.png") == LeftOutSrc
+    check imageResolver(dir, FastHtmlCapabilities(), maxBytes = bytes - 1)("b.png") == LeftOutSrc
+
+  test "SVG files are drawn while they can fit, and no longer":
+    let dir = freshDir("gfx-svgs")
+    createDir(dir)
+    for i in 1 .. 40: writeFile(dir / $i & ".svg", "<svg/>")
+    writeFile(dir / "a.png", swatchPng())
+    var drawn = 0
+    proc caps(side: int; ok = true): FastHtmlCapabilities =
+      drawn = 0
+      result = FastHtmlCapabilities()
+      result.svg = proc (svg: string; maxW, maxH: int): SvgRaster =
+        inc drawn
+        if ok: SvgRaster(image: some(initRgbaImage(side, side, newSeq[uint8](side * side * 4))))
+        else: SvgRaster(error: "refused")
+    proc fitting(resolve: ImageResolver): int =
+      for i in 1 .. 40:
+        if resolve($i & ".svg") notin ["", LeftOutSrc]: inc result
+    # Over the limit of the files: one more is drawn, which tells.
+    let one = imageResolver(dir, caps(16))("1.svg").len
+    check one > LeftOutSrc.len
+    drawn = 0
+    let few = imageResolver(dir, caps(16), maxBytes = 3 * one)
+    check few.fitting == 3
+    check drawn == 4
+    check few("9.svg") == LeftOutSrc
+    # A blank picture is small as a file, and counts by its pixels.
+    let blank = imageResolver(dir, caps(2048).forOnePage)
+    check blank.fitting == MaxPageDrawnBytes div (2048 * 2048 * 4)
+    check drawn == MaxPageDrawnBytes div (2048 * 2048 * 4) + 1
+    # One that is too large by itself is left out, and says so.
+    writeFile(dir / "large.png", newString(8_000_001))
+    writeFile(dir / "large.svg", newString(MaxSvgBytes + 1))
+    check imageResolver(dir, caps(16))("large.png") == LeftOutSrc
+    check imageResolver(dir, caps(16))("large.svg") == LeftOutSrc
+    # A PNG that fits is still read.
+    check blank("a.png") notin ["", LeftOutSrc]
+    # Controls: small ones all fit, and one that is refused is no picture.
+    check imageResolver(dir, caps(16).forOnePage).fitting == 40
+    check drawn == 40
+    check imageResolver(dir, caps(16, ok = false))("1.svg") == ""
 
   test "the pictures of many questions share one limit; what was typed stays":
     let dir = freshDir("gfx-many")

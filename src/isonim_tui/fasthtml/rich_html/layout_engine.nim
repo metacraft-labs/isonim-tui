@@ -19,6 +19,8 @@ import std/[algorithm, base64, math, strutils, tables]
 import ./blessed_dom
 import ./png
 
+const PngDataUriPrefix* = "data:image/png;base64,"
+
 type
   RgbaColor* = object
     r*, g*, b*, a*: uint8
@@ -202,6 +204,7 @@ type
   LayoutResult* = object
     displayList*: RichDisplayList
     boxes*: seq[LayoutBox]
+    cut*: bool     ## the page is longer than the parser takes; the rest is missing
 
   LayoutOptions* = object
     widthPx*: int
@@ -211,19 +214,43 @@ type
     theme*: RichTheme
     cssRules*: seq[RichCssRule]
     uaReset*: bool    ## When true, omit the decorative UA margins/rules (pure CSS mode)
-    images*: ImageBudget
-      ## Shared by the layouts of one page, so that its pictures share it.
+    budget*: PageBudget
+      ## Shared by the layouts of one page, so that its parts share it.
 
-  ImageBudget* = ref object
-    ## What the pictures of a page may still take, decoded. A picture counts by
-    ## the size its header names, whether it decodes or not, so the budget
-    ## bounds the time too; one that does not fit is drawn as its alt text.
-    left*: int
+  PageLimitError* = object of ValueError
+    ## A page asks for more than its budget has.
+
+  PageBudget* = ref object
+    ## What a page may still take, in all its parts together. What does not fit
+    ## is never left out in silence: a picture says so in its place, and a page
+    ## whose drawing does not fit is refused (`PageLimitError`).
+    pictures*: int   ## bytes of its pictures, decoded. A picture counts by the
+                     ## size its header names, whether it decodes or not
+    canvas*: int     ## bytes of the canvases it is drawn on
+    work*: int       ## pixels to draw, `GlyphWork` for each glyph of a canvas
     leftOut*: int    ## what the smallest picture that did not fit asked for; 0: all did
+    refused*: int    ## the pictures left out, those too large for any page too
 
-const MaxPageImageBytes* = 2 * MaxDecodedPngBytes
+const
+  MaxPageImageBytes* = 2 * MaxDecodedPngBytes
+  MaxCanvasBytes* = 256 * 1024 * 1024
+    ## Some 400 rows of a 200-column terminal with cells of 20 x 40 pixels.
+  MaxPageWork* = 512 * 1024 * 1024
+    ## Eight times the pixels of the largest canvas: some ten seconds.
+  GlyphWork* = 6_000
+    ## What drawing a glyph costs, in pixels. Every glyph of a canvas counts
+    ## once, whether the pack has it or not, so a page counts the same each time.
+  LeftOutSrc* = PngDataUriPrefix & "left-out"
+    ## The `src` of a picture whose file did not fit in the page.
 
-proc newImageBudget*(): ImageBudget = ImageBudget(left: MaxPageImageBytes)
+proc newPageBudget*(): PageBudget =
+  PageBudget(pictures: MaxPageImageBytes, canvas: MaxCanvasBytes, work: MaxPageWork)
+
+proc draw*(b: PageBudget; pixels: int) {.inline.} =
+  ## Takes the work of drawing `pixels` from the budget.
+  b.work -= pixels
+  if b.work < 0:
+    raise newException(PageLimitError, "drawing the page takes more than the limit")
 
 func rgba*(r, g, b: int; a = 255): RgbaColor {.inline.} =
   RgbaColor(r: uint8(clamp(r, 0, 255)), g: uint8(clamp(g, 0, 255)),
@@ -679,7 +706,7 @@ func defaultLayoutOptions*(widthPx = 760; kind = rtkDark): LayoutOptions =
     baseFontSize: 15,
     theme: themeFor(kind),
     uaReset: false,
-    images: newImageBudget(),
+    budget: newPageBudget(),
   )
 
 # ---------------------------------------------------------------------------
@@ -2052,20 +2079,24 @@ proc layoutSvgNode(ctx: LayoutCtx; svg: RichNode; x, maxW: float32; st: Computed
 # Block, Flex, Table & Code Layout Engine
 # ---------------------------------------------------------------------------
 
-proc decodeImageSrc*(src: string; budget: ImageBudget = nil): DecodedPng =
+proc decodeImageSrc*(src: string; budget: PageBudget = nil): DecodedPng =
   ## The pixels of a `data:image/png;base64,…` source; an empty image when
   ## it is anything else, does not decode, or does not fit in `budget`, which
   ## it is taken from. Never raises.
-  const prefix = "data:image/png;base64,"
-  if not src.startsWith(prefix): return
+  const prefix = PngDataUriPrefix
+  if not src.startsWith(prefix) or src == LeftOutSrc: return
   try:
     let file = base64.decode(src[prefix.len .. ^1])
     if budget != nil:
       let bytes = pngPixelBytes(file)
-      if bytes > budget.left:
+      if bytes > MaxDecodedPngBytes:
+        inc budget.refused
+        return
+      if bytes > budget.pictures:
+        inc budget.refused
         budget.leftOut = if budget.leftOut == 0: bytes else: min(budget.leftOut, bytes)
         return
-      budget.left -= bytes
+      budget.pictures -= bytes
     result = decodePng(file)
   except CatchableError:
     result = DecodedPng()
@@ -2074,11 +2105,18 @@ proc layoutImage(ctx: LayoutCtx; node: RichNode; x, maxW: float32; st: ComputedS
   ## A block image: its natural size (or its `width` / `height` attributes),
   ## scaled down to the available width with the aspect ratio kept. An image
   ## that does not decode is drawn as its alt text.
-  let dec = decodeImageSrc(node.attrs.getOrDefault("src", ""), ctx.opts.images)
+  let src = node.attrs.getOrDefault("src", "")
+  let budget = ctx.opts.budget
+  let before = budget.refused
+  let dec = decodeImageSrc(src, budget)
+  let leftOut = budget.refused > before or src == LeftOutSrc
   if dec.width <= 0 or dec.height <= 0:
     let alt = node.attrs.getOrDefault("alt", "")
-    if alt.len > 0:
-      ctx.emitInlineBlock(@[RichNode(kind: rnkText, text: "[" & alt & "]")], x, maxW, st)
+    let said = if not leftOut: alt
+               elif alt.len > 0: "picture left out, over the limit: " & alt
+               else: "picture left out, over the limit"
+    if said.len > 0:
+      ctx.emitInlineBlock(@[RichNode(kind: rnkText, text: "[" & said & "]")], x, maxW, st)
       ctx.hasBlockSibling = true
     return
   var w = float32(dec.width)
@@ -2896,6 +2934,8 @@ proc layoutWithBoxes*(nodes: seq[RichNode]; opts: LayoutOptions;
   ## Lay out a sanitized Layer 1 `RichNode` tree into BOTH a `RichDisplayList`
   ## and per-element `LayoutBox` inspection records (for every element with `id`).
   let m = if measurer.isNil: fallbackMeasure else: measurer
+  var opts = opts
+  if opts.budget == nil: opts.budget = newPageBudget()
   var ctx = LayoutCtx(
     opts: opts,
     measure: m,
@@ -2929,8 +2969,10 @@ proc layoutWithBoxes*(nodes: seq[RichNode]; opts: LayoutOptions;
 
 proc layoutHtmlWithBoxes*(rawHtml: string; opts: LayoutOptions;
                           measurer: TextMeasurer = nil): LayoutResult =
-  let nodes = parseRichHtml(rawHtml)
-  layoutWithBoxes(nodes, opts, measurer)
+  var cut = false
+  let nodes = parseRichHtml(rawHtml, cut)
+  result = layoutWithBoxes(nodes, opts, measurer)
+  result.cut = cut
 
 proc findBoxById*(res: LayoutResult; id: string): tuple[found: bool, box: LayoutBox] =
   for b in res.boxes:

@@ -100,6 +100,12 @@ type
 const
   MaxSvgBytes* = 1024 * 1024        ## FastHTML Standard §5: larger SVG is refused
   MaxSvgPixels* = 2048              ## each side of a rasterized SVG is clamped to this
+  MaxPageDrawnBytes* = 256 * 1024 * 1024
+    ## The pixels the add-ons may draw for one page, as its pictures may have.
+  MinDrawnBytes* = 256 * 1024
+    ## What one drawing counts at least: a page has a thousand of them.
+  OverPageLimit* = "left out, over the page's limit"
+    ## The `error` of a picture an add-on is not asked for any more.
 
 proc hasSvg*(c: FastHtmlCapabilities): bool {.inline.} = c.svg != nil
 proc hasAudio*(c: FastHtmlCapabilities): bool {.inline.} = c.audio != nil
@@ -121,6 +127,26 @@ proc svgFallbackText*(label: string): string =
   "[SVG: " & label & " — svg add-on not enabled]"
 
 proc svgError*(msg: string): SvgRaster = SvgRaster(image: none(RgbaImage), error: msg)
+
+proc forOnePage*(c: FastHtmlCapabilities; bytes = MaxPageDrawnBytes): FastHtmlCapabilities =
+  ## `c` for building one page: its SVG pictures and video posters share
+  ## `bytes`. What one takes is known once it is drawn, so the first that does
+  ## not fit is drawn as well and no other after it; both give `OverPageLimit`.
+  result = c
+  var left = bytes
+  proc counted(draw: proc (): SvgRaster): SvgRaster =
+    if left < 0: return svgError(OverPageLimit)
+    result = draw()
+    left -= max(MinDrawnBytes, if result.image.isSome: result.image.get.pixels.len else: 0)
+    if left < 0: result = svgError(OverPageLimit)
+  if c.svg != nil:
+    result.svg = proc (svg: string; maxW, maxH: int): SvgRaster =
+      counted(proc (): SvgRaster = c.svg(svg, maxW, maxH))
+  if c.video != nil and c.video.poster != nil:
+    result.video = VideoAddon()
+    result.video[] = c.video[]
+    result.video.poster = proc (path: string; maxW, maxH: int): SvgRaster =
+      counted(proc (): SvgRaster = c.video.poster(path, maxW, maxH))
 
 proc formatDuration*(secs: float): string =
   ## `m:ss.t` (`h:mm:ss` from an hour); "" when unknown.
