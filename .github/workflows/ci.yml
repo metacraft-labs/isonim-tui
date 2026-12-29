@@ -31,14 +31,37 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The Linux arm64 legs run on the runner this job chooses: GitHub's hosted
+  # ubuntu-24.04-arm for a public repository, our own arm64 runners otherwise.
+  choose-linux-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04-arm
+      fallback: '["self-hosted","linux","arm64"]'
+
   lint:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Lint (${{ join(matrix.runner, '-') }})
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
+    name: Lint (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - os: linux
+            arch: x64
+            runner: [self-hosted, linux, x64]
+          - os: linux
+            arch: arm64
+            # no `runner`: choose-linux-arm64 names it
+          - os: macos
+            arch: arm64
+            runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     # A hung job must not hold a scarce runner for GitHub's 6-hour default. Each budget is the
     # worst PASSING duration seen per runner class (jobs API, last ~60 runs of this branch and
     # dev, through b5e896e, 2026-11-22; `self-hosted-macos-arm64` covers both garm VMs and the
@@ -58,7 +81,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: lint-logs-${{ join(matrix.runner, '-') }}
+          name: lint-logs-${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }}
           path: test-logs/
           retention-days: 30
 
@@ -72,12 +95,24 @@ jobs:
   # where the runner has RunQuota.
   test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Test (orc/release+debug+danger/threads:on + HMR) (${{ join(matrix.runner, '-') }})
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
+    name: Test (orc/release+debug+danger/threads:on + HMR) (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - os: linux
+            arch: x64
+            runner: [self-hosted, linux, x64]
+          - os: linux
+            arch: arm64
+            # no `runner`: choose-linux-arm64 names it
+          - os: macos
+            arch: arm64
+            runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     # A hung job must not hold a scarce runner for GitHub's 6-hour default. Each budget is the
     # worst PASSING duration seen per runner class (jobs API, last ~60 runs of this branch and
     # dev, through b5e896e, 2026-11-22; `self-hosted-macos-arm64` covers both garm VMs and the
@@ -85,7 +120,7 @@ jobs:
     # on `charter-matrix`.
     # Worst pass: linux-x64 303m34s -> 480 (1.6x: the slowest shared host), linux-arm64 54m38s
     # -> 150, macOS 64m42s (m3) -> 130.
-    timeout-minutes: ${{ matrix.runner[1] == 'macos' && 130 || (matrix.runner[2] == 'arm64' && 150 || 480) }}
+    timeout-minutes: ${{ matrix.os == 'macos' && 130 || (matrix.arch == 'arm64' && 150 || 480) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
@@ -98,18 +133,30 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: test-logs-${{ join(matrix.runner, '-') }}
+          name: test-logs-${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }}
           path: test-logs/
           retention-days: 30
 
   test-real-terminal:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Test (real terminal — M29) (${{ join(matrix.runner, '-') }})
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
+    name: Test (real terminal — M29) (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - os: linux
+            arch: x64
+            runner: [self-hosted, linux, x64]
+          - os: linux
+            arch: arm64
+            # no `runner`: choose-linux-arm64 names it
+          - os: macos
+            arch: arm64
+            runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     # A hung job must not hold a scarce runner for GitHub's 6-hour default. Each budget is the
     # worst PASSING duration seen per runner class (jobs API, last ~60 runs of this branch and
     # dev, through b5e896e, 2026-11-22; `self-hosted-macos-arm64` covers both garm VMs and the
@@ -129,18 +176,30 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: real-terminal-logs-${{ join(matrix.runner, '-') }}
+          name: real-terminal-logs-${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }}
           path: test-logs/
           retention-days: 30
 
   cross-emulator:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Test (cross-emulator — M29 follow-up) (${{ join(matrix.runner, '-') }})
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
+    name: Test (cross-emulator — M29 follow-up) (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - os: linux
+            arch: x64
+            runner: [self-hosted, linux, x64]
+          - os: linux
+            arch: arm64
+            # no `runner`: choose-linux-arm64 names it
+          - os: macos
+            arch: arm64
+            runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     # A hung job must not hold a scarce runner for GitHub's 6-hour default. Each budget is the
     # worst PASSING duration seen per runner class (jobs API, last ~60 runs of this branch and
     # dev, through b5e896e, 2026-11-22; `self-hosted-macos-arm64` covers both garm VMs and the
@@ -162,17 +221,20 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: cross-emulator-logs-${{ join(matrix.runner, '-') }}
+          name: cross-emulator-logs-${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }}
           path: test-logs/
           retention-days: 30
 
   charter-matrix:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Charter (${{ matrix.mm }}/${{ matrix.mode }}/threads:${{ matrix.threads }}) (${{ join(matrix.runner, '-') }})
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
+    name: Charter (${{ matrix.mm }}/${{ matrix.mode }}/threads:${{ matrix.threads }}) (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
+        leg: [linux-x64, linux-arm64, macos-arm64]
         mm: [arc, orc, refc]
         mode: [debug, release, danger]
         # `on` only. isonim-tui's drivers are built on a reader thread and
@@ -180,7 +242,13 @@ jobs:
         # not a failure being hidden -- and `src/isonim_tui.nim` refuses to
         # compile without threads.
         threads: [on]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - leg: linux-x64
+            runner: [self-hosted, linux, x64]
+          # linux-arm64: no `runner`: choose-linux-arm64 names it
+          - leg: macos-arm64
+            runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     # A hung job must not hold a scarce runner for GitHub's 6-hour default. Each budget is the
     # worst PASSING duration seen per runner class (jobs API, last ~60 runs of this branch and
     # dev, through b5e896e, 2026-11-22; `self-hosted-macos-arm64` covers both garm VMs and the
@@ -191,7 +259,7 @@ jobs:
     # logged from 5a7be5b to 449699b). The b5e896e run was not like that: setup took 13-20 min
     # and m3-mcl-bench-001 compiled at 40.6 s per test, m3-mcl-001 at 18.2 s; that is a host
     # problem, and no budget here is sized to it.
-    timeout-minutes: ${{ matrix.runner[1] == 'macos' && 120 || (matrix.runner[2] == 'arm64' && 90 || 360) }}
+    timeout-minutes: ${{ matrix.leg == 'macos-arm64' && 120 || (matrix.leg == 'linux-arm64' && 90 || 360) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
@@ -204,7 +272,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: charter-${{ matrix.mm }}-${{ matrix.mode }}-${{ matrix.threads }}-${{ join(matrix.runner, '-') }}-logs
+          name: charter-${{ matrix.mm }}-${{ matrix.mode }}-${{ matrix.threads }}-${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }}-logs
           path: test-logs/
           retention-days: 30
 
@@ -309,12 +377,24 @@ jobs:
   # Windows runner. Mirrors nim-termctl's check-windows-cross lane.
   check-windows-cross:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Check (Windows cross from Linux) (${{ join(matrix.runner, '-') }})
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
+    name: Check (Windows cross from Linux) (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - os: linux
+            arch: x64
+            runner: [self-hosted, linux, x64]
+          - os: linux
+            arch: arm64
+            # no `runner`: choose-linux-arm64 names it
+          - os: macos
+            arch: arm64
+            runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     # A hung job must not hold a scarce runner for GitHub's 6-hour default. Each budget is the
     # worst PASSING duration seen per runner class (jobs API, last ~60 runs of this branch and
     # dev, through b5e896e, 2026-11-22; `self-hosted-macos-arm64` covers both garm VMs and the
@@ -334,7 +414,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: check-windows-cross-logs-${{ join(matrix.runner, '-') }}
+          name: check-windows-cross-logs-${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }}
           path: test-logs/
           retention-days: 30
 
@@ -388,12 +468,24 @@ jobs:
 
   nix-build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: nix build (${{ join(matrix.runner, '-') }})
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
+    name: nix build (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - os: linux
+            arch: x64
+            runner: [self-hosted, linux, x64]
+          - os: linux
+            arch: arm64
+            # no `runner`: choose-linux-arm64 names it
+          - os: macos
+            arch: arm64
+            runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     # A hung job must not hold a scarce runner for GitHub's 6-hour default. Each budget is the
     # worst PASSING duration seen per runner class (jobs API, last ~60 runs of this branch and
     # dev, through b5e896e, 2026-11-22; `self-hosted-macos-arm64` covers both garm VMs and the
