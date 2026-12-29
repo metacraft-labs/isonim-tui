@@ -25,6 +25,8 @@ section expands the commit summary into 1–3 sentences of context.
   SVG pictures and video posters are drawn while they can fit in the page, and
   no longer. A page longer than the renderer takes is shown as text, where its
   end was missing before, and text over 128 pixels has its own size.
+- A `GraphicRef` covers the rows of its link (`row`, `rows`); there was one for
+  each row.
 - The declarations of a CSS rule are kept once, however many selectors its list
   has, and count with the strongest selector that matches.
 - A `colspan` is at most 1000, and a chart leaves out numbers over 1e300.

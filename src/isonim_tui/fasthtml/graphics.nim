@@ -121,7 +121,8 @@ type
 
   GraphicRef* = object
     ## An `a.ah-file-ref` link drawn inside a picture.
-    row*, col0*, col1*: int      ## cells within the picture, [col0, col1)
+    row*, rows*: int             ## its rows within the picture: `rows` from `row` on
+    col0*, col1*: int            ## its columns there, [col0, col1)
     href*: string
 
   PageGraphic* = ref object
@@ -694,9 +695,8 @@ proc rasterizeFragment*(cfg: GraphicsConfig; html, css: string; cols: int;
     let r1 = clamp(toPx(ceil((box.y + box.h) / float32(cfg.cellH))), 0, rows)
     let c0 = clamp(toPx(floor(box.x / float32(cfg.cellW))), 0, cols)
     let c1 = clamp(toPx(ceil((box.x + box.w) / float32(cfg.cellW))), 0, cols)
-    if c0 >= c1: continue
-    for r in r0 ..< r1:
-      result.refs.add GraphicRef(row: r, col0: c0, col1: c1, href: href)
+    if c0 >= c1 or r0 >= r1: continue
+    result.refs.add GraphicRef(row: r0, rows: r1 - r0, col0: c0, col1: c1, href: href)
 
 proc prepareCells*(g: PageGraphic; cfg: GraphicsConfig) =
   ## What the tier needs before the picture is shown: the cell rows of the

@@ -669,6 +669,22 @@ suite "FHA-M6: tiers on the wire":
     check t.filesOpen
     check t.anyRow("line two")
 
+  test "a file link of many rows opens the file from each, and not from below":
+    proc tall(): AskTui =
+      setup("gfx-tall-ref", gtKittyPlaceholder, html = "<form><p style=\"line-height:300px\"><a class=\"ah-file-ref\" " &
+        "href=\"files/f-01-notes#L2-L3\">notes</a></p>" &
+        "<p>after</p><input type=\"text\" name=\"a\"></form>")[2]
+    let rf = tall().pictures[0].refs[0]
+    var opened: seq[int]
+    let rows = tall().screenRows.filterIt(it.kind == vrGraphic).mapIt((it.sub, it.row))
+    for (sub, row) in rows:
+      let t = tall()
+      t.click(row, rf.col0 + 1)
+      if t.filesOpen: opened.add sub
+    check rf.rows in 300 div DefaultCellH .. 300 div DefaultCellH + 1
+    check opened == toSeq(rf.row ..< rf.row + rf.rows)
+    check opened.len < rows.len
+
   test "Kitty direct placements, Sixel and iTerm2: overlays at the picture's rows":
     for tier in [gtKittyDirect, gtSixelNative, gtITerm2Direct]:
       let (_, _, t, _) = setup("gfx-pixel-" & $tier, tier)

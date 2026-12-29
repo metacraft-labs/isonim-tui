@@ -154,7 +154,17 @@ suite "a file link":
         check g.refs.len <= g.rows
         for r in g.refs:
           check r.row in 0 ..< g.rows
+          check r.rows in 1 .. g.rows - r.row
           check r.col0 in 0 .. g.cols and r.col1 in 0 .. g.cols
+
+  test "takes one entry, however many rows it covers":
+    const links = 50
+    let link = "<a class=\"ah-file-ref\" href=\"files/a.txt\">a</a>"
+    let g = draw("<p style=\"line-height:20000px\">" & repeat(link, links) & "</p>")
+    check g.len == 1
+    check g[0].rows > 900
+    check g[0].refs.len == links
+    check g[0].refs[0].rows > 900
 
 suite "an SVG's width":
   proc hint(width: string): int =

@@ -3051,7 +3051,7 @@ proc clickBody(t: AskTui; v: QuestionView; vr: VRow; col: int) =
     if vr.graphic != nil:
       let pc = col - vr.xoff
       for rf in vr.graphic.refs:
-        if rf.row == vr.sub and pc >= rf.col0 and pc < rf.col1:
+        if vr.sub in rf.row ..< rf.row + rf.rows and pc >= rf.col0 and pc < rf.col1:
           t.openRef(rf.href)
           return
     return
