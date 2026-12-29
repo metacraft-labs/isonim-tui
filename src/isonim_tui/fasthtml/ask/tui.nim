@@ -135,6 +135,7 @@ type
   QuestionView = ref object
     q: Question
     width: int
+    submits: seq[FhControl]      ## the submit buttons it shows
     parts: seq[Part]
     fields: seq[Field]
     stops: seq[int]              ## field indices in Tab order
@@ -588,6 +589,14 @@ proc viewEpoch(lk: ClientLock): int =
   ## its view (built ahead, or left by Prev / Next) stays good.
   if lk.readOnly or lk.lead.len > 0: lk.epoch else: 0
 
+proc shownSubmits(form: FhForm; blocks: seq[Block]): seq[FhControl] =
+  ## The submit buttons on the screen. ^S presses no other.
+  for c in form.submitButtons:
+    for b in blocks:
+      if b.kind == bkSubmit and b.control == c.index:
+        result.add c
+        break
+
 proc build(t: AskTui; q: Question; width: int; st: FormState;
            comment: string; readOnly: bool): QuestionView =
   inc t.buildCount
@@ -644,7 +653,8 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
   let form = q.form
   # The button ^S presses: the first submit button, unless several named
   # ones make the operator choose.
-  let submitButtons = form.submitButtons
+  let submitButtons = shownSubmits(form, blocks)
+  v.submits = submitButtons
   var named = 0
   for b in submitButtons:
     if b.name.len > 0: inc named
@@ -2339,7 +2349,7 @@ proc submitCurrent*(t: AskTui; submitter = -1): SubmitResult =
     return SubmitResult(status: ssBadValues)
   var sub = submitter
   if sub < 0:
-    let buttons = v.q.form.submitButtons
+    let buttons = v.submits
     var named = 0
     for b in buttons:
       if b.name.len > 0: inc named

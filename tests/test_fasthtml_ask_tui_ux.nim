@@ -136,6 +136,44 @@ proc commentsFile(dir: string): string =
   let p = dir / "queue" / "q-001" / "comments.jsonl"
   if fileExists(p): readFile(p) else: ""
 
+suite "what is sent is on the screen":
+  proc sent(t: AskTui; core: AskCore): JsonNode =
+    ## What Ctrl+S sends; nil when it sends nothing.
+    t.press("s", {modCtrl})
+    if not core.isHeld("q-001"):
+      checkpoint "not sent: " & t.message
+      return nil
+    core.held["q-001"].values
+
+  test "a button that the page hides is not pressed":
+    for hide in ["<div style=\"display:none\">BUTTON</div>",
+                 "<style>.h{display:none}</style><p class=\"h\">BUTTON</p>"]:
+      for visible in ["", "<button data-ah-submit name=\"decision\" value=\"keep\">Keep</button>"]:
+        for tier in [graphics.gtAsciiFallback, graphics.gtKittyPlaceholder]:
+          checkpoint hide & visible & $tier
+          let gfx = GraphicsConfig(tier: tier, cellW: DefaultCellW, cellH: DefaultCellH, theme: rtkDark,
+                                   fonts: loadDefaultFontPack())
+          let page = "<form><label for=\"x\">Why</label><input id=\"x\" name=\"x\" type=\"text\">" &
+            hide.replace("BUTTON", "<button data-ah-submit name=\"decision\" value=\"other\">Other</button>") &
+            visible & "</form>"
+          let (_, core, t) = setup("ux-hidden-button", html = page, gfx = gfx)
+          let v = t.sent(core)
+          check not v.isNil
+          if v != nil:
+            check v.getOrDefault("decision").getStr == (if visible.len > 0: "keep" else: "")
+
+  test "the buttons on the screen are, as before":
+    const one = "<button data-ah-submit name=\"decision\" value=\"one\">One</button>"
+    let (_, core, t) = setup("ux-shown-button", html = "<form>" & one & "</form>")
+    let v = t.sent(core)
+    check not v.isNil
+    if v != nil: check v["decision"].getStr == "one"
+    # Of several with a name the person chooses.
+    let (_, core2, t2) = setup("ux-shown-buttons", html = "<form><label>a <input name=\"a\" type=\"text\"></label>" & one &
+      one.replace("one", "two").replace("One", "Two") & "</form>")
+    check t2.sent(core2).isNil
+    check "Choose one of the buttons" in t2.message
+
 suite "FHA-AREQ18: one comment field":
   test "a page with its own comment control shows one Comment box and one Send Message":
     let (_, _, t) = setup("ux-one-comment", rows = 60)
