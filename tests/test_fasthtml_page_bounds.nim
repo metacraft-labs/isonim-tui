@@ -166,6 +166,28 @@ suite "a file link":
     check g[0].refs.len == links
     check g[0].refs[0].rows > 900
 
+suite "a font size":
+  const inside = ["<ol><li>x</li></ol>", "<ul><li>x</li></ul>", "<p>x <b>b</b> <code>c</code></p>", "<table><tr><td>x</td></tr></table>",
+                  "<div style=\"display:flex\"><p>x</p></div>", "<pre>x</pre>", "<h1>x</h1>", "<blockquote>x</blockquote>", "<p><small>x</small></p>"]
+  proc size(html: string): int =
+    for op in layoutRichHtml(html, defaultLayoutOptions(760, rtkDark), makeTtfMeasurer(fonts)).ops:
+      if op.kind == ropText and op.text.strip == "x": return op.fontSize
+
+  test "of a page is the one it names":
+    check size("<p style=\"font-size:40px\">x</p>") == 40
+    check size("<p style=\"font-size:400px\">x</p>") == 400
+
+  test "is at most ten thousand pixels, wherever it is":
+    for value in ["10001px", "1e10px", "1e30px", "1e38em", "9e99px", "99999999999999999999%"]:
+      check size("<p style=\"font-size:" & value & "\">x</p>") <= 10_000
+      for html in inside:
+        checkpoint value & " " & html
+        for page in ["<div style=\"font-size:" & value & "\">" & html & "</div>", html[0 ..< html.find({'>', ' '})] & " style=\"font-size:" & value & "\"" & html[html.find({'>', ' '}) .. ^1]]:
+          for op in layoutRichHtml(page, defaultLayoutOptions(760, rtkDark), makeTtfMeasurer(fonts)).ops:
+            check op.fontSize in 0 .. 10_000
+          try: discard draw(page)
+          except PageLimitError: discard
+
 suite "an SVG's width":
   proc hint(width: string): int =
     svgWidthHint(parseHtml("<svg width=\"" & width & "\"></svg>").root.children[0])

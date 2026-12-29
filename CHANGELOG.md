@@ -25,6 +25,7 @@ section expands the commit summary into 1–3 sentences of context.
   SVG pictures and video posters are drawn while they can fit in the page, and
   no longer. A page longer than the renderer takes is shown as text, where its
   end was missing before, and text over 128 pixels has its own size.
+- A font size in a page is at most 10,000 pixels.
 - Ctrl+S in `fasthtml-ask` presses only a submit button that is on the screen.
 - A `GraphicRef` covers the rows of its link (`row`, `rows`); there was one for
   each row.
