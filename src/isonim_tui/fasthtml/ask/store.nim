@@ -469,6 +469,10 @@ proc sessionKey*(r: Request): string =
 proc parseRequest*(text, dirName: string): Request =
   ## Parse and check a `request.json`. Raises `StoreError` naming the
   ## problem.
+  # Built in a local: an exception that leaves a proc does not destroy what
+  # `result` holds, and a caller that passes the call on as an argument leaks
+  # it. Every refused queue entry is parsed again on each scan.
+  var r: Request
   var j: JsonNode
   try:
     j = parseJson(text)
@@ -476,35 +480,36 @@ proc parseRequest*(text, dirName: string): Request =
     raise newException(StoreError, "request.json is not JSON: " & e.msg)
   if j.kind != JObject:
     raise newException(StoreError, "request.json is not an object")
-  result.raw = j
-  result.id = j.str("id")
-  if result.id.len == 0: result.id = dirName
-  if result.id != dirName:
-    raise newException(StoreError, "id " & result.id & " differs from its directory")
-  if not isValidId(result.id):
+  r.raw = j
+  r.id = j.str("id")
+  if r.id.len == 0: r.id = dirName
+  if r.id != dirName:
+    raise newException(StoreError, "id " & r.id & " differs from its directory")
+  if not isValidId(r.id):
     raise newException(StoreError, "invalid id")
-  result.createdAt = j.str("created_at")
-  result.title = j.str("title")
-  result.qtype = j.str("type")
-  if result.qtype.len == 0: result.qtype = "custom_form"
-  if result.qtype notin QuestionTypes:
-    raise newException(StoreError, "unknown type " & result.qtype)
-  result.htmlEntry = j.str("html_entry")
-  if result.htmlEntry.len == 0: result.htmlEntry = "index.html"
-  if not isValidEntry(result.htmlEntry):
-    raise newException(StoreError, "html_entry must be a relative .html file: " & result.htmlEntry)
-  result.prompt = j.str("prompt")
-  result.asker = j.str("asker")
-  result.manager = j.str("manager")
-  result.ahSessionId = j.str("ah_session_id")
-  parseOriginFields(j, result)
-  result.tags = normalizeTags(j.getOrDefault("tags"))
-  result.revision = 1
-  if j.hasKey("revision") and j["revision"].kind == JInt: result.revision = int(j["revision"].num)
-  result.updatedAt = j.str("updated_at")
-  result.referencedFiles = parseReferencedFiles(j.getOrDefault("referenced_files"), result.refRejected)
-  parsePriorityFields(j, result)
-  if result.title.len == 0: result.title = result.id
+  r.createdAt = j.str("created_at")
+  r.title = j.str("title")
+  r.qtype = j.str("type")
+  if r.qtype.len == 0: r.qtype = "custom_form"
+  if r.qtype notin QuestionTypes:
+    raise newException(StoreError, "unknown type " & r.qtype)
+  r.htmlEntry = j.str("html_entry")
+  if r.htmlEntry.len == 0: r.htmlEntry = "index.html"
+  if not isValidEntry(r.htmlEntry):
+    raise newException(StoreError, "html_entry must be a relative .html file: " & r.htmlEntry)
+  r.prompt = j.str("prompt")
+  r.asker = j.str("asker")
+  r.manager = j.str("manager")
+  r.ahSessionId = j.str("ah_session_id")
+  parseOriginFields(j, r)
+  r.tags = normalizeTags(j.getOrDefault("tags"))
+  r.revision = 1
+  if j.hasKey("revision") and j["revision"].kind == JInt: r.revision = int(j["revision"].num)
+  r.updatedAt = j.str("updated_at")
+  r.referencedFiles = parseReferencedFiles(j.getOrDefault("referenced_files"), r.refRejected)
+  parsePriorityFields(j, r)
+  if r.title.len == 0: r.title = r.id
+  r
 
 proc resolvedDir*(s: Store): string = s.root / "resolved"
 proc triageDir*(s: Store): string = s.root / "triage"
@@ -539,7 +544,10 @@ proc loadQuestionAt*(s: Store; id, dir: string): QuestionDir =
   let text =
     try: readFile(reqPath)
     except IOError as e: raise newException(StoreError, "unreadable request.json: " & e.msg)
-  QuestionDir(id: id, dir: dir, request: parseRequest(text, id), requestStamp: stamp)
+  # Parsed first: raising inside the constructor would leak the `id` and `dir`
+  # that it has already copied.
+  let request = parseRequest(text, id)
+  QuestionDir(id: id, dir: dir, request: request, requestStamp: stamp)
 
 proc loadQuestion*(s: Store; id: string): QuestionDir =
   ## Load `queue/<id>`. Raises `StoreError` when it is not a valid question.

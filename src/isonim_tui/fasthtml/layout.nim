@@ -33,6 +33,7 @@
 ## layouts, because a widget owns whole terminal rows.
 
 import std/[json, strutils, tables, sets, math, base64, os]
+from std/typetraits import supportsCopyMem
 from std/unicode import runes, Rune, `$`
 import ./dom, ./css, ./forms, ./capabilities, ./svg
 from ./rich_html/png import encodePng
@@ -51,13 +52,17 @@ type
     style*: TextStyle
     href*: string           ## a file link's target (`files/…[#Lm-Ln]`): the cells open it
 
+  Line* = seq[Seg]
+    # Declared before `Frame`: Nim 2.2.4 at first takes an object for plain
+    # memory when its only managed fields have types declared further down. A
+    # `shrink` generated then never frees the frames that a shorter
+    # `seq[Frame]` drops.
+
   Frame* = object
     ## What surrounds a control row inside a box: `left` and `right` drawn
     ## around the row cut / padded to `innerW` cells.
     left*, right*: Line
     innerW*: int
-
-  Line* = seq[Seg]
 
   BlockKind* = enum
     bkLines       ## styled text lines
@@ -92,6 +97,8 @@ type
     hidden: HashSet[int]              ## node identities with display: none
     styleOf: Table[int, TextStyle]    ## author CSS per node
     radiosDone: HashSet[string]
+
+static: doAssert not supportsCopyMem(Frame), "declare `Line` before `Frame`"
 
 const
   Muted = "bright_black"

@@ -42,6 +42,7 @@ type
   FnGetImageSize = proc (tree: pointer): ResvgSize {.cdecl, gcsafe.}
   FnRender = proc (tree: pointer; t: ResvgTransform; w, h: uint32; pixmap: cstring) {.cdecl, gcsafe.}
   FnTreeDestroy = proc (tree: pointer) {.cdecl, gcsafe.}
+  FnOptionsDestroy = proc (opt: pointer) {.cdecl, gcsafe.}
 
   Resvg = object
     lib: LibHandle
@@ -51,6 +52,7 @@ type
     size: FnGetImageSize
     render: FnRender
     destroy: FnTreeDestroy
+    optDestroy: FnOptionsDestroy
 
 var
   gResvg: Resvg
@@ -95,7 +97,8 @@ proc loadResvg(): bool =
                   parse: lib.sym(FnParseFromData, "resvg_parse_tree_from_data"),
                   size: lib.sym(FnGetImageSize, "resvg_get_image_size"),
                   render: lib.sym(FnRender, "resvg_render"),
-                  destroy: lib.sym(FnTreeDestroy, "resvg_tree_destroy"))
+                  destroy: lib.sym(FnTreeDestroy, "resvg_tree_destroy"),
+                  optDestroy: lib.sym(FnOptionsDestroy, "resvg_options_destroy"))
     if create.isNil or sysFonts.isNil or r.parse.isNil or r.size.isNil or
        r.render.isNil or r.destroy.isNil:
       unloadLib(lib)
@@ -130,6 +133,7 @@ proc resetResvgForTests*() =
   ## `$RESVG_LIB_PATH` as it is then).
   gTried = false
   gLoadError = ""
+  if gResvg.opt != nil and not gResvg.optDestroy.isNil: gResvg.optDestroy(gResvg.opt)
   gResvg = Resvg()
   gCache.clear()
 

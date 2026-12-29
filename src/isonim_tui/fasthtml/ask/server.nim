@@ -205,10 +205,12 @@ proc readSlice(path: string; first, last: int64): string =
   var f = open(path, fmRead)
   defer: f.close()
   f.setFilePos(first)
-  result = newString(int(last - first + 1))
-  if result.len > 0:
-    let n = f.readBuffer(addr result[0], result.len)
-    result.setLen(n)
+  # In a local: a read error would leave a buffer in `result` behind.
+  var data = newString(int(last - first + 1))
+  if data.len > 0:
+    let n = f.readBuffer(addr data[0], data.len)
+    data.setLen(n)
+  data
 
 proc serveFile*(s: AskServer; req: Request; path, csp: string) {.async.} =
   ## A file of a question's directory, with `Accept-Ranges: bytes` and one
@@ -913,19 +915,23 @@ proc serve*(s: AskServer) {.async.} =
   ## Accept connections until `close`. Run with `asyncCheck`.
   let srv = s
   proc cb(req: Request) {.async, gcsafe.} =
-    try:
-      await handle(srv, req)
-    except CatchableError as e:
-      try:
-        await req.sendText(Http500, "internal error: " & e.msg)
-      except CatchableError:
-        discard
+    # Both errors stay in their futures: raised and caught here, they would not
+    # be freed with this proc's state.
+    let handled = handle(srv, req)
+    yield handled
+    if handled.failed:
+      if not (handled.error of CatchableError): raise handled.error
+      let sent = req.sendText(Http500, "internal error: " & handled.error.msg)
+      yield sent
+      if sent.failed and not (sent.error of CatchableError): raise sent.error
   while srv.running:
     if srv.http.shouldAcceptRequest():
-      try:
-        await srv.http.acceptRequest(cb)
-      except CatchableError:
-        if not srv.running: break
+      # `close` ends the pending accept with an error, and then the loop's
+      # condition ends the loop. The error stays in the future: raised and
+      # caught here, it would not be freed with the loop's state.
+      let accepted = srv.http.acceptRequest(cb)
+      yield accepted
+      if accepted.failed and not (accepted.error of CatchableError): raise accepted.error
     else:
       await sleepAsync(10)
 

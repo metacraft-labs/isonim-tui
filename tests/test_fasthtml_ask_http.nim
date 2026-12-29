@@ -137,6 +137,19 @@ suite "FastHTML Ask: the web surface":
     check call(t & "/q/q-002/request.json").code == 404
     check call(t & "/q/q-404/").code == 404
 
+  test "a request that fails is answered with a 500, and the next one is served":
+    let f = start("handler-error")
+    defer: f.stop()
+    let t = f.base & "/t/secret-token"
+    let asset = f.dir / "queue" / "q-002" / "assets" / "chart.svg"
+    setFilePermissions(asset, {})
+    for _ in 1 .. 3:
+      let failed = call(t & "/q/q-002/assets/chart.svg")
+      check failed.code == 500
+      check failed.body.startsWith("internal error: ")
+    setFilePermissions(asset, {fpUserRead, fpUserWrite})
+    check call(t & "/q/q-002/assets/chart.svg").code == 200
+
   test "an answer POST is held, can be undone, and commits after the window":
     let marker = freshDir("http-hook") / "ran"
     let f = start("answer", hook = "printf '%s' \"$FASTHTML_ASK_ID\" > " & quoteShell(marker) & "; echo ok")
