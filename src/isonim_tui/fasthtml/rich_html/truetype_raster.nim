@@ -62,6 +62,9 @@ type
     faces*: array[FontRole, TtfFont]
     cache*: Table[GlyphCacheKey, CachedGlyph]
     loadedNames*: array[FontRole, string]
+    cacheBytes: int      ## what the glyphs in `cache` take
+    glyphsDrawn*: int    ## glyphs drawn from their outlines so far
+    advances: Table[GlyphCacheKey, float32]
 
 # ---------------------------------------------------------------------------
 # Big-endian helpers
@@ -178,7 +181,7 @@ proc loadTtfFile*(path: string): TtfFont =
 
 proc glyphIndex*(font: TtfFont; cp: uint32): int =
   if font.isNil or not font.valid: return 0
-  let d = font.data
+  let d {.cursor.} = font.data    # a plain `let` copies the file
   let sub = font.cmapSubOffset
   if font.cmapFormat == 12:
     let numGroups = int(readU32(d, sub + 12))
@@ -221,7 +224,7 @@ proc glyphIndex*(font: TtfFont; cp: uint32): int =
   0
 
 proc glyphHMetrics(font: TtfFont; gid: int): tuple[advance, lsb: int] =
-  let d = font.data
+  let d {.cursor.} = font.data    # a plain `let` copies the file
   if gid < font.numberOfHMetrics:
     let off = font.hmtxOffset + gid * 4
     (int(readU16(d, off)), int(readI16(d, off + 2)))
@@ -233,7 +236,7 @@ proc glyphHMetrics(font: TtfFont; gid: int): tuple[advance, lsb: int] =
 
 proc glyphByteRange(font: TtfFont; gid: int): tuple[startOff, endOff: int] =
   if gid < 0 or gid >= font.numGlyphs: return (-1, -1)
-  let d = font.data
+  let d {.cursor.} = font.data    # a plain `let` copies the file
   if font.indexToLocFormat == 0:
     let s = int(readU16(d, font.locaOffset + gid * 2)) * 2
     let e = int(readU16(d, font.locaOffset + (gid + 1) * 2)) * 2
@@ -290,7 +293,7 @@ proc decodeGlyphContours(font: TtfFont; gid: int; depth = 0): seq[seq[Pt]] =
   let (sOff, eOff) = glyphByteRange(font, gid)
   if sOff < 0 or eOff <= sOff or eOff > font.data.len:
     return @[]
-  let d = font.data
+  let d {.cursor.} = font.data    # a plain `let` copies the file
   let numContours = int(readI16(d, sOff))
 
   if numContours > 0:
@@ -643,6 +646,12 @@ proc loadDefaultFontPack*(): FontPack =
 proc hasTrueType*(pack: FontPack): bool =
   not pack.isNil and not pack.faces[frSansRegular].isNil and pack.faces[frSansRegular].valid
 
+const MaxGlyphCacheBytes = 64 * 1024 * 1024
+  ## Over it the drawn glyphs are let go of, and drawn again when they are used.
+
+func glyphSize*(px: int): int {.inline.} = clamp(px, 1, 32767)
+  ## The size a glyph is drawn and kept at.
+
 proc getGlyph*(pack: FontPack; role: FontRole; cp: uint32; pxSize: int;
                italic = false): CachedGlyph =
   let useShear = italic and role in {frSansRegular, frSansBold}
@@ -652,9 +661,10 @@ proc getGlyph*(pack: FontPack; role: FontRole; cp: uint32; pxSize: int;
       frMonoItalic
     else:
       role
+  let pxSize = glyphSize(pxSize)
   let key = GlyphCacheKey(
     faceIdx: int8(ord(effRole)),
-    pxSize: int16(clamp(pxSize, 6, 128)),
+    pxSize: int16(pxSize),
     italic: useShear,
     codepoint: cp,
   )
@@ -664,8 +674,30 @@ proc getGlyph*(pack: FontPack; role: FontRole; cp: uint32; pxSize: int;
   if face.isNil or not face.valid:
     return CachedGlyph(advance: float32(pxSize) * 0.56'f32)
   let g = rasterizeGlyph(face, cp, pxSize, italicShear = useShear)
+  inc pack.glyphsDrawn
+  if pack.cacheBytes > MaxGlyphCacheBytes:
+    pack.cache.clear()
+    pack.cacheBytes = 0
   pack.cache[key] = g
+  pack.cacheBytes += g.alpha.len + sizeof(CachedGlyph)
   g
+
+proc glyphAdvance(pack: FontPack; role: FontRole; cp: uint32; pxSize: int;
+                  italic: bool): float32 =
+  ## The advance `getGlyph` gives, without drawing the glyph.
+  let effRole = if italic and role == frMonoRegular and not pack.faces[frMonoItalic].isNil and
+                   pack.faces[frMonoItalic].valid: frMonoItalic
+                else: role
+  let pxSize = glyphSize(pxSize)
+  let key = GlyphCacheKey(faceIdx: int8(ord(effRole)), pxSize: int16(pxSize), codepoint: cp)
+  pack.cache.withValue(key, g): return g.advance
+  pack.advances.withValue(key, a): return a[]
+  let face = pack.faces[effRole]
+  if face.isNil or not face.valid: return float32(pxSize) * 0.56'f32
+  result = float32(face.glyphHMetrics(face.glyphIndex(cp)).advance) *
+           (float32(pxSize) / float32(face.unitsPerEm))
+  if pack.advances.len > 65536: pack.advances.clear()
+  pack.advances[key] = result
 
 proc measureTextWidth*(pack: FontPack; text: string; role: FontRole;
                        pxSize: int; italic = false): float32 =
@@ -696,5 +728,5 @@ proc measureTextWidth*(pack: FontPack; text: string; role: FontRole;
       i += 4
     else:
       cp = ord('?').uint32; inc i
-    w += pack.getGlyph(role, cp, pxSize, italic).advance
+    w += pack.glyphAdvance(role, cp, pxSize, italic)
   w

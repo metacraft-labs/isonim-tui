@@ -17,19 +17,34 @@ section expands the commit summary into 1–3 sentences of context.
 - The pictures `fasthtml-ask` keeps for all questions share a limit of 512 MiB.
   Over it, the pictures of questions that are not on screen are drawn again when
   they are shown; what was typed stays.
+- A page has one budget for its pictures, the canvases it is drawn on and the
+  work of drawing it, shapes over each other and glyphs drawn for the first time
+  included. `fasthtml-ask` shows a page that is over it as text and says so, and
+  a picture that does not fit says so in its place. Measuring text draws no
+  glyphs, and the drawn glyphs that are kept take at most 64 MiB.
+  SVG pictures and video posters are drawn while they can fit in the page, and
+  no longer. A page longer than the renderer takes is shown as text, where its
+  end was missing before, and text over 128 pixels has its own size.
+- A font size in a page is at most 10,000 pixels.
+- Ctrl+S in `fasthtml-ask` presses only a submit button that is on the screen.
+- A `GraphicRef` covers the rows of its link (`row`, `rows`); there was one for
+  each row.
+- The declarations of a CSS rule are kept once, however many selectors its list
+  has, and count with the strongest selector that matches.
 - A `colspan` is at most 1000, and a chart leaves out numbers over 1e300.
 - The picture files a page names take at most 64 MiB in it together, counted
-  each time they are named, and one that fits is read once. As text, a table has the columns that can be seen.
+  each time they are named, and one that fits is read once. As text, a table has
+  the columns that can be seen.
 - `fasthtml-ask` listens on `127.0.0.1` by default. `--host` with any other
   address prints a warning that the traffic is plain HTTP, and a
   `--public-host` that the address does not serve prints one too.
-- `fasthtml-ask`: opening the printed URL sets a cookie and redirects to `/`,
-  so the token is not in the address bar or in later requests;
-  `fasthtml-ask client` sends it in a header. A question's page has a key of
-  its own that opens that question's files only, a page with its own script
-  runs in an origin of its own, and a `POST` that relies on the cookie or on
-  `--no-token` must be `application/json`. `/t/<token>/api/…` keeps working; a program that
-  fetches the printed URL itself must keep cookies.
+- `fasthtml-ask`: opening the printed URL sets a cookie and redirects to `/`, so
+  the token is not in the address bar or in later requests; `fasthtml-ask
+  client` sends it in a header. A question's page has a key of its own that
+  opens that question's files only, a page with its own script runs in an origin
+  of its own, and a `POST` that relies on the cookie or on `--no-token` must be
+  `application/json`. `/t/<token>/api/…` keeps working; a program that fetches
+  the printed URL itself must keep cookies.
 - `fasthtml-ask`: a question whose priority rises after it was shown counts as
   not yet seen, in the terminal and in every browser tab, so **Next** goes to
   it before any lower one.
@@ -46,25 +61,24 @@ section expands the commit summary into 1–3 sentences of context.
 - `fasthtml-ask` (FHA-M22, FHA-REQ27): free-form question tags and a tag /
   session filter. `request.json` may carry `"tags"` (trimmed, at most 32 of at
   most 128 bytes, duplicates by case dropped; a tag that is not well-formed
-  UTF-8, holds a control, format or line/paragraph-separator character, or
-  has `#` after a space, is dropped);
-  every JSON a surface reads carries them, and rewriting only the tags updates every surface without
-  reloading the page or losing a draft. The browser shows `#tag` pills under
-  the bar beside a **Filter by tag or session…** box (`tag:`, `session:` /
-  `from:` and bare terms, ANDed; a live match count; `?filter=` in the URL);
-  a click on a tag pill or on **From …** filters to it, and Next, Prev and the
-  move after Send stay within the matches (`1/4 matching (612 pending)`; with
-  none, `0 matches for "…"` and nothing moves). The terminal shows the tags on
-  the origin row and filters with `Ctrl+T` or a click; no control or format
-  character reaches the terminal from the prompt, the filter chip or a session
-  name. `fasthtml-ask client` shows the tags. `GET /api/questions/filter` lists
-  the matches, and `POST /api/next|prev` and the answer route take `"filter"`
-  (at most 1024 bytes; a longer one is cut on a character boundary, never
-  blocking Send). Two behaviour changes, with or without a filter: when Next
-  starts a new sweep, the question being left is no longer counted as seen in
-  it, so Next returns to it after a whole cycle; and a tap on the phone's
-  session pill now filters to that session instead of showing its whole
-  label.
+  UTF-8, holds a control, format or line/paragraph-separator character, or has
+  `#` after a space, is dropped); every JSON a surface reads carries them, and
+  rewriting only the tags updates every surface without reloading the page or
+  losing a draft. The browser shows `#tag` pills under the bar beside a **Filter
+  by tag or session…** box (`tag:`, `session:` / `from:` and bare terms, ANDed;
+  a live match count; `?filter=` in the URL); a click on a tag pill or on **From
+  …** filters to it, and Next, Prev and the move after Send stay within the
+  matches (`1/4 matching (612 pending)`; with none, `0 matches for "…"` and
+  nothing moves). The terminal shows the tags on the origin row and filters with
+  `Ctrl+T` or a click; no control or format character reaches the terminal from
+  the prompt, the filter chip or a session name. `fasthtml-ask client` shows the
+  tags. `GET /api/questions/filter` lists the matches, and `POST /api/next|prev`
+  and the answer route take `"filter"` (at most 1024 bytes; a longer one is cut
+  on a character boundary, never blocking Send). Two behaviour changes, with or
+  without a filter: when Next starts a new sweep, the question being left is no
+  longer counted as seen in it, so Next returns to it after a whole cycle; and a
+  tap on the phone's session pill now filters to that session instead of showing
+  its whole label.
 - `fasthtml-ask` (FHA-M21, FHA-AREQ26): go to a question by any part of its
   id, such as the last six characters (`2230a1`), in any case and in every
   state (pending, held, answered, withdrawn, triage).
@@ -90,17 +104,17 @@ section expands the commit summary into 1–3 sentences of context.
   them shows nothing.
 - `fasthtml-ask` (FHA-M19): a blocking native question has no banner and takes
   no messages (FHA-AREQ20). The browser's priority selector reads **Blocking**,
-  locked; the comment strip, **Send message** and the thread are gone there
-  and in the terminal and client pane; `Ctrl+Enter` / `Ctrl+O` send nothing and
-  `POST /api/comment` answers 409. While another question is shown, a
-  `N blocking ▶` chip (browser) and `[ N blocking ▶ ^G ]` (terminal status
-  row) count the blocking questions waiting and go to the first. "Other" is one of a choice's options
-  (FHA-AREQ23): a `__other__` radio or checkbox paired with a text field
-  marked `data-ah-other-for`. Typing into the text picks Other and unselects
-  the option picked before, and a blank Other is an empty choice. After Send
-  the browser shows the next question at once (FHA-AREQ22): the 202 carries
-  `next_detail`, the state is serialized once per version, and a timed-out
-  notify command is killed without the loop waiting for it.
+  locked; the comment strip, **Send message** and the thread are gone there and
+  in the terminal and client pane; `Ctrl+Enter` / `Ctrl+O` send nothing and
+  `POST /api/comment` answers 409. While another question is shown, a `N
+  blocking ▶` chip (browser) and `[ N blocking ▶ ^G ]` (terminal status row)
+  count the blocking questions waiting and go to the first. "Other" is one of a
+  choice's options (FHA-AREQ23): a `__other__` radio or checkbox paired with a
+  text field marked `data-ah-other-for`. Typing into the text picks Other and
+  unselects the option picked before, and a blank Other is an empty choice.
+  After Send the browser shows the next question at once (FHA-AREQ22): the 202
+  carries `next_detail`, the state is serialized once per version, and a
+  timed-out notify command is killed without the loop waiting for it.
 - `fasthtml-ask`'s browser page works on a phone (FHA-AREQ21): at 768 px and
   narrower the top bar wraps with no sideways scrolling, controls are 44 px
   tall and fields 16 px (no iOS zoom on focus), the page fills `100dvh` inside

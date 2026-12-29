@@ -19,6 +19,8 @@ import std/[algorithm, base64, math, strutils, tables]
 import ./blessed_dom
 import ./png
 
+const PngDataUriPrefix* = "data:image/png;base64,"
+
 type
   RgbaColor* = object
     r*, g*, b*, a*: uint8
@@ -126,10 +128,15 @@ type
     classes*: seq[string]
     attrs*: seq[AttrMatcher]
 
+  RichSelector* = object
+    parts*: seq[CompoundSelector]
+    specificity*: CssSpecificity
+
   RichCssRule* = object
     selector*: string
     parts*: seq[CompoundSelector]
     specificity*: CssSpecificity
+    others*: seq[RichSelector]   ## the other selectors of its list, which share `props`
     order*: int
     props*: seq[RichStyleProp]
 
@@ -202,6 +209,7 @@ type
   LayoutResult* = object
     displayList*: RichDisplayList
     boxes*: seq[LayoutBox]
+    cut*: bool     ## the page is longer than the parser takes; the rest is missing
 
   LayoutOptions* = object
     widthPx*: int
@@ -211,19 +219,43 @@ type
     theme*: RichTheme
     cssRules*: seq[RichCssRule]
     uaReset*: bool    ## When true, omit the decorative UA margins/rules (pure CSS mode)
-    images*: ImageBudget
-      ## Shared by the layouts of one page, so that its pictures share it.
+    budget*: PageBudget
+      ## Shared by the layouts of one page, so that its parts share it.
 
-  ImageBudget* = ref object
-    ## What the pictures of a page may still take, decoded. A picture counts by
-    ## the size its header names, whether it decodes or not, so the budget
-    ## bounds the time too; one that does not fit is drawn as its alt text.
-    left*: int
+  PageLimitError* = object of ValueError
+    ## A page asks for more than its budget has.
+
+  PageBudget* = ref object
+    ## What a page may still take, in all its parts together. What does not fit
+    ## is never left out in silence: a picture says so in its place, and a page
+    ## whose drawing does not fit is refused (`PageLimitError`).
+    pictures*: int   ## bytes of its pictures, decoded. A picture counts by the
+                     ## size its header names, whether it decodes or not
+    canvas*: int     ## bytes of the canvases it is drawn on
+    work*: int       ## pixels to draw, `GlyphWork` for each glyph of a canvas
     leftOut*: int    ## what the smallest picture that did not fit asked for; 0: all did
+    refused*: int    ## the pictures left out, those too large for any page too
 
-const MaxPageImageBytes* = 2 * MaxDecodedPngBytes
+const
+  MaxPageImageBytes* = 2 * MaxDecodedPngBytes
+  MaxCanvasBytes* = 256 * 1024 * 1024
+    ## Some 400 rows of a 200-column terminal with cells of 20 x 40 pixels.
+  MaxPageWork* = 512 * 1024 * 1024
+    ## Eight times the pixels of the largest canvas: some ten seconds.
+  GlyphWork* = 6_000
+    ## What drawing a glyph costs, in pixels. Every glyph of a canvas counts
+    ## once, whether the pack has it or not, so a page counts the same each time.
+  LeftOutSrc* = PngDataUriPrefix & "left-out"
+    ## The `src` of a picture whose file did not fit in the page.
 
-proc newImageBudget*(): ImageBudget = ImageBudget(left: MaxPageImageBytes)
+proc newPageBudget*(): PageBudget =
+  PageBudget(pictures: MaxPageImageBytes, canvas: MaxCanvasBytes, work: MaxPageWork)
+
+proc draw*(b: PageBudget; pixels: int) {.inline.} =
+  ## Takes the work of drawing `pixels` from the budget.
+  b.work -= pixels
+  if b.work < 0:
+    raise newException(PageLimitError, "drawing the page takes more than the limit")
 
 func rgba*(r, g, b: int; a = 255): RgbaColor {.inline.} =
   RgbaColor(r: uint8(clamp(r, 0, 255)), g: uint8(clamp(g, 0, 255)),
@@ -679,7 +711,7 @@ func defaultLayoutOptions*(widthPx = 760; kind = rtkDark): LayoutOptions =
     baseFontSize: 15,
     theme: themeFor(kind),
     uaReset: false,
-    images: newImageBudget(),
+    budget: newPageBudget(),
   )
 
 # ---------------------------------------------------------------------------
@@ -801,6 +833,7 @@ proc parseLightweightCss*(css: string): seq[RichCssRule] =
   ## W3C Selectors Level 3 stylesheet parser supporting `*`, `tag`, `.class`,
   ## `#id`, `[attr]`, `[attr="val"]`, compound (`tag.class#id`), descendant
   ## (`A B`), child (`A > B`), comma lists (`h1, h2`), comments, and `!important`.
+  ## A list is one rule, so its declarations are kept once.
   let cleaned = stripCssComments(css)
   var i = 0
   var order = 0
@@ -814,19 +847,22 @@ proc parseLightweightCss*(css: string): seq[RichCssRule] =
     let body = cleaned[openB + 1 ..< closeB]
     let props = parseSafeInlineStyle(body)
     if selList.len > 0 and props.len > 0:
+      var rule = RichCssRule(order: order + 1)
       for part in selList.split(','):
         let s = part.strip()
         if s.len > 0:
           let (parsedParts, spec) = parseComplexSelector(s)
           if parsedParts.len > 0:
-            inc order
-            result.add RichCssRule(
-              selector: s,
-              parts: parsedParts,
-              specificity: spec,
-              order: order,
-              props: props,
-            )
+            if rule.parts.len == 0:
+              rule.selector = s
+              rule.parts = parsedParts
+              rule.specificity = spec
+            else:
+              rule.others.add RichSelector(parts: parsedParts, specificity: spec)
+      if rule.parts.len > 0:
+        inc order
+        rule.props = props
+        result.add rule
     i = closeB + 1
 
 func getNodeAttrForSelector(node: RichNode; attrName: string): tuple[present: bool, val: string] =
@@ -880,13 +916,35 @@ proc matchesSelectorParts(parts: seq[CompoundSelector]; partIdx: int;
   of scNone:
     return true
 
-proc matchesRule*(rule: RichCssRule; node: RichNode; ancestors: seq[RichNode]): bool =
+func cmpSpecificity(a, b: CssSpecificity): int =
+  result = cmp(a.inline, b.inline)
+  if result != 0: return
+  result = cmp(a.ids, b.ids)
+  if result != 0: return
+  result = cmp(a.classes, b.classes)
+  if result != 0: return
+  result = cmp(a.tags, b.tags)
+
+proc matchedSpecificity(rule: RichCssRule; node: RichNode; ancestors: seq[RichNode];
+                        spec: var CssSpecificity): bool =
+  ## Whether a selector of `rule` matches, and the specificity of the strongest
+  ## that does.
+  template consider(selector: seq[CompoundSelector]; its: CssSpecificity) =
+    if not result or cmpSpecificity(its, spec) > 0:
+      if matchesSelectorParts(selector, selector.len - 1, node, ancestors, ancestors.len - 1):
+        spec = its
+        result = true
   if rule.parts.len == 0:
     # Fallback for hand-constructed `RichCssRule(selector: ..., props: ...)`
     let parsed = parseComplexSelector(rule.selector)
-    if parsed.parts.len == 0: return false
-    return matchesSelectorParts(parsed.parts, parsed.parts.len - 1, node, ancestors, ancestors.len - 1)
-  matchesSelectorParts(rule.parts, rule.parts.len - 1, node, ancestors, ancestors.len - 1)
+    if parsed.parts.len > 0: consider(parsed.parts, parsed.spec)
+  else:
+    consider(rule.parts, rule.specificity)
+  for other in rule.others: consider(other.parts, other.specificity)
+
+proc matchesRule*(rule: RichCssRule; node: RichNode; ancestors: seq[RichNode]): bool =
+  var spec: CssSpecificity
+  matchedSpecificity(rule, node, ancestors, spec)
 
 # ---------------------------------------------------------------------------
 # CSS Shorthand Expansion, Units & ComputedStyle Cascade
@@ -904,13 +962,7 @@ type
 func cmpDecl(a, b: MatchedDecl): int =
   result = cmp(a.important, b.important)
   if result != 0: return
-  result = cmp(a.spec.inline, b.spec.inline)
-  if result != 0: return
-  result = cmp(a.spec.ids, b.spec.ids)
-  if result != 0: return
-  result = cmp(a.spec.classes, b.spec.classes)
-  if result != 0: return
-  result = cmp(a.spec.tags, b.spec.tags)
+  result = cmpSpecificity(a.spec, b.spec)
   if result != 0: return
   result = cmp(a.order, b.order)
   if result != 0: return
@@ -1159,6 +1211,9 @@ func rootComputedStyle*(opts: LayoutOptions): ComputedStyle =
     opacity: 1.0'f32,
   )
 
+const MaxFontSize = 10_000'f32
+  ## The largest font size, in pixels, as browsers have it; an `int` everywhere.
+
 proc resolveComputedStyle*(node: RichNode; ancestors: seq[RichNode];
                            parentStyle: ComputedStyle;
                            opts: LayoutOptions): ComputedStyle =
@@ -1257,8 +1312,8 @@ proc resolveComputedStyle*(node: RichNode; ancestors: seq[RichNode];
   var decls: seq[MatchedDecl] = @[]
   var subIdx = 0
   for rIdx, rule in opts.cssRules:
-    if matchesRule(rule, node, ancestors):
-      let effSpec = if rule.parts.len > 0: rule.specificity else: parseSelectorSpecificity(rule.selector)
+    var effSpec: CssSpecificity
+    if matchedSpecificity(rule, node, ancestors, effSpec):
       let effOrder = if rule.order > 0: rule.order else: rIdx + 1
       for sp in rule.props:
         addExpandedDecl(decls, sp.prop, sp.val, sp.important, effSpec, effOrder, subIdx)
@@ -1291,7 +1346,7 @@ proc resolveComputedStyle*(node: RichNode; ancestors: seq[RichNode];
       else:
         let parsed = tryParseCssLength(low, parentStyle.fontSize, remBase, parentStyle.fontSize)
         if parsed.ok and parsed.px > 0.0'f32:
-          result.fontSize = parsed.px
+          result.fontSize = min(parsed.px, MaxFontSize)
     of "color":
       if low == "inherit":
         result.color = parentStyle.color
@@ -2052,20 +2107,24 @@ proc layoutSvgNode(ctx: LayoutCtx; svg: RichNode; x, maxW: float32; st: Computed
 # Block, Flex, Table & Code Layout Engine
 # ---------------------------------------------------------------------------
 
-proc decodeImageSrc*(src: string; budget: ImageBudget = nil): DecodedPng =
+proc decodeImageSrc*(src: string; budget: PageBudget = nil): DecodedPng =
   ## The pixels of a `data:image/png;base64,…` source; an empty image when
   ## it is anything else, does not decode, or does not fit in `budget`, which
   ## it is taken from. Never raises.
-  const prefix = "data:image/png;base64,"
-  if not src.startsWith(prefix): return
+  const prefix = PngDataUriPrefix
+  if not src.startsWith(prefix) or src == LeftOutSrc: return
   try:
     let file = base64.decode(src[prefix.len .. ^1])
     if budget != nil:
       let bytes = pngPixelBytes(file)
-      if bytes > budget.left:
+      if bytes > MaxDecodedPngBytes:
+        inc budget.refused
+        return
+      if bytes > budget.pictures:
+        inc budget.refused
         budget.leftOut = if budget.leftOut == 0: bytes else: min(budget.leftOut, bytes)
         return
-      budget.left -= bytes
+      budget.pictures -= bytes
     result = decodePng(file)
   except CatchableError:
     result = DecodedPng()
@@ -2074,11 +2133,18 @@ proc layoutImage(ctx: LayoutCtx; node: RichNode; x, maxW: float32; st: ComputedS
   ## A block image: its natural size (or its `width` / `height` attributes),
   ## scaled down to the available width with the aspect ratio kept. An image
   ## that does not decode is drawn as its alt text.
-  let dec = decodeImageSrc(node.attrs.getOrDefault("src", ""), ctx.opts.images)
+  let src = node.attrs.getOrDefault("src", "")
+  let budget = ctx.opts.budget
+  let before = budget.refused
+  let dec = decodeImageSrc(src, budget)
+  let leftOut = budget.refused > before or src == LeftOutSrc
   if dec.width <= 0 or dec.height <= 0:
     let alt = node.attrs.getOrDefault("alt", "")
-    if alt.len > 0:
-      ctx.emitInlineBlock(@[RichNode(kind: rnkText, text: "[" & alt & "]")], x, maxW, st)
+    let said = if not leftOut: alt
+               elif alt.len > 0: "picture left out, over the limit: " & alt
+               else: "picture left out, over the limit"
+    if said.len > 0:
+      ctx.emitInlineBlock(@[RichNode(kind: rnkText, text: "[" & said & "]")], x, maxW, st)
       ctx.hasBlockSibling = true
     return
   var w = float32(dec.width)
@@ -2896,6 +2962,8 @@ proc layoutWithBoxes*(nodes: seq[RichNode]; opts: LayoutOptions;
   ## Lay out a sanitized Layer 1 `RichNode` tree into BOTH a `RichDisplayList`
   ## and per-element `LayoutBox` inspection records (for every element with `id`).
   let m = if measurer.isNil: fallbackMeasure else: measurer
+  var opts = opts
+  if opts.budget == nil: opts.budget = newPageBudget()
   var ctx = LayoutCtx(
     opts: opts,
     measure: m,
@@ -2929,8 +2997,10 @@ proc layoutWithBoxes*(nodes: seq[RichNode]; opts: LayoutOptions;
 
 proc layoutHtmlWithBoxes*(rawHtml: string; opts: LayoutOptions;
                           measurer: TextMeasurer = nil): LayoutResult =
-  let nodes = parseRichHtml(rawHtml)
-  layoutWithBoxes(nodes, opts, measurer)
+  var cut = false
+  let nodes = parseRichHtml(rawHtml, cut)
+  result = layoutWithBoxes(nodes, opts, measurer)
+  result.cut = cut
 
 proc findBoxById*(res: LayoutResult; id: string): tuple[found: bool, box: LayoutBox] =
   for b in res.boxes:

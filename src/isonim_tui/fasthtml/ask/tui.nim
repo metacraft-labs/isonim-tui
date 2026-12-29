@@ -135,6 +135,7 @@ type
   QuestionView = ref object
     q: Question
     width: int
+    submits: seq[FhControl]      ## the submit buttons it shows
     parts: seq[Part]
     fields: seq[Field]
     stops: seq[int]              ## field indices in Tab order
@@ -258,6 +259,7 @@ type
     kept: Table[string, QuestionView]  ## the form a read-only view (offline, recorded) replaced
     buildCount*: int             ## how many question views were laid out (tests)
     rasterFailed*: bool          ## the last build fell back to text after a raster failure
+    overBudget: Table[string, (Question, int)]  ## the pages, and widths, that were over a budget
     kittySent: HashSet[uint32]   ## Kitty images uploaded to this terminal
     overlayKey: string           ## the pixel-overlay slices at the last paint
     kittyPlaced: seq[uint32]     ## Kitty images placed at the last overlay
@@ -404,7 +406,11 @@ proc threadLines(q: Question; width: int): seq[Line] =
 proc isGenericSend(label: string): bool =
   label.strip.toLowerAscii in ["", "send", "submit", "send answer", "ok"]
 
-const MaxRasterCache = 96
+const
+  MaxRasterCache = 96
+  OverBudgetNote* = "Shown as text, without its pictures: drawing this page takes more than the limit."
+
+const MaxPngFileBytes = 8_000_000
 
 const MaxResolvedBytes* = 64 * 1024 * 1024
   ## What the picture files of a page may take in it together, as data URIs.
@@ -412,24 +418,32 @@ const MaxResolvedBytes* = 64 * 1024 * 1024
 proc imageResolver*(dir: string; caps: FastHtmlCapabilities;
                     maxBytes = MaxResolvedBytes): ImageResolver =
   ## A page's `img` source (a PNG of the question's directory `dir`, or an SVG
-  ## drawn by the SVG add-on) as a PNG data URI; "" for one that would take the
-  ## page's files over `maxBytes`, counted each time the page names one.
+  ## drawn by the SVG add-on) as a PNG data URI; `LeftOutSrc` for one that would
+  ## take the page's files over `maxBytes`, counted each time the page names
+  ## one, or is over a limit by itself, and "" for one that is no picture.
   ##
   ## A file that fits is read once, whatever names it has: it is known by its
   ## device and number once it is open. Nothing is kept of one that does not
-  ## fit, and a PNG that does not is not read.
+  ## fit, and a PNG that does not is not read. What an SVG takes is known once
+  ## it is drawn, so after the first that does not fit no other is drawn.
   const prefix = "data:image/png;base64,"
   var known: Table[(DeviceId, FileId), string]
   var used = 0
+  var drawSvg = true
   proc read(f: File; lower: string; size: BiggestInt): string =
     if lower.endsWith(".svg"):
-      if caps.svg == nil or size > MaxSvgBytes: return ""
+      if caps.svg == nil: return ""
+      if size > MaxSvgBytes or not drawSvg: return LeftOutSrc
       let r = caps.svg(f.readAll, MaxSvgPixels, MaxSvgPixels)
-      if r.image.isNone: return ""
+      if r.image.isNone: return if r.error == OverPageLimit: LeftOutSrc else: ""
       let img = r.image.get
-      return prefix & base64.encode(encodePng(img.width, img.height, img.pixels))
+      result = prefix & base64.encode(encodePng(img.width, img.height, img.pixels))
+      if result.len > maxBytes - used:
+        drawSvg = false
+        result = LeftOutSrc
+      return
     if not lower.endsWith(".png"): return ""
-    if size > 8_000_000 or prefix.len + (size + 2) div 3 * 4 > maxBytes - used: return ""
+    if size > MaxPngFileBytes or prefix.len + (size + 2) div 3 * 4 > maxBytes - used: return LeftOutSrc
     prefix & base64.encode(f.readAll)
   result = proc (src: string): string =
     let path = containedFile(dir, src.split('?')[0].split('#')[0])
@@ -439,15 +453,13 @@ proc imageResolver*(dir: string; caps: FastHtmlCapabilities;
       defer: f.close()
       let info = f.getFileInfo
       if info.kind != pcFile: return ""
-      if info.id notin known:
-        let uri = read(f, path.get.toLowerAscii, info.size)
-        known[info.id] = if uri.len <= maxBytes - used: uri else: ""
-      let bytes = known.getOrDefault(info.id).len
-      if bytes > maxBytes - used: return ""
-      used += bytes
-      known.getOrDefault(info.id)
+      if info.id notin known: known[info.id] = read(f, path.get.toLowerAscii, info.size)
+      result = known.getOrDefault(info.id)
+      if result.len == 0 or result == LeftOutSrc: return
+      if result.len > maxBytes - used: return LeftOutSrc
+      used += result.len
     except CatchableError, OSError:
-      ""
+      result = ""
 
 proc mediaFile*(q: Question; src: string): string =
   ## The file a media source plays: a file of the question's directory, or
@@ -506,33 +518,36 @@ proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
   ## charts are pictures. Raises when the renderer fails or the page's
   ## pictures are over `MaxCanvasBytes` together (the caller falls back to
   ## text).
+  let caps = t.caps.forOnePage
   result = if t.gfx.textProse:
-             layoutPage(q.doc, q.form, cols, media = true, resolveImage = imageResolver(q.qd.dir, t.caps),
-                        cellW = t.gfx.cellW, caps = t.caps)
+             layoutPage(q.doc, q.form, cols, media = true, resolveImage = imageResolver(q.qd.dir, caps),
+                        cellW = t.gfx.cellW, caps = caps)
            else:
-             layoutPageHybrid(q.doc, q.form, t.gfx.pixelWidth(cols), imageResolver(q.qd.dir, t.caps),
-                              caps = t.caps)
+             layoutPageHybrid(q.doc, q.form, t.gfx.pixelWidth(cols), imageResolver(q.qd.dir, caps),
+                              caps = caps)
   # A video's poster, through the video add-on, as a picture above its controls.
-  if t.caps.video != nil:
+  if caps.video != nil:
     var withPosters: seq[Block] = @[]
     for b in result:
       if b.kind == bkMedia and b.media.kind == mkVideo and b.media.poster.len > 0:
         let pp = containedFile(q.qd.dir, b.media.poster)
         if pp.isSome:
-          let r = t.caps.video.poster(pp.get, t.gfx.pixelWidth(cols), MaxSvgPixels)
+          let r = caps.video.poster(pp.get, t.gfx.pixelWidth(cols), MaxSvgPixels)
           if r.image.isSome:
             let img = r.image.get
             withPosters.add Block(kind: bkGraphic, cols: (if t.gfx.textProse: cols else: 0),
               html: "<img src=\"data:image/png;base64," &
                     base64.encode(encodePng(img.width, img.height, img.pixels)) & "\" alt=\"poster\">",
               lines: @[plainLine("▣ poster: " & b.media.poster, TextStyle(fg: Muted))])
+          elif r.error == OverPageLimit:
+            withPosters.add Block(kind: bkLines,
+              lines: @[plainLine("▣ poster " & OverPageLimit & ": " & b.media.poster, TextStyle(fg: Muted))])
       withPosters.add b
     result = withPosters
   let css = pageCss(q.doc)
   # The page's pictures share one limit, however its controls divide it.
   var mine: HashSet[string]
-  var pageBytes = 0
-  let images = newImageBudget()
+  let budget = newPageBudget()
   for b in result:
     if b.kind != bkGraphic: continue
     let bc = blockCols(b, cols)
@@ -540,22 +555,23 @@ proc graphicBlocks(t: AskTui; q: Question; cols: int): seq[Block] =
     if key in mine: continue
     # A picture that did not fit in the page's budget is drawn when it does.
     let old = t.rasterCache.getOrDefault(key)
-    if old != nil and old.leftOut > 0 and old.leftOut <= images.left - old.imageBytes:
+    if old != nil and old.leftOut > 0 and old.leftOut <= budget.pictures - old.imageBytes:
       t.rasterCache.del key
     if not t.rasterCache.hasKey(key):
-      let g = rasterizeFragment(t.gfx, b.html, (if t.gfx.textProse: "" else: css), bc, b.refs,
-                                key, maxBytes = MaxCanvasBytes - pageBytes, images = images,
-                                makeRoom = proc (bytes: int) = t.makeRoom(bytes, mine))
       inc t.rasterCount
+      let g = rasterizeFragment(t.gfx, b.html, (if t.gfx.textProse: "" else: css), bc, b.refs,
+                                key, budget = budget,
+                                makeRoom = proc (bytes: int) = t.makeRoom(bytes, mine))
       if g != nil: g.prepareCells(t.gfx)
       t.rasterCache[key] = g
     elif t.rasterCache[key] != nil:
-      images.left = max(0, images.left - t.rasterCache[key].imageBytes)
+      let g = t.rasterCache[key]
+      budget.pictures = max(0, budget.pictures - g.imageBytes)
+      budget.canvas -= g.img.pixels.len
+      budget.work -= g.work
     mine.incl key
-    if t.rasterCache[key] != nil: pageBytes += t.rasterCache[key].img.pixels.len
-    if pageBytes > MaxCanvasBytes:
-      raise newException(ValueError, "the page's pictures are over the limit of " &
-        $MaxCanvasBytes & " bytes")
+    if budget.canvas < 0 or budget.work < 0:
+      raise newException(PageLimitError, "the page's pictures are over the limit")
 
 proc shownQuestion*(t: AskTui): Question =
   ## The question on screen: the one Go to shows read-only, else the
@@ -572,6 +588,14 @@ proc viewEpoch(lk: ClientLock): int =
   ## changes with every record; a pending one takes nothing from the lock, so
   ## its view (built ahead, or left by Prev / Next) stays good.
   if lk.readOnly or lk.lead.len > 0: lk.epoch else: 0
+
+proc shownSubmits(form: FhForm; blocks: seq[Block]): seq[FhControl] =
+  ## The submit buttons on the screen. ^S presses no other.
+  for c in form.submitButtons:
+    for b in blocks:
+      if b.kind == bkSubmit and b.control == c.index:
+        result.add c
+        break
 
 proc build(t: AskTui; q: Question; width: int; st: FormState;
            comment: string; readOnly: bool): QuestionView =
@@ -612,7 +636,15 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
   t.rasterFailed = false
   if t.gfx.graphical:
     try:
+      # A page that was over its budget is over it until it changes.
+      if t.overBudget.getOrDefault(q.id) == (q, gcols):
+        raise newException(PageLimitError, "over the page's limit")
       blocks = t.graphicBlocks(q, gcols)
+    except PageLimitError:
+      t.rasterFailed = true
+      blocks = @[]
+      t.overBudget[q.id] = (q, gcols)
+      addLines(@[plainLine(OverBudgetNote, TextStyle(fg: Muted, italic: true)), @[]])
     except CatchableError:
       t.rasterFailed = true
       blocks = @[]
@@ -621,7 +653,8 @@ proc build(t: AskTui; q: Question; width: int; st: FormState;
   let form = q.form
   # The button ^S presses: the first submit button, unless several named
   # ones make the operator choose.
-  let submitButtons = form.submitButtons
+  let submitButtons = shownSubmits(form, blocks)
+  v.submits = submitButtons
   var named = 0
   for b in submitButtons:
     if b.name.len > 0: inc named
@@ -858,6 +891,7 @@ proc setGraphics*(t: AskTui; gfx: GraphicsConfig) =
   ## Switch the graphics tier: every view is rebuilt at the next paint.
   t.gfx = gfx
   t.views.clear()
+  t.overBudget.clear()
   t.overlayKey = ""
   t.paintedVersion = -1
 
@@ -995,6 +1029,7 @@ proc forgetGone(t: AskTui) =
   for id in gone:
     t.views.del id
     t.kept.del id
+    t.overBudget.del id
 
 proc unsent*(t: AskTui): int =
   ## How many questions hold something typed or chosen that was not sent.
@@ -2314,7 +2349,7 @@ proc submitCurrent*(t: AskTui; submitter = -1): SubmitResult =
     return SubmitResult(status: ssBadValues)
   var sub = submitter
   if sub < 0:
-    let buttons = v.q.form.submitButtons
+    let buttons = v.submits
     var named = 0
     for b in buttons:
       if b.name.len > 0: inc named
@@ -3026,7 +3061,7 @@ proc clickBody(t: AskTui; v: QuestionView; vr: VRow; col: int) =
     if vr.graphic != nil:
       let pc = col - vr.xoff
       for rf in vr.graphic.refs:
-        if rf.row == vr.sub and pc >= rf.col0 and pc < rf.col1:
+        if vr.sub in rf.row ..< rf.row + rf.rows and pc >= rf.col0 and pc < rf.col1:
           t.openRef(rf.href)
           return
     return

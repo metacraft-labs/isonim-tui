@@ -319,8 +319,8 @@ suite "page canvas":
     let one = img(pngFile(4, 4, 8, Grey, zlibStored(repeat("\x00\x01\x02\x03\x04", 4))))
     proc drawn(limit: int): int =
       var opts = defaultLayoutOptions(760, rtkDark)
-      check opts.images.left == MaxPageImageBytes
-      opts.images.left = limit
+      check opts.budget.pictures == MaxPageImageBytes
+      opts.budget.pictures = limit
       for op in layoutRichHtml(repeat(one, 5), opts, makeTtfMeasurer(nil)).ops:
         if op.kind == ropImage: inc result
     check drawn(5 * 64) == 5
@@ -331,8 +331,11 @@ suite "page canvas":
   test "a canvas has the limit its caller gives":
     let dl = layoutRichHtml("<p>x</p>", defaultLayoutOptions(760, rtkDark), makeTtfMeasurer(nil))
     let bytes = dl.width * dl.height * 4
-    check rasterizeDisplayList(dl, nil, maxBytes = bytes).pixels.len == bytes
-    expect ValueError: discard rasterizeDisplayList(dl, nil, maxBytes = bytes - 1)
+    proc canvas(bytes: int): PageBudget =
+      result = newPageBudget()
+      result.canvas = bytes
+    check rasterizeDisplayList(dl, nil, budget = canvas(bytes)).pixels.len == bytes
+    expect ValueError: discard rasterizeDisplayList(dl, nil, budget = canvas(bytes - 1))
 
   test "a picture outside its canvas costs what is inside":
     # Scaled to 760 pixels its height is 760 times 3000003 rows, of which the
