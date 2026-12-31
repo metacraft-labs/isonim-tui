@@ -4,7 +4,7 @@
 ## engine can render natively: the feedback kit plus static content, media
 ## (`<audio>`, `<video>`, `<source>` from the content directory or `data:`)
 ## and the safe SVG subset of `svg.nim`, inline or as `.svg` files (the
-## lists below; docs/fasthtml-ask.md describes them for authors). A page
+## lists below; docs/fasthtml.md describes them for authors). A page
 ## may carry script of its own, inline or a file of the content directory
 ## (never a remote URL); such a page is `scripted`: a browser runs it,
 ## sandboxed and with its proposals confirmed outside the page, while a

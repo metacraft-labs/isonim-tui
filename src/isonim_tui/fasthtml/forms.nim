@@ -1,14 +1,14 @@
 ## fasthtml/forms.nim — a FastHTML page's form controls and typed values.
 ##
-## The feedback kit's declarative fields (docs/fasthtml-ask.md, "Writing a
-## question page"): every named control of
+## The feedback kit's declarative fields (docs/fasthtml.md, "Writing a
+## page"): every named control of
 ## the page is collected, and a `<button data-ah-submit>` submits the values
 ## typed by their control — numbers for `type=number|range`, booleans for a
 ## checkbox, arrays for a multi-select and for a name used more than once —
 ## while `data-ah-required` blocks submission until the field is filled.
 ## This module is the one definition of those rules on the Nim side: the
 ## terminal collects its answer with it, and the web server re-checks a
-## browser's submission with it. The bundled `feedback-client.js`
+## browser's submission with it. A web client's `feedback-client.js`
 ## implements the same rules in the browser.
 
 import std/[json, strutils, tables, sequtils]

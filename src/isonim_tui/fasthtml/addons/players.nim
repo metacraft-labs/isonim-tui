@@ -102,6 +102,11 @@ proc commandFromEnv*(name: string): seq[string] =
   let v = getEnv(name).strip
   if v.len > 0: result = parseCmdLine(v)
 
+proc commandFromEnv*(name, oldName: string): seq[string] =
+  ## `$name`, else `$oldName`, the name it had before.
+  result = commandFromEnv(name)
+  if result.len == 0: result = commandFromEnv(oldName)
+
 proc firstOnPath*(cands: openArray[seq[string]]): seq[string] =
   ## The first candidate whose program is on PATH (or an absolute path that exists).
   for c in cands:

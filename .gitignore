@@ -57,5 +57,3 @@ build/nimcache/
 .nimcache/
 
 
-# `nim c` of the fasthtml-ask tool without -o (the recipe builds build/fasthtml-ask).
-tools/fasthtml_ask/fasthtml_ask

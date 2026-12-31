@@ -1,15 +1,12 @@
-## test_fasthtml_media_audio_svg — FHA-AREQ24 (operator R96 / R98,
-## 2026-12-18): `<audio>`, `<video>`, safe SVG and a page's own script in
-## FastHTML, with SVG, audio and video as add-ons (spec FastHTML-Ask §4.5,
-## §5.2, §6.5).
+## test_fasthtml_media_audio_svg — `<audio>`, `<video>`, safe SVG and a
+## page's own script in FastHTML, with SVG, audio and video as add-ons
+## (FHA-AREQ24; docs/fasthtml.md, "Audio, video, SVG and scripts").
 ##
 ## Real stack throughout: the real validator; real libresvg (the dev
 ## shell's `RESVG_LIB_PATH`) drawing real SVG into pixels that are read
-## back; a real `AskServer` on a loopback socket answering real HTTP
-## requests; real child processes for the players (a stub player script,
-## `FASTHTML_ASK_AUDIO_PLAYER`, and an unrelated `sleep` as the bystander)
-## signalled by pid; the app's real terminal surface over the headless
-## harness, in the half-block graphics tier.
+## back; real child processes for the players (a stub player script,
+## `FASTHTML_AUDIO_PLAYER`, and an unrelated `sleep` as the bystander)
+## signalled by pid.
 ##
 ## falsifying_mutation: drop "audio" from `PortableElements` — "media
 ##   elements and their attributes" fails.
@@ -17,10 +14,8 @@
 ##   `svg.checkSvgNode` — "forbidden SVG" fails.
 ## falsifying_mutation: return a blank image from `svg_resvg.rasterizeSvg` —
 ##   "an inline chart and an .svg file become pixels" fails.
-## falsifying_mutation: ignore `Range` in `server.serveFile` — "Range:
-##   206 Partial Content" fails.
-## falsifying_mutation: drop `syncMedia`'s stop on a question switch —
-##   "switching questions stops the player" fails.
+## falsifying_mutation: read only the new name in `commandFromEnv` — "the
+##   player's setting" fails.
 ## vacuity_guard: every "stopped" check first asserts the player was
 ##   running (its pid alive and its own log line written); pixel checks
 ##   first assert the picture's size; the bystander is asserted alive
@@ -29,13 +24,11 @@
 ##   is refused by `stop` and survives every stop and the teardown.
 
 import std/[unittest, os, strutils, sequtils, json, options, monotimes, times,
-            asyncdispatch, httpclient, osproc, posix, base64]
-import isonim_tui
-import isonim_tui/fasthtml/[dom, forms, layout, portable, capabilities, svg, graphics]
+            osproc, posix, base64]
+import isonim_tui/fasthtml/[dom, forms, layout, portable, capabilities, svg]
 import isonim_tui/fasthtml/rich_html/[png, raster]
-import isonim_tui/fasthtml/ask/[store, core, server, tui, question]
 import isonim_tui/fasthtml/addons/[svg_resvg, audio, video, media_probe]
-import ./fasthtml_ask_fixtures, ./fasthtml_media_fixtures
+import ./fasthtml_media_fixtures
 
 proc page(body: string; head = ""): string =
   "<!doctype html><html lang=en><head><meta charset=utf-8><title>t</title>" &
@@ -233,87 +226,6 @@ suite "FHA-AREQ24: the SVG add-on (addons/svg_resvg.nim, real libresvg)":
 
 # ---------------------------------------------------------------------------
 
-type Resp = object
-  code: int
-  body: string
-  headers: HttpHeaders
-
-proc call(url: string; headers: openArray[(string, string)] = []): Resp =
-  let c = newAsyncHttpClient(maxRedirects = 0)
-  defer: c.close()
-  let r = waitFor c.request(url, httpMethod = HttpGet, headers = newHttpHeaders(headers))
-  Resp(code: r.code.int, body: waitFor r.body, headers: r.headers)
-
-suite "FHA-AREQ24: the web surface (server.nim)":
-  setup:
-    let dir = freshDir("media-http")
-    let qdir = addMediaQuestion(dir, "q-media", "Release review")
-    writeFile(qdir / "tone.mp3", "\xFF\xFB\x90\x00" & repeat('\0', 400))
-    writeFile(qdir / "tone.ogg", "OggS" & repeat('\0', 60))
-    discard addQuestion(dir, "q-script", "Scripted", html = page("<p>x</p><script>document.title='s'</script>"))
-    let core = newAskCore(initStore(dir), 15, nil, newFakeClock().fn)
-    core.rescan()
-    let srv = newAskServer(core, "127.0.0.1", 0, "tok")
-    asyncCheck srv.serve()
-    let origin = "http://127.0.0.1:" & $srv.port.int
-    let base = origin & "/t/tok/"
-  teardown:
-    srv.close()
-    for _ in 0 ..< 5: (try: poll(10) except ValueError: discard)
-
-  test "media and SVG types, and the CSP's media-src":
-    for (file, mime) in [("greeting.wav", "audio/wav"), ("tone.mp3", "audio/mpeg"),
-                         ("tone.ogg", "audio/ogg"), ("demo.mp4", "video/mp4"),
-                         ("chart.svg", "image/svg+xml"), ("poster.png", "image/png")]:
-      let r = call(base & "q/q-media/" & file)
-      check r.code == 200
-      check r.headers["content-type"] == mime
-      check r.headers["accept-ranges"] == "bytes"
-    let pg = call(origin & srv.pageBase("q-media"))
-    check pg.code == 200
-    let csp = $pg.headers["content-security-policy"]
-    check "media-src 'self' blob: data:;" in csp
-    check csp.endsWith("script-src 'self'")
-    # An SVG opened on its own is sandboxed and fetches nothing.
-    check "sandbox" in $call(base & "q/q-media/chart.svg").headers["content-security-policy"]
-
-  test "Range: 206 Partial Content":
-    let whole = readFile(qdir / "greeting.wav")
-    let r = call(base & "q/q-media/greeting.wav", {"Range": "bytes=0-15"})
-    check r.code == 206
-    check r.body.len == 16 and r.body == whole[0 .. 15]
-    check r.body.startsWith("RIFF")
-    check r.headers["content-range"] == "bytes 0-15/" & $whole.len
-    check r.headers["content-type"] == "audio/wav"
-    let tail = call(base & "q/q-media/greeting.wav", {"Range": "bytes=-10"})
-    check tail.code == 206 and tail.body == whole[^10 .. ^1]
-    let open = call(base & "q/q-media/demo.mp4", {"Range": "bytes=8-"})
-    check open.code == 206 and open.body.len == readFile(qdir / "demo.mp4").len - 8
-    let past = call(base & "q/q-media/greeting.wav", {"Range": "bytes=999999-"})
-    check past.code == 416
-    check past.headers["content-range"] == "bytes */" & $whole.len
-    # Several ranges: the whole file (allowed by RFC 9110).
-    let multi = call(base & "q/q-media/greeting.wav", {"Range": "bytes=0-1,4-5"})
-    check multi.code == 200 and multi.body.len == whole.len
-
-  test "a scripted page: inline script allowed, flagged for the shell":
-    let st = parseJson(call(base & "api/state").body)
-    var scripted, plain: JsonNode
-    for q in st["questions"]:
-      if q["id"].getStr == "q-script": scripted = q
-      if q["id"].getStr == "q-media": plain = q
-    check scripted != nil and plain != nil
-    let pq = core.find("q-script")
-    check pq.portable and pq.scripted
-    let csp = $call(origin & srv.pageBase("q-script")).headers["content-security-policy"]
-    check "script-src 'self' 'unsafe-inline'" in csp
-    check csp.endsWith("; sandbox allow-scripts")
-    let one = parseJson(call(base & "api/questions/q-script").body)
-    check one["portable"].getBool and one["scripted"].getBool
-    check not parseJson(call(base & "api/questions/q-media").body)["scripted"].getBool
-
-# ---------------------------------------------------------------------------
-
 proc stubPlayer(dir: string): string =
   ## A player that logs its pid and arguments, then waits as that same process.
   result = dir / "stub-player.sh"
@@ -331,7 +243,7 @@ proc waitLog(dir: string; n: int): bool =
     sleep(10)
   false
 
-suite "FHA-AREQ24: audio and video add-ons and the terminal (audio.nim, video.nim, tui.nim)":
+suite "FHA-AREQ24: audio and video add-ons (audio.nim, video.nim)":
   test "probes: WAV exactly, MP4 from mvhd / tkhd":
     let w = parseWav(tinyWav(0.5, 8000), tinyWav(0.5, 8000).len)
     check w.format == "wav" and w.sampleRate == 8000 and w.channels == 1 and w.bitsPerSample == 16
@@ -349,8 +261,8 @@ suite "FHA-AREQ24: audio and video add-ons and the terminal (audio.nim, video.ni
   test "Play starts the player on the exact file; Stop signals that pid only":
     let dir = freshDir("audio-play")
     writeFile(dir / "greeting.wav", tinyWav())
-    putEnv("FASTHTML_ASK_AUDIO_PLAYER", stubPlayer(dir) & " --quiet")
-    defer: delEnv("FASTHTML_ASK_AUDIO_PLAYER")
+    putEnv("FASTHTML_AUDIO_PLAYER", stubPlayer(dir) & " --quiet")
+    defer: delEnv("FASTHTML_AUDIO_PLAYER")
     let bystander = startProcess("sleep", args = ["30"], options = {poUsePath})
     defer: (bystander.terminate(); discard bystander.waitForExit())
     let a = newAudioAddon()
@@ -373,91 +285,12 @@ suite "FHA-AREQ24: audio and video add-ons and the terminal (audio.nim, video.ni
     check not alive(p2.pid)
     check alive(bystander.processID)
 
-  test "the terminal: cards become controls; switching questions stops the player":
-    let dir = freshDir("media-tui")
-    let qdir = addMediaQuestion(dir, "q-media", "Release review")
-    discard addQuestion(dir, "q-later", "Later question", createdAt = "2026-12-18T10:00:00Z")
-    putEnv("FASTHTML_ASK_AUDIO_PLAYER", stubPlayer(dir))
-    defer: delEnv("FASTHTML_ASK_AUDIO_PLAYER")
-    let bystander = startProcess("sleep", args = ["30"], options = {poUsePath})
-    defer: (bystander.terminate(); discard bystander.waitForExit())
-    let core = newAskCore(initStore(dir), 3, nil, newFakeClock().fn)
-    core.rescan()
-    check core.current == "q-media"
-    let t = newAskTui(newTerminalTestHarness(120, 80), core, "http://example.test/t/abc/", dir,
-                      caps = fullCaps())
-    t.paint()
-    let screen = t.screenText.join("\n")
-    check "♪ Audio: Greeting  · WAV · 0:00.5 · 8000 Hz mono" in screen
-    check "▶ Video: demo.mp4  · MP4 · 0:02.5 · 320×180" in screen
-    check "add-on not enabled" notin screen
-    check t.mediaActionsOf == @[("Greeting", @[maPlay, maStop, maOpen]),
-                                ("demo.mp4", @[maPlay, maStop, maWebUi])]
-    # Play by the pointer, on the button's face.
-    let row = t.screenText.mapIt(it).find(t.screenText.filterIt("[ ▶ Play ]" in it)[0])
-    let col = t.screenText[row].find("[ ▶ Play ]")
-    t.handleEvent(newMouseTerminalEvent("mousedown", newMouseEvent(mbLeft, row, col + 2)))
-    t.paint()
-    check t.playing.pid > 0 and t.playing.kind == mkAudio and t.playing.qid == "q-media"
-    let pid = t.playing.pid
-    check waitLog(dir, 1)
-    check logLines(dir)[0] == $pid & " " & qdir / "greeting.wav"
-    check alive(pid)
-    check t.screenText.anyIt("● playing" in it)
-    check "Playing Greeting" in t.statusLine.lineText
-    # Another question: the player is stopped, by its pid, and nothing else.
-    check core.select("q-later")
-    t.paint()
-    check t.playing.pid == 0
-    check not alive(pid)
-    check alive(bystander.processID)
-    check "Stopped playback (another question)" in t.statusLine.lineText
-    # Back, Play by key, then teardown.
-    check core.select("q-media")
-    t.paint()
-    check t.pressMedia("Greeting", maPlay)
-    let pid2 = t.playing.pid
-    check alive(pid2) and pid2 != pid
-    check t.pressMedia("Greeting", maStop)
-    check not alive(pid2) and t.playing.pid == 0
-    check t.pressMedia("Greeting", maPlay)
-    let pid3 = t.playing.pid
-    check alive(pid3)
-    t.shutdownMedia()
-    check not alive(pid3)
-    check alive(bystander.processID)
-    check t.pressMedia("demo.mp4", maWebUi)
-    check "http://example.test/t/abc/q/q-media/" in t.statusLine.lineText
-
-  test "the graphics pipeline: inline SVG, the .svg image and the poster as cell pictures":
-    let fonts = loadDefaultFontPack()
-    doAssert fonts.hasTrueType, "set FASTHTML_FONT_DIR"
-    let gfx = GraphicsConfig(tier: gtHalfBlock, textProse: true, cellW: DefaultCellW,
-                             cellH: DefaultCellH, theme: rtkDark, fonts: fonts)
-    let dir = freshDir("media-gfx")
-    discard addMediaQuestion(dir, "q-media", "Release review")
-    let core = newAskCore(initStore(dir), 3, nil, newFakeClock().fn)
-    core.rescan()
-    proc hasColour(t: AskTui; r, g, b: int): bool =
-      for row in t.h.screenBuffer.rows:
-        for c in row.cells:
-          if (abs(int(c.fg.r) - r) + abs(int(c.fg.g) - g) + abs(int(c.fg.b) - b) <= 24) or
-             (abs(int(c.bg.r) - r) + abs(int(c.bg.g) - g) + abs(int(c.bg.b) - b) <= 24):
-            return true
-      false
-    let t = newAskTui(newTerminalTestHarness(120, 120), core, "http://example.test/t/abc/", dir,
-                      gfx, fullCaps())
-    t.paint()
-    check not t.rasterFailed
-    check t.pictures.len == 3                            # the poster, the chart, the .svg file
-    check t.hasColour(255, 0, 0)                         # the chart's bar
-    check t.hasColour(0, 0, 255)                         # its circle, and the poster's left half
-    check t.hasColour(255, 255, 0)                       # the poster's right half
-    check not t.screenText.anyIt("add-on not enabled" in it)
-    check t.screenText.anyIt("[ ▶ Play ]" in it)
-    # Negative control: the same page without add-ons draws only cards.
-    let bare = newAskTui(newTerminalTestHarness(120, 120), core, "http://example.test/t/abc/", dir, gfx)
-    bare.paint()
-    check bare.pictures.len == 0
-    check bare.screenText.anyIt("[SVG: Error budget — svg add-on not enabled]" in it)
-    check not bare.hasColour(255, 255, 0)
+  test "the player's setting: its name, and the one it had before":
+    putEnv("FASTHTML_ASK_AUDIO_PLAYER", "old-player -q")
+    putEnv("FASTHTML_ASK_VIDEO_PLAYER", "old-video")
+    defer:
+      for name in ["FASTHTML_AUDIO_PLAYER", "FASTHTML_ASK_AUDIO_PLAYER", "FASTHTML_ASK_VIDEO_PLAYER"]: delEnv(name)
+    check audioPlayerCommand() == @["old-player", "-q"]
+    check videoPlayerCommand() == @["old-video"]
+    putEnv("FASTHTML_AUDIO_PLAYER", "new-player")
+    check audioPlayerCommand() == @["new-player"]

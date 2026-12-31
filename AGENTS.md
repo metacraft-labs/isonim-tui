@@ -99,26 +99,19 @@ Justfile
 isonim_tui.nimble                        # single-source-of-truth version
 ```
 
-## FastHTML Ask
+## FastHTML
 
-`src/isonim_tui/fasthtml/` holds the FastHTML page support (`dom`,
-`css`, `portable`, `forms`, `layout`) and, under `ask/`, the
-`fasthtml-ask` app (`store` the on-disk protocol, `core` the shared state
-and Undo Send window, `priority` session priority, boost and ranking,
-`notify` the hook runner, `server` the web surface,
-`tui` the terminal surface, `app` the loop). The CLI is
-`tools/fasthtml_ask/fasthtml_ask.nim`; the user documentation is
-`docs/fasthtml-ask.md`. `layout` is the only renderer the app calls: the
-terminal view consumes its `Block`s, so a different FastHTML renderer
-replaces that one module. In graphics mode (`--graphics`)
-`layout.layoutPageHybrid` hands the content between controls to
+`src/isonim_tui/fasthtml/` holds the FastHTML page support (`dom`, `css`,
+`portable`, `forms`, `layout`); `docs/fasthtml.md` describes the format and how
+an app uses it. `layout` is the only renderer an app calls: its terminal view
+consumes the `Block`s, so a different FastHTML renderer replaces that one
+module. `layout.layoutPageHybrid` hands the content between controls to
 `graphics.nim`, which draws it with the rich HTML renderer in `rich_html/`
-(ported from Metacraft Labs' CodeTracer, MIT here; keep it generic) as
-Kitty placeholders, Kitty placements, Sixel, iTerm2 or Unicode cells. The kit served to browsers is in
-`src/isonim_tui/fasthtml/ask/kit/`; `feedback-client.js` implements the
-same value typing as `forms.nim`, and `tests/fasthtml_fixtures/parity.html`
-is checked against both. Keep everything here generic: the repository is
-public.
+(ported from Metacraft Labs' CodeTracer, MIT here; keep it generic) as Kitty
+placeholders, Kitty placements, Sixel, iTerm2 or Unicode cells. An app with a
+web client brings its own `feedback-client.js`, which types values as
+`forms.nim` does; `tests/fasthtml_fixtures/parity.html` is for checking both.
+Keep everything here generic: the repository is public.
 
 Audio, video and SVG drawing are add-ons (FHA-AREQ24):
 `fasthtml/capabilities.nim` is the boundary the core knows (handler types
@@ -126,8 +119,7 @@ and `FastHtmlCapabilities`, every handler `nil` by default), and
 `fasthtml/addons/` holds `svg_resvg` (libresvg through `dlopen`), `audio`,
 `video` and their shared `players` (exact-pid child processes) and
 `media_probe`. No core module imports `addons/`; a client registers the
-add-ons it wants (`tools/fasthtml_ask/fasthtml_ask.nim` registers all three,
-`-d:fasthtmlNoSvg` / `NoAudio` / `NoVideo` leave one out).
+add-ons it wants.
 `tests/test_fasthtml_minimal_no_addons.nim` proves a client without them
 compiles none of it. `fasthtml/svg.nim` (core) is the safe SVG subset both
 the validator and the SVG add-on enforce.

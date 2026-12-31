@@ -1,7 +1,7 @@
 ## test_fasthtml_page_bounds — the numbers a page gives the renderers: column
 ## spans, positions, chart values, and the pictures it embeds.
 ##
-## Every page goes through the public layout and drawing calls `fasthtml-ask`
+## Every page goes through the public layout and drawing calls an app
 ## uses; nothing is stood in for.
 ##
 ## falsifying_mutation: drop the clamp in `cellColspan` — "a column span" fails.

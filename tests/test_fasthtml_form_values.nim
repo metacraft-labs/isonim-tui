@@ -1,5 +1,5 @@
 ## test_fasthtml_form_values — typed form values (fasthtml/forms.nim;
-## docs/fasthtml-ask.md, "Writing a question page").
+## docs/fasthtml.md, "Writing a page").
 ##
 ## No stand-ins: real parsed pages.
 ##
@@ -89,10 +89,10 @@ line</textarea>""")
                    "pair": ["1", "2"]}
     check f.collectValues(f.stateFromValues(draft)) == draft
 
-  test "the browser parity fixture (also checked by the browser test)":
-    # tests/fasthtml_fixtures/parity.html is submitted in a real browser by
-    # tests/browser/test_fasthtml_ask_browser.mjs, which expects the same JSON from
-    # feedback-client.js: the two implementations of the typing rules must agree.
+  test "the browser parity fixture":
+    # An app with a web client submits the same page in a real browser and
+    # expects the same JSON from its feedback-client.js: the two
+    # implementations of the typing rules must agree.
     let here = currentSourcePath().parentDir / "fasthtml_fixtures"
     let f = formOf(readFile(here / "parity.html"))
     let expected = parseFile(here / "parity.expected.json")

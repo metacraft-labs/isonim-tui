@@ -3,7 +3,7 @@
 ## `mvhd` and a video `tkhd`), a PNG poster — and a page with `<audio>`,
 ## `<video>`, an inline SVG chart and an `<img>` of an `.svg` file.
 
-import std/[os, math, json, strutils]
+import std/[os, math, strutils]
 import isonim_tui/fasthtml/rich_html/png
 
 proc le16(v: int): string = $chr(v and 0xff) & $chr((v shr 8) and 0xff)
@@ -84,12 +84,8 @@ proc writeMediaFiles*(dir: string) =
   writeFile(dir / "poster.png", posterPng())
   writeFile(dir / "chart.svg", ChartSvg)
 
-proc addMediaQuestion*(stateDir, id, title: string; html = MediaPage): string =
-  ## `queue/<id>/` with the media page and its files.
-  result = stateDir / "queue" / id
+proc freshDir*(name: string): string =
+  ## An empty directory under the system temp dir, unique to this process.
+  result = getTempDir() / ("fasthtml-test-" & $getCurrentProcessId()) / name
+  removeDir(result)
   createDir(result)
-  writeFile(result / "request.json", $(%*{"id": id, "title": title, "type": "custom_form",
-    "created_at": "2026-12-18T09:00:00Z", "asker": "host-a:window-1", "manager": "manager-x",
-    "ah_session_id": "session-123", "html_entry": "index.html"}))
-  writeFile(result / "index.html", html)
-  writeMediaFiles(result)

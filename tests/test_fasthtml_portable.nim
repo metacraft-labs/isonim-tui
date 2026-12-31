@@ -1,5 +1,5 @@
 ## test_fasthtml_portable — the portable-subset validator
-## (fasthtml/portable.nim; docs/fasthtml-ask.md).
+## (fasthtml/portable.nim; docs/fasthtml.md).
 ##
 ## Real files in a temporary directory; no stand-ins.
 ##

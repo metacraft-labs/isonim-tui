@@ -4,7 +4,7 @@
 ##
 ## Opt in with `registerVideoAddon(caps)` — after the SVG add-on when an
 ## SVG poster should be drawn (the poster uses the rasterizer registered at
-## that moment). Playing starts `$FASTHTML_ASK_VIDEO_PLAYER` (a command
+## that moment). Playing starts `$FASTHTML_VIDEO_PLAYER` (a command
 ## line; the file is appended), else the first of `mpv`, `ffplay -autoexit
 ## -loglevel quiet`, `vlc` on PATH, else the host's opener (`open` on
 ## macOS, `xdg-open`). Players are exact child processes, stopped by pid
@@ -16,7 +16,7 @@ import ../rich_html/png
 import ./players, ./media_probe
 
 proc videoPlayerCommand*(): seq[string] =
-  result = commandFromEnv("FASTHTML_ASK_VIDEO_PLAYER")
+  result = commandFromEnv("FASTHTML_VIDEO_PLAYER", "FASTHTML_ASK_VIDEO_PLAYER")
   if result.len > 0: return
   result = firstOnPath([@["mpv", "--really-quiet"], @["ffplay", "-autoexit", "-loglevel", "quiet"],
                         @["vlc", "--play-and-exit"]])
@@ -47,7 +47,7 @@ proc newVideoAddon*(svg: SvgRasterizer = nil): VideoAddon =
     play: proc (path: string): Playback =
       let cmd = videoPlayerCommand()
       if cmd.len == 0:
-        return Playback(path: path, error: "no video player found (set FASTHTML_ASK_VIDEO_PLAYER)")
+        return Playback(path: path, error: "no video player found (set FASTHTML_VIDEO_PLAYER)")
       ps.start(cmd & @[path], path),
     stop: proc (pid: int): bool = ps.stop(pid),
     running: proc (pid: int): bool = ps.running(pid),

@@ -1,5 +1,5 @@
-## fasthtml/sha256.nim — SHA-256 (FIPS 180-4): cache keys, and the values
-## `ask/server.nim` derives from the URL token.
+## fasthtml/sha256.nim — SHA-256 (FIPS 180-4): cache keys, and what an
+## app derives from a token of its own.
 
 import std/strutils
 

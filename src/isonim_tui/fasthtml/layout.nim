@@ -21,7 +21,7 @@
 ## `bkGraphic` blocks for the view to draw as cell graphics, with their text
 ## rendering kept in `lines` as the fallback.
 ##
-## This module is the renderer boundary of the FastHTML Ask app: the view
+## This module is the renderer boundary of an app that shows pages: the view
 ## consumes only `Block`s, so another FastHTML renderer can replace this
 ## one without touching the app.
 ##

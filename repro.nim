@@ -570,10 +570,10 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
        runtimeInputs = @["examples/code_browser"]),
   spec("test_log_viewer_reactive"),
   spec("test_task_app_demo_reactive"),
-  # ---- FastHTML Ask (docs/fasthtml-ask.md) ----
+  # ---- FastHTML (docs/fasthtml.md) ----
   spec("test_fasthtml_dom"),
   spec("test_fasthtml_portable"),
-  # Reads the browser parity fixture the browser test also submits.
+  # Reads the browser parity fixture.
   spec("test_fasthtml_form_values", runtimeInputs = @["tests/fasthtml_fixtures"]),
   spec("test_fasthtml_layout"),
   # The PNG decoder's bounds; writes one poster file under the temp dir.
@@ -581,65 +581,12 @@ const tuiTestSpecs: seq[TuiTestSpec] = @[
   # Spans, positions, chart values and pictures of a page; needs a TrueType
   # font, as the graphics suites do.
   spec("test_fasthtml_page_bounds"),
-  # These three write state directories under the temp dir, run the notify
-  # hook through /bin/sh and (the HTTP suite) serve on a loopback port.
-  spec("test_fasthtml_ask_send_queue"),
-  spec("test_fasthtml_ask_tui"),
-  spec("test_fasthtml_ask_http"),
-  # FHA-M4 / FHA-M5: referenced files (symlinks, HTTP, the terminal viewer),
-  # messages with their hook, and questions edited in place.
-  spec("test_fasthtml_ask_referenced_files"),
-  spec("test_fasthtml_ask_comments_reload"),
-  # FHA-M7: every click lands on the control drawn under it, at any scroll
-  # offset and banner state; a whole form answered from the keyboard.
-  spec("test_fasthtml_ask_tui_input"),
-  # FHA-M8: the URL token kept across restarts, the url file, the port
-  # handoff (binds a second loopback listener and closes it from a thread).
-  spec("test_fasthtml_ask_handoff"),
-  # FHA-M9: session priority, the asker's boost, priority-preferring Next /
-  # Prev; rewrites session-priorities.json, runs the priority hook through
-  # /bin/sh and serves on a loopback port.
-  spec("test_fasthtml_ask_priority"),
-  # FHA-M12: question URLs and tab-scoped Next / Prev / Send / Undo over a
-  # loopback port; no Undo button; errors on every surface (an answers/
-  # directory made read-only, a failing hook through /bin/sh); the author's
-  # own form on a structured type.
-  spec("test_fasthtml_ask_multitab"),
-  spec("test_fasthtml_ask_no_undo_button"),
-  spec("test_fasthtml_ask_errors"),
-  spec("test_fasthtml_ask_author_form"),
-  # FHA-M10: answers keep their values; an empty choice refused. Serves on a
-  # loopback port.
-  spec("test_fasthtml_ask_empty_choice"),
-  # FHA-M11: the data-ah-choice marker refuses an empty choice on any type.
-  # Serves on a loopback port.
-  spec("test_fasthtml_ask_choice_marker"),
-  # FHA-M6: page content drawn as pictures (the rich HTML renderer, a
-  # TrueType font found on the machine or in FASTHTML_FONT_DIR), the form's
-  # controls native between them; every graphics tier's bytes.
-  spec("test_fasthtml_ask_tui_graphics"),
-  # FHA-M14 (FHA-AREQ18): one comment field, whole card borders, file chips,
-  # the status row, clicks inside cards at any scroll offset, digit choices,
-  # media mode (a TrueType font, as above).
-  spec("test_fasthtml_ask_tui_ux"),
-  spec("test_fasthtml_ask_client"),
-  spec("test_fasthtml_ask_sse_tick"),
-  spec("test_fasthtml_ask_blocking_ui"),
-  # FHA-M20 (FHA-AREQ25): the originating session in the JSON, the terminal
-  # and a client pane. Serves on a loopback port.
-  spec("test_fasthtml_ask_origin"),
-  # FHA-M21 (FHA-AREQ26): any part of an id — the resolver, its route, the
-  # terminal's Ctrl+K prompt and `client <id-or-partial>`. Serves on a
-  # loopback port.
-  spec("test_fasthtml_ask_id_jump"),
-  # FHA-M22 (FHA-REQ27): question tags and the tag / session filter — the
-  # JSON, scoped Next / Prev, the terminal's Ctrl+T and a client pane.
-  # Serves on a loopback port.
-  spec("test_fasthtml_ask_tags_and_search"),
+  # How a terminal shows pictures, and a drawn page; needs a TrueType font too.
+  spec("test_fasthtml_graphics"),
   # FHA-M18 (FHA-AREQ24): a client built without add-ons shows media and SVG
   # as cards (it reads its own binary and its nimcache listing); the add-ons
-  # draw SVG with libresvg (RESVG_LIB_PATH, the dev shell's), play through a
-  # stub player script by pid and serve byte ranges on a loopback port.
+  # draw SVG with libresvg (RESVG_LIB_PATH, the dev shell's), and play
+  # through a stub player script by pid.
   spec("test_fasthtml_minimal_no_addons"),
   spec("test_fasthtml_media_audio_svg"),
 ]

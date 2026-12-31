@@ -33,8 +33,8 @@
 ## rows on screen.
 ##
 ## **Choosing the tier** (`chooseTier`) is a pure function of the requested
-## mode (`--graphics=auto|kitty|kitty-direct|sixel|iterm2|unicode|octant|
-## sextant|halfblock|off`, else `$FASTHTML_ASK_GRAPHICS`) and the
+## mode (`auto|kitty|kitty-direct|sixel|iterm2|unicode|octant|sextant|
+## halfblock|off`, which the app reads from its user) and the
 ## environment. `auto` picks a pixel protocol the terminal is known to speak
 ## (Kitty / Ghostty → placeholders; iTerm2 / WezTerm → iTerm2; foot / mlterm
 ## / a `*sixel*` TERM → Sixel) and otherwise media mode (text prose, images

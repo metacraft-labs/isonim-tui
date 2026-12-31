@@ -1,5 +1,5 @@
 ## test_fasthtml_layout — the terminal layout of FastHTML pages
-## (fasthtml/layout.nim; docs/fasthtml-ask.md).
+## (fasthtml/layout.nim; docs/fasthtml.md).
 ##
 ## Real parsed pages laid out at fixed widths; no stand-ins.
 ##

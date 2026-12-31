@@ -1,29 +1,25 @@
 ## test_fasthtml_minimal_no_addons — a client that registers no add-on
-## (FHA-AREQ24, spec FastHTML-Ask §4.5): it imports the core FastHTML
+## (FHA-AREQ24, docs/fasthtml.md, "Add-ons"): it imports the core FastHTML
 ## runtime only — never `fasthtml/addons/*` — so no SVG, audio or video
 ## engine is compiled into it, and still validates and shows `<audio>`,
 ## `<video>` and `<svg>` as fallback cards, without crashing and without
 ## loading libresvg.
 ##
-## Real stack: the real parser, validator, layouts and the app's terminal
-## surface (`AskTui` over the headless harness) on a real question
-## directory with real media files.
+## Real stack: the real parser, validator and layouts.
 ##
-## falsifying_mutation: make `ask/tui.nim` import `addons/svg_resvg` and
+## falsifying_mutation: make `layout.nim` import `addons/svg_resvg` and
 ##   register it when `caps.svg` is nil — "nothing of the add-ons is in this
 ##   binary" fails (the add-on's modules linked, libresvg's entry-point names
-##   in the binary) and the terminal draws the SVG instead of its card.
+##   in the binary) and the layout draws the SVG instead of its card.
 ## vacuity_guard: the add-on's own marker strings are asserted present in
 ##   the add-on's source, so their absence here is not a misspelling; the
-##   SVG is asserted to be on screen as a card before the process maps are read.
+##   SVG is asserted to be laid out as a card before the process maps are read.
 ## negative_control: the same page with `caps.svg` set to a rasterizer of
 ##   the test's own draws a picture instead of the card.
 
 import std/[unittest, os, strutils, sequtils, compilesettings, options, json]
-import isonim_tui
 import isonim_tui/fasthtml/[dom, forms, layout, portable, capabilities]
-import isonim_tui/fasthtml/ask/[store, core, tui]
-import ./fasthtml_ask_fixtures, ./fasthtml_media_fixtures
+import ./fasthtml_media_fixtures
 
 proc reversed(s: string): string =
   for i in countdown(s.high, 0): result.add s[i]
@@ -69,7 +65,7 @@ suite "FHA-AREQ24: a client without add-ons":
       check not inBinary
     let cfiles = linkedObjects()
     check cfiles.len > 20                               # the record is real
-    check cfiles.anyIt("@fnfx@fghv.nim.c" in it)       # ask/tui.nim is among them
+    check cfiles.anyIt("ynlbhg.nim.c" in it)           # layout.nim is among them
     check not cfiles.anyIt(it.isAddonModule)
     let caps = FastHtmlCapabilities()
     check caps.enabledAddons.len == 0
@@ -92,6 +88,7 @@ suite "FHA-AREQ24: a client without add-ons":
     check "[SVG: Error budget — svg add-on not enabled]" in plain
     check "[SVG: Budget file — svg add-on not enabled]" in plain
     check plain.splitLines.allIt(it.strip != "budget")    # the chart's <text> is not prose
+    check not mapsMention(reversed("gvserbil"))
 
   test "graphics layout: cards in the pictures, media as blocks":
     let doc = parseHtml(MediaPage)
@@ -100,25 +97,6 @@ suite "FHA-AREQ24: a client without add-ons":
     check "[SVG: Error budget — svg add-on not enabled]" in html
     check "<svg" notin html
     check blocks.countIt(it.kind == bkMedia) == 2
-
-  test "the terminal surface shows the cards and no media buttons":
-    let dir = freshDir("minimal-tui")
-    discard addMediaQuestion(dir, "q-media", "Release review")
-    let core = newAskCore(initStore(dir), 3, nil, newFakeClock().fn)
-    core.rescan()
-    let h = newTerminalTestHarness(110, 60)
-    let t = newAskTui(h, core, "http://example.test:8080/t/abc/", dir)
-    t.paint()
-    let screen = t.screenText.join("\n")
-    check "[Audio: Greeting — audio add-on not enabled]" in screen
-    check "[Video: demo.mp4 — open in WebUI]" in screen
-    check "Open it at http://example.test:8080/t/abc/q/q-media/" in screen
-    check "[SVG: Error budget — svg add-on not enabled]" in screen
-    check t.mediaActionsOf.len == 0
-    check "▶ Play" notin screen
-    check not t.pressMedia("Greeting", maPlay)
-    check not mapsMention(reversed("gvserbil"))
-    t.shutdownMedia()                                   # nothing to stop; no crash
 
   test "negative control: a registered rasterizer draws the SVG instead":
     var caps = FastHtmlCapabilities()

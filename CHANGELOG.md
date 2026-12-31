@@ -6,6 +6,12 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `fasthtml-ask`, the questions app, is no longer part of this repository: its
+  users keep it with their own tools. Gone are `isonim_tui/fasthtml/ask/`,
+  `tools/fasthtml_ask`, its `just` recipes and its suites. The page format, the
+  layouts, the pictures and the add-ons stay; `docs/fasthtml.md` describes them.
+- The players' settings are `FASTHTML_AUDIO_PLAYER` and `FASTHTML_VIDEO_PLAYER`;
+  the names with `FASTHTML_ASK_` in front are still read.
 - The PNG decoder judges a picture's size before it takes memory for it: at
   most 128 MiB as pixels or as image data, and the image data has exactly the
   length the size needs. Anything else is a `PngDecodeError`, so the page
@@ -240,7 +246,7 @@ section expands the commit summary into 1–3 sentences of context.
   window (15 s by default) before writing it atomically to the state
   directory, logs it to `events.jsonl` and runs an `--on-answer-cmd` hook.
   `fasthtml-ask validate` checks a page against the portable FastHTML
-  subset. See `docs/fasthtml-ask.md`.
+  subset.
 - `fasthtml-ask` shows the files a question mentions: `request.json`'s
   `referenced_files` lists files packaged under `queue/<id>/files/`, served as
   nosniff plain text and opened in a **Files (N)** drawer beside the question
