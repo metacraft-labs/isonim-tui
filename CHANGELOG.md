@@ -6,6 +6,8 @@ section expands the commit summary into 1–3 sentences of context.
 
 ## Unreleased
 
+- `isonim_tui/css_capabilities` lists what the terminal renderer shows of CSS,
+  per property; an editor reads it to say which values a terminal cannot show.
 - `fasthtml-ask`, the questions app, is no longer part of this repository: its
   users keep it with their own tools. Gone are `isonim_tui/fasthtml/ask/`,
   `tools/fasthtml_ask`, its `just` recipes and its suites. The page format, the
